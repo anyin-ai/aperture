@@ -40,6 +40,10 @@ Don't reinvent the wheel. Before writing code for a concern that is not Aperture
 
 Every feature goes spec → acceptance tests → implementation → independent verification. The person or agent session who implements a change never writes its acceptance tests and never verifies it. Acceptance tests are written from the approved spec, shown to fail first, and locked before implementation. Verification runs from a clean checkout against a clean stack and records evidence for each acceptance criterion. See [AGENTS.md](AGENTS.md) for the roles and gates.
 
+## Core Principle: Evidence, Not Gut Feeling
+
+A change is verified when its checks say so, not when someone feels confident about it. Every layer, from linting and migrations to contracts, acceptance tests and mutation testing, produces a machine-readable report, and `aperture dev verify --json` turns them into one scorecard judged against `quality/thresholds.yaml`. If an important property of the system can only be checked by reading the code, add a check for it. See [AGENTS.md](AGENTS.md) for the layers and the report formats.
+
 ## Code Style
 
 ### Backend (Python)

@@ -11,6 +11,8 @@ alwaysApply: true
 
 **Core principle — nobody grades their own work:** a session acts in one role only: spec author, test author, implementer or verifier (see AGENTS.md). Implementers never edit `tests/acceptance/**` or `acceptance.lock`; if a test contradicts the spec, record it in `specs/NNN-slug/disputes.md` and stop. Verifiers work from a clean checkout and stack, never edit product code, and report evidence per acceptance criterion in `verification.md`. Tests talk to third parties only through local fakes that expose what they received (Mailpit, WireMock), never live providers.
 
+**Core principle — evidence, not gut feeling:** every check emits a machine-readable report (JUnit XML, SARIF, mutation JSON) that feeds `aperture dev verify --json` and is judged against `quality/thresholds.yaml`. Gate test quality on mutation score for changed lines, not on coverage. Enforce design rules (tenant columns, schema grants, module boundaries, no auth-mode switches, contract compatibility) as automated checks. Quarantine flaky tests with an issue; never retry them silently.
+
 **Layout:**
 - `backend/app/` — FastAPI app: `main.py`, `database.py`, `models.py`, `schemas.py`, `routers/`, `services/` (including `services/llm/` for providers + the `providers.py` catalog)
 - `backend/tests/` — pytest; add tests here for new backend functionality

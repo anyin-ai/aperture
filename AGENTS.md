@@ -26,6 +26,16 @@ Features are delivered by separate agent sessions that hand off through files in
 - **Disputes:** if an acceptance test contradicts the spec, the implementer records it in `specs/NNN-slug/disputes.md` and stops. It never changes the test or special-cases the code to pass.
 - **Third parties:** PRs and agent sessions only use local fakes that expose what they received (Mailpit for email; WireMock for Slack, Teams, webhooks and LLM APIs), so every side effect can be asserted. Provider sandboxes run in a nightly contract job that detects fakes drifting from the real APIs.
 
+## Core Principle: Evidence, Not Gut Feeling
+
+Verification is a scorecard, not an opinion. Every check at every layer (lint and types, security, architecture, unit, property and fuzz, database and migrations, events, workflows, service integration and authorization, contracts, acceptance, observability, performance, AI evals, deploy configuration, test quality) writes a standard machine-readable report: JUnit XML, SARIF, mutation-testing JSON, k6 or eval summaries.
+
+- `aperture dev verify --json` merges the reports into `verification.json`. Each entry has a status, a metric, a threshold, evidence, the exact rerun command and a route (SPEC, TEST or IMPL) naming who acts on a failure.
+- Thresholds live in `quality/thresholds.yaml` per risk tier. Agents read it; only humans change it, through an ADR.
+- Mutation score on changed lines is the test-quality gate. Coverage is reported but never gated, because tests that assert nothing can inflate it.
+- Design principles are enforced as checks, not left to review: tenant columns and schema grants (pgTAP), module boundaries (Spring Modulith, ArchUnit, import-linter, go-arch-lint, dependency-cruiser, Bazel `visibility`), no auth-mode switch in services (Semgrep), contract compatibility (oasdiff, buf breaking), workflow determinism (Temporal replay tests).
+- Flaky tests are quarantined with an issue, never retried silently. A check whose result only a human can interpret does not count as verification.
+
 ## Stack
 
 | Layer   | Tech |
