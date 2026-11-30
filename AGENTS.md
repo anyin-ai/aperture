@@ -34,6 +34,10 @@ Verification is a scorecard, not an opinion. Every check at every layer (lint an
 - Thresholds live in `quality/thresholds.yaml` per risk tier. Agents read it; only humans change it, through an ADR.
 - Mutation score on changed lines is the test-quality gate. Coverage is reported but never gated, because tests that assert nothing can inflate it.
 - Design principles are enforced as checks, not left to review: tenant columns and schema grants (pgTAP), module boundaries (Spring Modulith, ArchUnit, import-linter, go-arch-lint, dependency-cruiser, Bazel `visibility`), no auth-mode switch in services (Semgrep), contract compatibility (oasdiff, buf breaking), workflow determinism (Temporal replay tests).
+- Dependency rules are tests too:
+  - **Direction:** domain code never depends on adapters (web, persistence, Kafka, Temporal, vendor SDKs), and no service depends on another service. Services depend only on `libs/*/platform`, `proto/` and generated clients.
+  - **No cycles** at any level.
+  - **Third-party policy:** every library must be on the licence allow-list and not in `quality/dependencies.yaml` (bans with replacements). There is one version per library per language. A new direct dependency must pass the adoption bar, and the verifier records the evidence.
 - Flaky tests are quarantined with an issue, never retried silently. A check whose result only a human can interpret does not count as verification.
 
 ## Stack
