@@ -11,21 +11,32 @@ Don't reinvent the wheel. Any concern that is not Aperture's product differentia
 - **Adoption bar:** a release in the last six months, more than one maintainer or a backing organisation, a licence compatible with shipping Aperture self-hosted, works in our language and build.
 - **Exceptions:** hand-writing something on the "adopt" side needs an ADR in `docs/adr/` naming the candidates considered and why each failed the bar.
 
+## Core Principle: Behavior by Example (BDD)
+
+We specify what the product does with concrete examples, in the words of the domain, before anyone writes a test or code. This is behaviour-driven development as a practice (Dan North) and specification by example (Gojko Adzic). It is not a test framework.
+
+- **Language:** `docs/glossary.md` is the only source of domain words. Specs, tests, API names, events and UI copy use those words. Humans own the glossary. A spec that needs a new word adds it in the same change, and the human approves the word together with the scenarios.
+- **Scenarios are the acceptance criteria.** Each one is a Gherkin scenario in `specs/NNN-slug/spec.md`: one persona, exactly one When, and a Then that names something a person can observe (screen text, an HTTP status, an event on a topic, a journal entry). It carries a unique `@AC-n` tag and a `@persona-*` tag. A rule nobody could point at is sent back.
+- **Examples, not matrices.** A handful of related inputs is a Scenario Outline with an Examples table. A combinatorial rule (every endpoint by every persona) stays a generated table, and one scenario points at it. A mathematical rule (scoring, parsing) stays a property test named in the spec. Forcing those into Gherkin hides the data.
+- **The scenario is executed by an ordinary test.** The test author writes a Playwright, API or CLI test whose title cites `@AC-n` and whose assertions are the Then lines. There is no step-definition layer and no Cucumber, Behave, pytest-bdd, Gauge or SpecFlow runner. A step definition is a place a scenario can pass while asserting nothing.
+- **Traceability:** every scenario has exactly one acceptance test, and every acceptance test cites exactly one scenario. `aperture dev spec check` parses the scenarios with a Gherkin parser and the `scenario-trace` check enforces the mapping. A scenario nothing runs is a comment. A test with no scenario is behaviour nobody asked for.
+- **The conversation is the spec gate.** The human reads each scenario as an example and rejects any Then they could not observe. That approval is the whole of the BDD conversation in a one-person project.
+
 ## Core Principle: Nobody Grades Their Own Work
 
 Features are delivered by separate agent sessions that hand off through files in the repo, never through transcripts. A session works in exactly one role.
 
 | Role | Reads | Writes | Must not |
 |------|-------|--------|----------|
-| Spec author | Request, codebase, ADRs, external research | `specs/NNN-slug/spec.md` (acceptance criteria `AC-n` as Given/When/Then with persona and observable output, non-goals, open questions, risk tier) and `plan.md` | Write code or tests |
-| Test author | `spec.md`, public contracts (OpenAPI, proto, CLI surface) | Black-box acceptance tests in `tests/acceptance/NNN-slug/` and `specs/NNN-slug/acceptance.lock` | Read the implementation |
+| Spec author | Request, codebase, ADRs, `docs/glossary.md`, external research | `specs/NNN-slug/spec.md` (Gherkin scenarios tagged `@AC-n`, non-goals, open questions, risk tier; new glossary words) and `plan.md` | Write code or tests |
+| Test author | `spec.md`, public contracts (OpenAPI, proto, CLI surface) | One black-box acceptance test per scenario in `tests/acceptance/NNN-slug/`, titled with its `@AC-n`, and `specs/NNN-slug/acceptance.lock` | Read the implementation; add a step-definition layer |
 | Implementer | `spec.md`, `plan.md`, acceptance tests (read-only) | Product code and its own unit/integration tests | Edit `tests/acceptance/**` or the lock |
 | Verifier | `spec.md` and the PR diff; not the implementer's transcript | `specs/NNN-slug/verification.md` with a verdict and evidence per `AC-n`, plus its own held-out tests | Edit product code |
 
-- **Gates:** a human approves `spec.md` before tests are written. Acceptance tests must fail on `main` with an assertion failure (RED) before implementation starts, and must stay byte-identical to the lock afterwards. The verifier works from a clean checkout and a clean stack. It runs CI, mutation testing on changed files and the anti-cheat scan (skip markers, test-specific branches in product code, weakened assertions) before giving its own judgment. A human merges after reading `verification.md`.
+- **Gates:** a human approves the scenarios in `spec.md` before tests are written. `scenario-trace` requires exactly one acceptance test per scenario and the other way around. Acceptance tests must fail on `main` with an assertion failure (RED) before implementation starts, and must stay byte-identical to the lock afterwards. The verifier works from a clean checkout and a clean stack. It runs CI, mutation testing on changed files and the anti-cheat scan (skip markers, test-specific branches in product code, weakened assertions) before giving its own judgment. A human merges after reading `verification.md`.
 - **Human review, outcome first:** the verifier writes the PR description as a review packet in this order:
   1. Outcome: what a user can do now, and for which personas.
-  2. Evidence per `AC-n`: video, screenshots, command output or journal entries, with before and after for UI changes.
+  2. Evidence per scenario: the Then line, then video, screenshots, command output or journal entries, with before and after for UI changes.
   3. Try it: commands to reach the feature as a persona.
   4. Unrequested changes: diff hunks that map to no AC.
   5. Changed expectations: snapshots, contracts, migrations, thresholds.

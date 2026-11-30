@@ -36,6 +36,10 @@ See [DOCS.md](DOCS.md) for full setup instructions.
 
 Don't reinvent the wheel. Before writing code for a concern that is not Aperture's product domain (UI components, CLI parsing, terminal output, auth, crypto, retries, scheduling, codegen and so on), use a maintained library, service or open specification. A dependency qualifies when it has a release in the last six months, more than one maintainer or a backing organisation, and a licence compatible with self-hosted distribution. If no candidate qualifies, record the decision in an ADR under `docs/adr/` before building it yourself.
 
+## Core Principle: Behavior by Example (BDD)
+
+Behaviour is specified as concrete examples before tests or code exist. Each acceptance criterion is a Gherkin scenario in the spec: one persona, one action, and an outcome someone can observe, written in the words of `docs/glossary.md`. The human approves those examples. Each scenario then becomes one ordinary acceptance test, with no step-definition framework in between. Combinatorial rules stay tables, and mathematical rules stay property tests. See [AGENTS.md](AGENTS.md).
+
 ## Core Principle: Nobody Grades Their Own Work
 
 Every feature goes spec → acceptance tests → implementation → independent verification. The person or agent session who implements a change never writes its acceptance tests and never verifies it. Acceptance tests are written from the approved spec, shown to fail first, and locked before implementation. Verification runs from a clean checkout against a clean stack and records evidence for each acceptance criterion. Reviewers judge the outcome first: the PR leads with what a user can now do and the evidence for each criterion. It also lists any changes the spec did not ask for, any changed expectations, anything not verified, and the files whose code needs reading. See [AGENTS.md](AGENTS.md) for the roles and gates.
