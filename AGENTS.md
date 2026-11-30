@@ -23,6 +23,17 @@ Features are delivered by separate agent sessions that hand off through files in
 | Verifier | `spec.md` and the PR diff; not the implementer's transcript | `specs/NNN-slug/verification.md` with a verdict and evidence per `AC-n`, plus its own held-out tests | Edit product code |
 
 - **Gates:** a human approves `spec.md` before tests are written. Acceptance tests must fail on `main` with an assertion failure (RED) before implementation starts, and must stay byte-identical to the lock afterwards. The verifier works from a clean checkout and a clean stack. It runs CI, mutation testing on changed files and the anti-cheat scan (skip markers, test-specific branches in product code, weakened assertions) before giving its own judgment. A human merges after reading `verification.md`.
+- **Human review, outcome first:** the verifier writes the PR description as a review packet in this order:
+  1. Outcome: what a user can do now, and for which personas.
+  2. Evidence per `AC-n`: video, screenshots, command output or journal entries, with before and after for UI changes.
+  3. Try it: commands to reach the feature as a persona.
+  4. Unrequested changes: diff hunks that map to no AC.
+  5. Changed expectations: snapshots, contracts, migrations, thresholds.
+  6. Not verified: say "none" explicitly if everything ran.
+  7. Where to read code: files flagged by the risk rules, with the reason.
+  8. Scorecard and provenance: commit, environment, run IDs.
+
+  The human judges whether this is what was wanted and reads code where the packet points. Tier 2 changes, new dependencies and new boundaries always get a code read, and a random sample of Tier 1 PRs gets one too.
 - **Disputes:** if an acceptance test contradicts the spec, the implementer records it in `specs/NNN-slug/disputes.md` and stops. It never changes the test or special-cases the code to pass.
 - **Third parties:** PRs and agent sessions only use local fakes that expose what they received (Mailpit for email; WireMock for Slack, Teams, webhooks and LLM APIs), so every side effect can be asserted. Provider sandboxes run in a nightly contract job that detects fakes drifting from the real APIs.
 
