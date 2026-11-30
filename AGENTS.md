@@ -11,6 +11,21 @@ Don't reinvent the wheel. Any concern that is not Aperture's product differentia
 - **Adoption bar:** a release in the last six months, more than one maintainer or a backing organisation, a licence compatible with shipping Aperture self-hosted, works in our language and build.
 - **Exceptions:** hand-writing something on the "adopt" side needs an ADR in `docs/adr/` naming the candidates considered and why each failed the bar.
 
+## Core Principle: Nobody Grades Their Own Work
+
+Features are delivered by separate agent sessions that hand off through files in the repo, never through transcripts. A session works in exactly one role.
+
+| Role | Reads | Writes | Must not |
+|------|-------|--------|----------|
+| Spec author | Request, codebase, ADRs, external research | `specs/NNN-slug/spec.md` (acceptance criteria `AC-n` as Given/When/Then with persona and observable output, non-goals, open questions, risk tier) and `plan.md` | Write code or tests |
+| Test author | `spec.md`, public contracts (OpenAPI, proto, CLI surface) | Black-box acceptance tests in `tests/acceptance/NNN-slug/` and `specs/NNN-slug/acceptance.lock` | Read the implementation |
+| Implementer | `spec.md`, `plan.md`, acceptance tests (read-only) | Product code and its own unit/integration tests | Edit `tests/acceptance/**` or the lock |
+| Verifier | `spec.md` and the PR diff; not the implementer's transcript | `specs/NNN-slug/verification.md` with a verdict and evidence per `AC-n`, plus its own held-out tests | Edit product code |
+
+- **Gates:** a human approves `spec.md` before tests are written. Acceptance tests must fail on `main` with an assertion failure (RED) before implementation starts, and must stay byte-identical to the lock afterwards. The verifier works from a clean checkout and a clean stack. It runs CI, mutation testing on changed files and the anti-cheat scan (skip markers, test-specific branches in product code, weakened assertions) before giving its own judgment. A human merges after reading `verification.md`.
+- **Disputes:** if an acceptance test contradicts the spec, the implementer records it in `specs/NNN-slug/disputes.md` and stops. It never changes the test or special-cases the code to pass.
+- **Third parties:** PRs and agent sessions only use local fakes that expose what they received (Mailpit for email; WireMock for Slack, Teams, webhooks and LLM APIs), so every side effect can be asserted. Provider sandboxes run in a nightly contract job that detects fakes drifting from the real APIs.
+
 ## Stack
 
 | Layer   | Tech |

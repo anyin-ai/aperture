@@ -9,6 +9,8 @@ alwaysApply: true
 
 **Core principle — adopt, don't build:** never write our own wheel when a maintained library, service or open spec covers the concern. Only the product domain (visibility analysis, action layer, ingestion rules, agent/content workflows, CLI command tree, MCP tool mapping, product screens) is custom code. Examples: UI from component libraries (shadcn/ui, assistant-ui, Ory Elements), not hand-made primitives; the Rust CLI on clap and its ecosystem, not custom parsing or terminal rendering. Adopted dependencies must be actively released, have a backing organisation or several maintainers, and carry a compatible licence. Anything else needs an ADR in `docs/adr/`.
 
+**Core principle — nobody grades their own work:** a session acts in one role only: spec author, test author, implementer or verifier (see AGENTS.md). Implementers never edit `tests/acceptance/**` or `acceptance.lock`; if a test contradicts the spec, record it in `specs/NNN-slug/disputes.md` and stop. Verifiers work from a clean checkout and stack, never edit product code, and report evidence per acceptance criterion in `verification.md`. Tests talk to third parties only through local fakes that expose what they received (Mailpit, WireMock), never live providers.
+
 **Layout:**
 - `backend/app/` — FastAPI app: `main.py`, `database.py`, `models.py`, `schemas.py`, `routers/`, `services/` (including `services/llm/` for providers + the `providers.py` catalog)
 - `backend/tests/` — pytest; add tests here for new backend functionality

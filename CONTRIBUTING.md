@@ -36,6 +36,10 @@ See [DOCS.md](DOCS.md) for full setup instructions.
 
 Don't reinvent the wheel. Before writing code for a concern that is not Aperture's product domain (UI components, CLI parsing, terminal output, auth, crypto, retries, scheduling, codegen and so on), use a maintained library, service or open specification. A dependency qualifies when it has a release in the last six months, more than one maintainer or a backing organisation, and a licence compatible with self-hosted distribution. If no candidate qualifies, record the decision in an ADR under `docs/adr/` before building it yourself.
 
+## Core Principle: Nobody Grades Their Own Work
+
+Every feature goes spec → acceptance tests → implementation → independent verification. The person or agent session who implements a change never writes its acceptance tests and never verifies it. Acceptance tests are written from the approved spec, shown to fail first, and locked before implementation. Verification runs from a clean checkout against a clean stack and records evidence for each acceptance criterion. See [AGENTS.md](AGENTS.md) for the roles and gates.
+
 ## Code Style
 
 ### Backend (Python)
