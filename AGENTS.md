@@ -2,6 +2,15 @@
 
 **Aperture** is open-source AI visibility infrastructure: it tracks how brands appear (or don’t) across ChatGPT, Perplexity, and other LLM-powered search engines. Self-hosted, bring your own API keys.
 
+## Core Principle: Adopt, Don't Build
+
+Don't reinvent the wheel. Any concern that is not Aperture's product differentiator uses a maintained library, service or open specification; our code is the domain logic plus thin glue.
+
+- **Build:** visibility analysis (mentions, citations, scoring), the action layer and domain model, ingestion and classification rules, agent and content workflows, CLI command tree, MCP tool mapping, product screens.
+- **Adopt:** everything else — UI components (e.g. shadcn/ui, assistant-ui, Ory Elements), CLI parsing and terminal output (e.g. clap and its ecosystem in Rust), auth, crypto, transport, storage, retries, schedulers, outboxes, codegen, migrations, release tooling.
+- **Adoption bar:** a release in the last six months, more than one maintainer or a backing organisation, a licence compatible with shipping Aperture self-hosted, works in our language and build.
+- **Exceptions:** hand-writing something on the "adopt" side needs an ADR in `docs/adr/` naming the candidates considered and why each failed the bar.
+
 ## Stack
 
 | Layer   | Tech |

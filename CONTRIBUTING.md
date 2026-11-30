@@ -32,6 +32,10 @@ Open a GitHub issue with the `enhancement` label. Describe:
 
 See [DOCS.md](DOCS.md) for full setup instructions.
 
+## Core Principle: Adopt, Don't Build
+
+Don't reinvent the wheel. Before writing code for a concern that is not Aperture's product domain (UI components, CLI parsing, terminal output, auth, crypto, retries, scheduling, codegen and so on), use a maintained library, service or open specification. A dependency qualifies when it has a release in the last six months, more than one maintainer or a backing organisation, and a licence compatible with self-hosted distribution. If no candidate qualifies, record the decision in an ADR under `docs/adr/` before building it yourself.
+
 ## Code Style
 
 ### Backend (Python)
