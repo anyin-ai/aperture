@@ -20,6 +20,8 @@ Humans own this file. A spec that needs a new word adds it here in the same chan
 | Site | A customer domain we collect traffic and crawl data for | property |
 | Scenario | One example of behavior: one persona, one action, one observable outcome, tagged `@AC-n` | requirement, story |
 | Acceptance criterion | The scenario's `@AC-n` tag. The criterion is the scenario. | ticket |
+| Web app | The main product interface, `apps/web` (Next.js). Admin and ops screens live here, behind roles. | console, dashboard, frontend, portal |
+| Workbench | The development control panel, `apps/workbench` (Angular): the visual companion of `aperture dev`. Not shipped to customers. | admin app, dev console, devtools |
 
 Two technical names stay technical, and the glossary says so:
 
