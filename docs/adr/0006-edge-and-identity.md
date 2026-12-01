@@ -10,11 +10,12 @@ Sign-in, sessions, OAuth and API keys are not Aperture's product, so they are ad
 
 - **Edge.** Traefik terminates TLS and routes. Ory Oathkeeper proves who is calling and signs a short-lived internal token. `/api/v1/*` goes to `core-api`; everything else goes to the web app, which serves its public config at `/config.json`. A policy check rejects overlapping routes.
 - **People** sign in through Ory Kratos, rendered with Ory Elements. **Machines** (API keys, the CLI device flow, MCP connectors) use Ory Hydra, from M1.
-- **The internal token** carries `sub`, `scopes` and the client kind (session, API key, service). It carries no workspace and no role (ADR 0005). Oathkeeper has one catch-all rule per upstream.
+- **The internal token** carries `sub`, `email`, `scopes` and the client kind (session, API key, service). Oathkeeper copies `email` from the sign-in session; a token for an API key or a service has none. It carries no workspace and no role (ADR 0005). Oathkeeper has one catch-all rule per upstream.
+- **Showing people.** The tenancy module keeps `identities` (id, email), written when a token shows an email it has not stored. The member list and `GET /api/v1/me` read it, so `core-api` never calls Kratos to render a screen.
 - **Fake the key, keep the lock.** In test mode a test issuer (mock-oauth2-server) replaces Kratos and Hydra as the proof of identity. Everything after that proof is identical: the same Oathkeeper, the same signed token, the same checks in `core-api`. No service knows which mode is running.
 - **One rule template.** Both Oathkeeper rule files are rendered from one template whose only variable is the list of authenticators. A policy check asserts they differ in nothing else.
 - **The persona switcher** at `/dev/login` is a small container in the test overlay, routed only there. The web image is identical in every mode and contains no switch.
-- **Parity between modes** means the same claim names, the same scopes and client kind, and a `sub` that resolves to the same persona. Memberships reference a persona id that both the test issuer and Kratos map to.
+- **Parity between modes** means the same claim names, the same scopes and client kind, and a `sub` and `email` that resolve to the same persona. Memberships reference a persona id that both the test issuer and Kratos map to.
 - **Guards.** Deployed configuration contains no test issuer; a policy check on rendered config and `aperture admin doctor` both fail if one appears.
 - **Cross-site requests.** The API accepts session cookies, so every state-changing request needs a JSON content type and a custom header, with `SameSite=Lax` cookies.
 - **Services.** Each worker and `mcp-server` has its own client-credentials identity. Calls carry `acting_for` (identity and workspace) and `core-api` re-checks that person's membership at call time. `mcp-server` validates tokens issued for itself and never forwards them.

@@ -42,7 +42,7 @@ Schema `tenancy`, owned by `core-api`.
 | `organization_memberships` | `organization_id`, `identity_id`, `role` (`owner`, `admin`); unique on the pair | Exempt |
 | `workspaces` | `id`, `organization_id`, `slug` unique across the install, `name`, `default_locale` | Exempt |
 | `memberships` | `workspace_id`, `identity_id`, `role` (`owner`, `admin`, `member`, `viewer`); unique on the pair | Row-level security |
-| `identities` | `id`, `email`. Only if open question 1 is accepted. | Exempt |
+| `identities` | `id`, `email`. Written when a token shows an email not yet stored. | Exempt |
 
 Primary keys are UUIDv7. Every timestamp is `timestamptz`.
 
@@ -61,7 +61,7 @@ Primary keys are UUIDv7. Every timestamp is `timestamptz`.
 | Keto parity | For every persona, Keto and the membership tables give the same answer |
 | Rule template | The two Oathkeeper rule files differ only in their list of authenticators |
 | No test issuer in deployed config | A policy check on rendered config; `aperture admin doctor` at run time |
-| Claim shape | A token minted from the test issuer and one from Kratos have the same claim names, scopes and client kind |
+| Claim shape | A token minted from the test issuer and one from Kratos have the same claim names, scopes and client kind, and the same `sub` and `email` for one persona. Timestamps and token ids are excluded. |
 | Cross-site requests | A form post to a state-changing operation is refused |
 | Contract drift | The export from the running `core-api` equals the OpenAPI file for delivered operations |
 | Both modes | For this spec only, the whole acceptance suite runs in test mode and with `--auth ory`. AC-17 and AC-18 run only with `--auth ory`. |

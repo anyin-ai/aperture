@@ -12,7 +12,7 @@ A person can belong to several workspaces in several organizations, with a diffe
 - **The workspace is in the path.** Every workspace-scoped route is `/api/v1/workspaces/{id}/...`. The server keeps no "selected workspace".
 - **`core-api` decides.** `tenancy.memberships` and `tenancy.organization_memberships` are the only authority. Each request does one indexed lookup. Not a member: 404. A member without the required role: 403. Clients read roles from `GET /api/v1/me`.
 - **Keto is a projection.** A listener in the tenancy module writes each membership change to Keto idempotently. A reconciler repairs drift nightly and after seeding. Nothing decides from Keto until a feature shares a single object. A test asserts that Keto and the tables agree for every persona.
-- **The workspace column, precisely.** Every table has `workspace_id NOT NULL`, including child tables, except a named list: `organizations`, `organization_memberships`, `workspaces`, global reference tables and framework tables. Postgres row-level security enforces it from a per-transaction setting. A schema test asserts every non-exempt table has the policy.
+- **The workspace column, precisely.** Every table has `workspace_id NOT NULL`, including child tables, except a named list: `organizations`, `organization_memberships`, `workspaces`, `identities`, global reference tables and framework tables. Postgres row-level security enforces it from a per-transaction setting. A schema test asserts every non-exempt table has the policy.
 - **Identity-scoped queries** (`/me`, the caller's workspace list) are the second named exemption: they filter by the caller's identity, not by one workspace.
 - A workspace `slug` is unique across the install.
 

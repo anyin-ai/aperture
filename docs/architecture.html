@@ -73,7 +73,7 @@ li{margin:4px 0}
 <body>
 <main>
 <h1>Aperture &mdash; Architecture and Plan</h1>
-<p class="lede">How visible is a brand inside AI systems, why, and what should it do about it? Self-hosted, bring your own model keys. This is the lean version: final decisions only, then the order we build them in. Nothing here is built yet. Updated 1 Dec 2026.</p>
+<p class="lede">How visible is a brand inside AI systems, why, and what should it do about it? Self-hosted, bring your own model keys. This is the lean version: final decisions only, then the order we build them in. Nothing here is built yet. Updated 2 Dec 2026.</p>
 
 <div class="tabs">
 <div class="row" role="tablist" aria-label="Architecture"><span class="rowlabel">Architecture</span>
@@ -192,7 +192,7 @@ li{margin:4px 0}
 </div>
 <div class="tw"><table>
 <tr><th>Concern</th><th>Decision</th></tr>
-<tr><td>Internal token <span class="tag">revised</span></td><td>Carries <code>sub</code>, <code>scopes</code> and the client kind (session, API key, service). No workspace and no role: a person can hold several, and they change. Oathkeeper has one catch-all rule per upstream, so a new endpoint never edits edge config.</td></tr>
+<tr><td>Internal token <span class="tag">revised</span></td><td>Carries <code>sub</code>, <code>email</code>, <code>scopes</code> and the client kind (session, API key, service). The email is copied from the sign-in session so screens can show people without a call to Kratos. No workspace and no role: a person can hold several, and they change. Oathkeeper has one catch-all rule per upstream, so a new endpoint never edits edge config.</td></tr>
 <tr><td>Authorization <span class="tag">revised</span></td><td>core-api decides. <code>tenancy.memberships</code> is the single authority; one indexed lookup per request. Not a member: 404. Member without the role: 403. The web app reads roles from <code>GET /api/v1/me</code>.</td></tr>
 <tr><td>Keto <span class="tag">revised</span></td><td>A projection of the memberships tables. A listener in the tenancy module writes each change to Keto idempotently, and a reconciler repairs drift nightly and after seeding. Nothing decides from Keto until a feature shares a single object; a test asserts Keto and the table agree for every persona.</td></tr>
 <tr><td>Cross-site requests <span class="tag">revised</span></td><td>The API accepts session cookies, so every state-changing request needs a JSON content type and a custom header, with <code>SameSite=Lax</code> cookies. A test sends a form post and expects a refusal.</td></tr>
@@ -208,7 +208,7 @@ li{margin:4px 0}
 <li>A test issuer (mock-oauth2-server) replaces Kratos and Hydra as the proof of identity. Nothing else changes.</li>
 <li><span class="tag">revised</span> Both Oathkeeper rule files are rendered from one template whose only variable is the list of authenticators. A policy check asserts they differ in nothing else.</li>
 <li><span class="tag">revised</span> The persona switcher at <code>/dev/login</code> is a small container in the test overlay, routed only there. The web image is byte-identical in every mode and contains no switch.</li>
-<li><span class="tag">revised</span> Parity between modes means: the same claim names, the same scopes and client kind, and a <code>sub</code> that resolves to the same persona. Timestamps and token ids are excluded. Memberships reference a persona id that both the test issuer and Kratos map to, so the personas line up in both modes.</li>
+<li><span class="tag">revised</span> Parity between modes means: the same claim names, the same scopes and client kind, and a <code>sub</code> and <code>email</code> that resolve to the same persona. Timestamps and token ids are excluded. Memberships reference a persona id that both the test issuer and Kratos map to, so the personas line up in both modes.</li>
 <li>Deployed environments contain no test issuer. A policy check on rendered config and <code>aperture admin doctor</code> both fail if one appears.</li>
 </ul>
 <h3>Personas</h3>
@@ -228,12 +228,13 @@ li{margin:4px 0}
 <section class="panel" id="data">
 <h2>Data model</h2>
 <p>Postgres holds entities people edit. ClickHouse holds facts. S3 holds large text. One Postgres instance; core-api connects with one role and owns one schema per module, with module boundaries enforced by Spring Modulith. No foreign key and no query crosses a schema, so a module can later move to its own service and database. Ory and Temporal each keep their own database on the same instance.</p>
-<div class="note"><b>The workspace rule, precisely.</b> Every table has <code>workspace_id NOT NULL</code>, including child tables, except a named list: <code>organizations</code>, <code>organization_memberships</code>, <code>workspaces</code>, global reference tables (<code>surfaces</code>) and framework tables. Postgres row-level security enforces it from a per-transaction setting, and a schema test asserts every non-exempt table has the policy. Queries scoped to the caller's identity (<code>/me</code>, the workspace list) are the second named exemption.</div>
+<div class="note"><b>The workspace rule, precisely.</b> Every table has <code>workspace_id NOT NULL</code>, including child tables, except a named list: <code>organizations</code>, <code>organization_memberships</code>, <code>workspaces</code>, <code>identities</code>, global reference tables (<code>surfaces</code>) and framework tables. Postgres row-level security enforces it from a per-transaction setting, and a schema test asserts every non-exempt table has the policy. Queries scoped to the caller's identity (<code>/me</code>, the workspace list) are the second named exemption.</div>
 <h3>Postgres</h3>
 <div class="tw nw"><table>
 <tr><th>Schema</th><th>Table</th><th>What matters</th><th>From</th></tr>
 <tr><td>tenancy</td><td>organizations</td><td><code>slug</code> unique, <code>name</code></td><td>M0</td></tr>
 <tr><td></td><td>organization_memberships <span class="tag">revised</span></td><td><code>organization_id</code>, <code>identity_id</code>, role <code>owner|admin</code></td><td>M0</td></tr>
+<tr><td></td><td>identities <span class="tag">revised</span></td><td><code>id</code>, <code>email</code>, written from the token. Lets the member list show people.</td><td>M0</td></tr>
 <tr><td></td><td>workspaces</td><td><code>organization_id</code>, <code>slug</code> unique across the install, <code>name</code>, <code>default_locale</code></td><td>M0</td></tr>
 <tr><td></td><td>memberships</td><td><code>workspace_id</code>, <code>identity_id</code>, role <code>owner|admin|member|viewer</code>. The authority for access.</td><td>M0</td></tr>
 <tr><td></td><td>api_keys</td><td><code>workspace_id</code>, <code>hydra_client_id</code>, <code>name</code>, <code>scopes</code>, <code>revoked_at</code></td><td>M1</td></tr>

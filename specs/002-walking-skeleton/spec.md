@@ -13,7 +13,8 @@ Tier 2. Sign-in and tenancy. The verifier runs on another model family than the 
 ## Scope
 
 - The edge with Oathkeeper, the test issuer and the persona switcher container; Kratos and Mailpit when the stack starts with `--auth ory`.
-- The tenancy module in `core-api`: organizations, organization memberships, workspaces, memberships, with row-level security and Keto as a projection.
+- The tenancy module in `core-api`: organizations, organization memberships, workspaces, memberships and identities, with row-level security and Keto as a projection.
+- The internal token carries the caller's email, so the overview and the member list can show it ([ADR 0006](../../docs/adr/0006-edge-and-identity.md)).
 - Eight API operations, in [openapi/core-api.yaml](../../openapi/core-api.yaml) marked `x-spec: "002"`.
 - The web app: sign-in and sign-out, onboarding, the workspace overview, the workspace switcher, renaming a workspace.
 - The CLI: `dev seed personas`, `dev login --as`, `auth whoami`, `auth status`, `auth logout`, `admin doctor`. `dev up` seeds the personas by default.
@@ -212,8 +213,7 @@ Scenario: A new person registers and reaches onboarding
 
 ## Open questions
 
-1. **Where the web app gets an email from.** The internal token carries `sub`, scopes and the client kind, and no email. The overview and the member list need one to show. Recommendation: Oathkeeper copies the email from the sign-in session into an `email` claim, and the tenancy module keeps a small `identities` table (id, email) that it updates on each request. This amends ADR 0006 by one claim.
-2. **Where a persona in several workspaces lands.** Recommendation: the workspace it used last in this browser, otherwise the first by name. AC-1 relies on "first by name" for `agency@orbit`.
-3. **The first owner on a fresh install.** Recommendation: open registration plus onboarding, as AC-18 shows. An `aperture admin` command to close registration comes when an operator asks.
-4. **`agency@orbit` changed.** Earlier documents made it an admin of Orbit and a member in Globex. Seeding goes through the API, where creating an organization or a workspace makes the caller its owner. Recommendation: accept owner, as the table above states.
-5. **A persona tag for all personas.** AC-1 uses `@persona-all` and AC-12 uses `@persona-none`. Recommendation: allow both in `spec check`.
+1. **Where a persona in several workspaces lands.** Recommendation: the workspace it used last in this browser, otherwise the first by name. AC-1 relies on "first by name" for `agency@orbit`.
+2. **The first owner on a fresh install.** Recommendation: open registration plus onboarding, as AC-18 shows. An `aperture admin` command to close registration comes when an operator asks.
+3. **`agency@orbit` changed.** Earlier documents made it an admin of Orbit and a member in Globex. Seeding goes through the API, where creating an organization or a workspace makes the caller its owner. Recommendation: accept owner, as the table above states.
+4. **A persona tag for all personas.** AC-1 uses `@persona-all` and AC-12 uses `@persona-none`. Recommendation: allow both in `spec check`.
