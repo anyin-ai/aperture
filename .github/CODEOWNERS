@@ -1,0 +1,8 @@
+/AGENTS.md @astrowq
+/.github/ @astrowq
+/quality/ @astrowq
+/docs/agents/ @astrowq
+/docs/adr/ @astrowq
+/docs/glossary.md @astrowq
+/tests/acceptance/ @astrowq
+/specs/*/acceptance.lock @astrowq

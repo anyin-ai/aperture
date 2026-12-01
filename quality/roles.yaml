@@ -1,0 +1,81 @@
+version: 1
+
+pull_requests:
+  spec:
+    roles: [spec-author]
+    gate: human-approves-scenarios
+  test:
+    roles: [test-author]
+    gate: scenario-trace-and-red-proof
+  delivery:
+    roles: [implementer, verifier]
+    gate: scorecard-and-review-packet
+
+roles:
+  spec-author:
+    reads:
+      - "**"
+    writes:
+      - specs/*/spec.md
+      - specs/*/plan.md
+      - docs/glossary.md
+      - docs/adr/**
+      - openapi/**
+      - proto/**
+
+  test-author:
+    reads:
+      - AGENTS.md
+      - README.md
+      - docs/**
+      - specs/**
+      - openapi/**
+      - proto/**
+      - seeds/**
+      - quality/**
+      - tests/acceptance/**
+    writes:
+      - tests/acceptance/**
+      - specs/*/acceptance.lock
+
+  implementer:
+    reads:
+      - "**"
+    writes:
+      - "**"
+    never_writes:
+      - specs/*/spec.md
+      - specs/*/plan.md
+      - specs/*/acceptance.lock
+      - specs/*/verification.md
+      - tests/acceptance/**
+      - tests/verifier/**
+      - openapi/**
+      - proto/**
+      - docs/glossary.md
+      - docs/adr/**
+
+  verifier:
+    reads:
+      - "**"
+    writes:
+      - specs/*/verification.md
+      - tests/verifier/**
+
+protected_paths:
+  - AGENTS.md
+  - .github/**
+  - quality/**
+  - docs/agents/**
+  - docs/adr/**
+  - docs/glossary.md
+  - tests/acceptance/**
+  - specs/*/acceptance.lock
+
+session_rules:
+  - id: one-role-per-session
+    rule: no two roles in one feature share a Session trailer
+  - id: verifier-follows-implementer
+    rule: no implementer commit follows the final verification.md
+  - id: tier-2-model-family
+    rule: for a Tier 2 spec the verifier's model family differs from the implementer's
