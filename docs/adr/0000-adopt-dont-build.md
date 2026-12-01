@@ -4,7 +4,7 @@ Status: accepted
 
 ## Context
 
-Aperture v2 is eight services in five languages, built and maintained by one person with coding agents. Every concern we hand-write (parsing, auth, retries, outboxes, UI primitives, crypto) is code we must test, secure and keep current in every language it appears in.
+Aperture is eight services in five languages, built and maintained by one person with coding agents. Every concern we hand-write (parsing, auth, retries, outboxes, UI primitives, crypto) is code we must test, secure and keep current in every language it appears in.
 
 ## Decision
 

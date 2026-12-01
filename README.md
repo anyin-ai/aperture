@@ -6,9 +6,7 @@ Aperture probes what AI systems say about a brand, measures what AI crawlers and
 
 ## Status
 
-Aperture is being rebuilt from scratch as v2. Nothing in this branch runs yet. The first milestone (M0) is a walking skeleton: one command brings up the stack, seeds personas, and opens a console where you can sign in as each persona.
-
-The previous version (FastAPI backend, Next.js frontend) is preserved at the [`v0-legacy`](https://github.com/anyin-ai/aperture/tree/v0-legacy) tag.
+Aperture is being built. Nothing in this repository runs yet. The first milestone (M0) is a walking skeleton: one command brings up the stack, seeds personas, and opens a console where you can sign in as each persona.
 
 ## Architecture in one paragraph
 

@@ -1,6 +1,6 @@
 # AGENTS.md — Context for AI Assistants
 
-**Aperture** is open-source AI visibility infrastructure: how visible a brand is inside AI systems, why, and what to do about it. Self-hosted, bring your own model keys. v2 is being built from scratch; the previous version is at the `v0-legacy` tag.
+**Aperture** is open-source AI visibility infrastructure: how visible a brand is inside AI systems, why, and what to do about it. Self-hosted, bring your own model keys.
 
 ## Core Principle: Adopt, Don't Build
 

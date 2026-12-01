@@ -1,14 +1,13 @@
-# 0001. Rewrite as a polyglot Bazel monorepo
+# 0001. Polyglot Bazel monorepo
 
 Status: accepted
 
 ## Context
 
-v0 was a FastAPI backend and a Next.js frontend for running visibility audits against LLM providers. v2 adds tenancy, web and crawler ingestion, streaming analytics, durable workflows, agents and an MCP server. The v0 code shares neither its data model nor its runtime shape with v2, and keeping it alive would mean a migration nobody needs. v0 is preserved at the `v0-legacy` tag.
+Aperture adds tenancy, web and crawler ingestion, streaming analytics, durable workflows, agents and an MCP server. These need different runtimes, and each is best served by its own language.
 
 ## Decision
 
-- Delete v0 from `main` and start from an empty tree.
 - One repository for every service, app, contract and deployment file, built with Bazel (bzlmod).
 - Languages follow the runtime profile of each service: Java (Spring Boot, Spring Modulith, Kafka Streams) for the core domain and analytics, Rust for the ingestion edge and the CLI, Python for LLM and agent workers, Go for the crawler and notifier, TypeScript for the console and the MCP server, Swift for a later macOS app.
 - Bazel owns proto codegen, backend builds, container images and dependency-direction checks. The TypeScript apps build with pnpm and are wrapped as Bazel targets until after M2.
