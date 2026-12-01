@@ -1,6 +1,6 @@
 # AGENTS.md — Context for AI Assistants
 
-**Aperture** is open-source AI visibility infrastructure: it tracks how brands appear (or don’t) across ChatGPT, Perplexity, and other LLM-powered search engines. Self-hosted, bring your own API keys.
+**Aperture** is open-source AI visibility infrastructure: how visible a brand is inside AI systems, why, and what to do about it. Self-hosted, bring your own model keys. v2 is being built from scratch; the previous version is at the `v0-legacy` tag.
 
 ## Core Principle: Adopt, Don't Build
 
@@ -62,31 +62,38 @@ Verification is a scorecard, not an opinion. Every check at every layer (lint an
   - **Third-party policy:** every library must be on the licence allow-list and not in `quality/dependencies.yaml` (bans with replacements). There is one version per library per language. A new direct dependency must pass the adoption bar, and the verifier records the evidence.
 - Flaky tests are quarantined with an issue, never retried silently. A check whose result only a human can interpret does not count as verification.
 
-## Stack
+## No Narrative Comments
 
-| Layer   | Tech |
-|--------|------|
-| Backend | Python 3.12, FastAPI, SQLAlchemy, Pydantic |
-| Frontend | TypeScript, React, Next.js (App Router), Tailwind CSS |
-| Run     | Docker Compose (optional); can run backend/frontend locally |
+Code carries no comment that explains, warns or justifies. Comments go stale, and a written justification becomes the pattern the next agent copies (Lauren Tan, *All Code Is Slop (Except Mine)*). Guidance goes where the next agent hits it when it breaks the rule: a lint diagnostic, a type, or a test.
 
-## Where to Look
+- Allowed: license headers, and suppression comments (`nolint`, `noqa`, `eslint-disable`, `@SuppressWarnings`, `#[allow]`) that cite the rule id and a reason.
+- Every custom lint rule's message names the root cause and the fix, so the diagnostic does the teaching a comment would have tried to do.
+- A new lint rule lands with zero violations. The same pull request fixes or deletes every existing case; there are no baseline files that keep the old pattern visible to copy.
+- Prefer a strict ban with one visible escape hatch over a rule that needs judgment.
 
-- **API & app entry:** `backend/app/main.py`
-- **DB models & schemas:** `backend/app/models.py`, `backend/app/schemas.py`
-- **API routes:** `backend/app/routers/` (brands, queries, audits, results, settings)
-- **Business logic:** `backend/app/services/` — `audit_service.py`, `analysis.py`, `services/llm/*.py` for each provider
-- **Tests:** `backend/tests/` (pytest)
-- **Frontend:** `frontend/src/` — `app/` (Next.js App Router routes + layout + `/api` proxy), `views/` (page components), `components/`, `hooks/`, `api/`, `types/`
+## Configuration
 
-## Run & Test
+One order in every language, highest first: flag, then environment variable, then YAML file, then the default compiled into the binary. Each deployable owns one typed schema; `libs/<lang>/platform` only loads it. A key has one name in every source (`database.url`, `APERTURE_DATABASE_URL`, `--database-url`). An unknown key fails. Secrets live only in the environment. The browser receives only fields the schema marks public.
 
-- **Full stack:** `docker compose up -d` → UI http://localhost:3000, API http://localhost:8000
-- **Backend dev:** `cd backend && pip install -r requirements.txt && uvicorn app.main:app --reload`
-- **Frontend dev:** `cd frontend && pnpm install && pnpm run dev`
-- **Backend tests:** `cd backend && pytest tests/ -v`
-- **Frontend build:** `cd frontend && pnpm run build`
+## Where Code Goes
 
-## Conventions
+- `services/` is the system: one deployable, one Postgres schema, one bounded context. A service never imports another service.
+- `apps/` is a product a person runs (console, `aperture` CLI, later the macOS app). Apps depend on generated clients only.
+- `libs/<lang>/platform` configures adopted libraries (auth, telemetry, config, Kafka). It holds no domain code.
+- `proto/` (events) and `openapi/` (the public API) are contracts. Nothing in them depends on anything else.
+- `tools/` stays empty until there is a real internal helper.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for code style (PEP 8, type hints, docstrings; TS strict, functional components, Tailwind). See [DOCS.md](DOCS.md) for architecture and configuration.
+Domain-driven design here is the short set: bounded contexts, `docs/glossary.md`, ports and adapters, and a domain model only in the core (Workspace, Brand, ProbeRun, ContentDraft). Everything else is a transaction script.
+
+## Editing AGENTS.md
+
+- This file holds principles that are true everywhere. A nested `AGENTS.md` exists only in a deployable (`apps/*`, `services/*`), at most about 40 lines: what it owns, the command that checks it, and rules no linter can express yet.
+- No directory maps, no file lists, no generated text. The agent can list a directory; a listing goes stale the day a file moves.
+- A line is added only when a check cannot say it, in the same pull request as the code it describes. Mark it "until <check>" and delete it when the check lands.
+- A correction from review becomes a lint, a type or a test first. Prose is the fallback.
+- `CLAUDE.md` is a symlink to this file, and `.cursor/rules/` only points here. Do not copy these rules anywhere else.
+- Role prompts for the four delivery roles live in `docs/agents/`. Decisions and their reasons live in `docs/adr/`.
+
+## Commits
+
+Conventional commits: `feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`.

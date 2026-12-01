@@ -1,60 +1,51 @@
+# Bazel
+/bazel-*
+.bazelrc.user
+
+# Environment and secrets
+.env
+.env.*
+!deploy/config/example.env
+
+# Java
+build/
+.gradle/
+*.class
+
+# Go
+/bin/
+
+# Rust
+target/
+
 # Python
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-.Python
-env/
-venv/
 .venv/
-*.egg-info/
-dist/
-build/
-*.egg
-.eggs/
 .pytest_cache/
-.coverage
-htmlcov/
-.mypy_cache/
 .ruff_cache/
+.mypy_cache/
 
-# Environment variables
-.env
-.env.local
-.env.*.local
-
-# Database
-*.db
-*.sqlite
-*.sqlite3
-
-# Node
+# TypeScript
 node_modules/
-frontend/dist/
-frontend/build/
-frontend/.vite/
-frontend/coverage/
-frontend/tsconfig.tsbuildinfo
+.next/
+.turbo/
+dist/
+coverage/
 *.tsbuildinfo
 
-# Next.js
-frontend/.next/
-frontend/out/
-next-env.d.ts
+# Swift
+.build/
+DerivedData/
+*.xcuserstate
 
-# IDE
-.vscode/
+# Test evidence and reports
+test-results/
+playwright-report/
+reports/
+verification.json
+
+# Editors and OS
 .idea/
-*.swp
-*.swo
+.vscode/
 .DS_Store
-
-# Docker
-.docker/
-
-# Logs
-*.log
-logs/
-
-# Claude Code (local agent-generated outputs)
-.claude/outputs/
