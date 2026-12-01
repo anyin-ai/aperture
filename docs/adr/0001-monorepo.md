@@ -9,7 +9,7 @@ Aperture adds tenancy, web and crawler ingestion, streaming analytics, durable w
 ## Decision
 
 - One repository for every service, app, contract and deployment file, built with Bazel (bzlmod).
-- Languages follow the runtime profile of each service: Java (Spring Boot, Spring Modulith, Kafka Streams) for the core domain and analytics, Rust for the ingestion edge and the CLI, Python for LLM and agent workers, Go for the crawler and notifier, TypeScript for the console and the MCP server, Swift for a later macOS app.
+- Languages follow the runtime profile of each service: Java (Spring Boot, Spring Modulith, Kafka Streams) for the core domain and analytics, Rust for the ingestion edge and the CLI, Python for LLM and agent workers, Go for the crawler and notifier, TypeScript for the web app, the workbench and the MCP server, Swift for a later macOS app.
 - Bazel owns proto codegen, backend builds, container images and dependency-direction checks. The TypeScript apps build with pnpm and are wrapped as Bazel targets until after M2.
 - Each language has one lockfile and one version per library.
 

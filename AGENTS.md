@@ -83,7 +83,7 @@ One order in every language, highest first: flag, then environment variable, the
 ## Where Code Goes
 
 - `services/` is the system: one deployable, one Postgres schema, one bounded context. A service never imports another service.
-- `apps/` is a product a person runs (console, `aperture` CLI, later the macOS app). Apps depend on generated clients only.
+- `apps/` is a product a person runs (web app, `aperture` CLI, workbench, later the macOS app). Apps depend on generated clients only.
 - `libs/<lang>/platform` configures adopted libraries (auth, telemetry, config, Kafka). It holds no domain code.
 - `proto/` (events) and `openapi/` (the public API) are contracts. Nothing in them depends on anything else.
 - `tools/` stays empty until there is a real internal helper.
