@@ -66,10 +66,15 @@ Verification is a scorecard, not an opinion. Every check at every layer (lint an
 
 Code carries no comment that explains, warns or justifies. Comments go stale, and a written justification becomes the pattern the next agent copies (Lauren Tan, *All Code Is Slop (Except Mine)*). Guidance goes where the next agent hits it when it breaks the rule: a lint diagnostic, a type, or a test.
 
-- Allowed: license headers, and suppression comments (`nolint`, `noqa`, `eslint-disable`, `@SuppressWarnings`, `#[allow]`) that cite the rule id and a reason.
-- Every custom lint rule's message names the root cause and the fix, so the diagnostic does the teaching a comment would have tried to do.
-- A new lint rule lands with zero violations. The same pull request fixes or deletes every existing case; there are no baseline files that keep the old pattern visible to copy.
-- Prefer a strict ban with one visible escape hatch over a rule that needs judgment.
+- Allowed: license headers, and suppression comments (`nolint`, `noqa`, `eslint-disable`, `@SuppressWarnings`, `#[allow]`) that cite the rule id and a reason. A new suppression is counted by the verifier's anti-cheat scan.
+
+## Code Is Memory
+
+Agents copy whatever is in the repository, including the expedient workaround. So rules are written to leave nothing bad to copy.
+
+- **A new lint rule lands with zero violations.** The same pull request fixes or deletes every existing case. No baseline or allowlist file keeps the old pattern visible.
+- **Lint messages teach.** A custom rule's message names the root cause, the fix and the ADR, and a test asserts that message. The diagnostic does the teaching a comment would have tried to do.
+- **A strict ban beats a judgment call.** Where a rule needs nuance, ban the thing and allow one visible escape hatch. The bans live in lint config, not in this file.
 
 ## Configuration
 
