@@ -96,7 +96,7 @@ Domain-driven design here is the short set: bounded contexts, `docs/glossary.md`
 - No directory maps, no file lists, no generated text. The agent can list a directory; a listing goes stale the day a file moves.
 - A line is added only when a check cannot say it, in the same pull request as the code it describes. Mark it "until <check>" and delete it when the check lands.
 - A correction from review becomes a lint, a type or a test first. Prose is the fallback.
-- `CLAUDE.md` is a symlink to this file. Cursor reads this file directly, so there is no separate Cursor rule. Do not copy these rules anywhere else.
+- Cursor reads this file directly, so there is no separate Cursor rule. Do not copy these rules anywhere else.
 - Role prompts for the four delivery roles live in `docs/agents/`. Decisions and their reasons live in `docs/adr/`.
 
 ## Commits
