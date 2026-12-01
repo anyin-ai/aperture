@@ -224,7 +224,7 @@ li{margin:4px 0}
 
 <section class="panel" id="data">
 <h2>Data model</h2>
-<p>Postgres holds entities people edit. ClickHouse holds facts. S3 holds large text. One Postgres instance; core-api connects with one role and owns one schema per module, with module boundaries enforced by Spring Modulith. Ory and Temporal each keep their own database on the same instance.</p>
+<p>Postgres holds entities people edit. ClickHouse holds facts. S3 holds large text. One Postgres instance; core-api connects with one role and owns one schema per module, with module boundaries enforced by Spring Modulith. No foreign key and no query crosses a schema, so a module can later move to its own service and database. Ory and Temporal each keep their own database on the same instance.</p>
 <div class="note"><b>The workspace rule, precisely.</b> Every table has <code>workspace_id NOT NULL</code>, including child tables, except a named list: <code>organizations</code>, <code>organization_memberships</code>, <code>workspaces</code>, global reference tables (<code>surfaces</code>) and framework tables. Postgres row-level security enforces it from a per-transaction setting, and a schema test asserts every non-exempt table has the policy. Queries scoped to the caller's identity (<code>/me</code>, the workspace list) are the second named exemption.</div>
 <h3>Postgres</h3>
 <div class="tw nw"><table>
@@ -342,7 +342,7 @@ li{margin:4px 0}
 <tr><td>Event encoding <span class="tag">revised</span></td><td>CloudEvents Kafka binary mode. State topics separate from event topics.</td><td>Amend ADR 0002</td></tr>
 <tr><td>Tenancy <span class="tag">revised</span></td><td>Organization, workspace, membership. Workspace in the path. Memberships table is the authority. Row-level security. Keto is a projection of it.</td><td>ADR 0005, new</td></tr>
 <tr><td>Edge and identity <span class="tag">revised</span></td><td>Traefik and Oathkeeper; Kratos for people, Hydra for machines. Identity-only internal token. One rule template. Persona switcher outside the web image.</td><td>ADR 0006, new</td></tr>
-<tr><td>Data ownership <span class="tag">revised</span></td><td>core-api is the only public API and the only Postgres writer. Workers are stateless. Service identities with <code>acting_for</code>.</td><td>ADR 0007, new</td></tr>
+<tr><td>Data ownership <span class="tag">revised</span></td><td>core-api is the only public API and the only Postgres writer. Workers are stateless. Service identities with <code>acting_for</code>. Each module stays liftable into its own service with its own database; the ADR names the rules that keep it so and the conditions for doing it.</td><td><a href="adr/0007-data-ownership.md">ADR 0007</a></td></tr>
 <tr><td>Infrastructure licences <span class="tag">revised</span></td><td>Separately run infrastructure may be source-available or AGPL; linked code may not.</td><td>ADR 0008, new</td></tr>
 <tr><td>Delivery tooling <span class="tag">revised</span></td><td>The verify scorecard, scenario trace, acceptance lock and review packet are things we build. The first spec is exempt from the pipeline it creates. CI runs this tooling from <code>main</code>, never from the pull request, and the files that define the checks need the maintainer's approval.</td><td>ADR 0009, new</td></tr>
 <tr><td>Stores</td><td>Postgres for entities, ClickHouse for facts loaded by Redpanda Connect, S3 API for large text (SeaweedFS in Compose).</td><td>This document</td></tr>
@@ -367,7 +367,7 @@ li{margin:4px 0}
 <ol>
 <li><b>Confirm nothing deploys from <code>main</code>.</b> The old web hosting project was disconnected on 1 Dec 2026. Check the old backend hosting project too. Rebuild the cloud agent environment so sessions start from the current rules, not the deleted ones.</li>
 <li><b>Make this file the single source.</b> Retire the earlier proposal and plan; they disagree with each other in seventeen places.</li>
-<li><b>Write the five new ADRs and amend two.</b> 0005 tenancy, 0006 edge and identity, 0007 data ownership, 0008 infrastructure licences, 0009 delivery tooling and the bootstrap exemption. Amend 0000 for the adoption bar and the Ory exception, and 0002 for event encoding.</li>
+<li><b>Write the four remaining ADRs and amend two.</b> 0007 data ownership is written. To write: 0005 tenancy, 0006 edge and identity, 0008 infrastructure licences, 0009 delivery tooling and the bootstrap exemption. Amend 0000 for the adoption bar and the Ory exception, and 0002 for event encoding.</li>
 <li><b>Fix the rules that cannot work as written.</b> See <i>Rule fixes</i>. Update <code>AGENTS.md</code> and <code>docs/glossary.md</code> in the same pull request as the ADRs.</li>
 <li><b>Run the checks in <i>Verify first</i>.</b> Each is a short spike with a yes or no answer. Record the answers in the ADR they affect.</li>
 <li><b>Write the three M0 specs.</b> 000 boot, 001 delivery tooling, 002 walking skeleton. The open spec pull request becomes 002, revised as listed under <i>M0 in detail</i>. Each spec carries a <code>plan.md</code> with its OpenAPI changes.</li>
