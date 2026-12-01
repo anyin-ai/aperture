@@ -1,6 +1,6 @@
 # Aperture
 
-**AI visibility infrastructure.** How visible is a brand inside AI systems, why, and what should it do about it?
+**AI visibility infrastructure.** How visible is a brand inside AI systems like ChatGPT, Google AI Overviews and Perplexity? Why, and what should it do about it?
 
 Aperture probes what AI systems say about a brand, measures what AI crawlers and AI referrals do on its site, and checks what the site offers them. Self-hosted, bring your own model keys.
 
