@@ -1,0 +1,27 @@
+# Glossary
+
+The only source of domain words. Specs, tests, API names, events and UI copy use these words and no synonyms.
+
+Humans own this file. A spec that needs a new word adds it here in the same change, and the human approves the word together with the scenarios.
+
+| Word | Means | Do not say |
+|------|-------|------------|
+| Organization | The account that owns one or more workspaces | tenant, company, account |
+| Workspace | The unit of data and permissions. One piece of work lives here. | project, team |
+| Membership | A person's role in one workspace | user role, assignment |
+| Persona | A seeded person used in scenarios and in `aperture dev login --as`: `owner@acme`, `admin@acme`, `analyst@acme`, `viewer@acme`, `agency@orbit`, `guest` | user, test user |
+| Role | `owner`, `admin`, `member` or `viewer`, stored on the membership and mirrored into the token | permission level |
+| Brand | A name and domain whose AI visibility Aperture measures | client, account |
+| Competitor | Another brand tracked for comparison | rival |
+| Surface | One AI system we probe: a provider, a model and a mode | engine, channel |
+| Prompt | A question we send to a surface | query, keyword |
+| Probe | One prompt sent to one surface | request, call |
+| Probe run | A set of probes started together | job, batch |
+| Site | A customer domain we collect traffic and crawl data for | property |
+| Scenario | One example of behavior: one persona, one action, one observable outcome, tagged `@AC-n` | requirement, story |
+| Acceptance criterion | The scenario's `@AC-n` tag. The criterion is the scenario. | ticket |
+
+Two technical names stay technical, and the glossary says so:
+
+- `workspace_id` is the column on every domain row. "Tenant" is the database word for that column. "Workspace" is the product word.
+- An identity is the person in Kratos. A persona is an identity plus its memberships.
