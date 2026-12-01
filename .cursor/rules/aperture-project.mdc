@@ -1,6 +1,0 @@
----
-description: Aperture project rules live in AGENTS.md
-alwaysApply: true
----
-
-Read and follow `AGENTS.md` at the repository root, and any `AGENTS.md` in the parent directories of the file you are editing. Do not copy rules into this file.
