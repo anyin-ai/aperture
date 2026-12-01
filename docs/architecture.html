@@ -47,6 +47,7 @@ td:first-child{font-weight:600}
 .step b{display:block}
 .step span{color:var(--muted);font-size:13px}
 .arr{align-self:center;color:var(--muted);font-size:18px}
+pre{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow-x:auto;font-size:13px;line-height:1.5}
 .note{background:var(--warn-soft);border-radius:10px;padding:10px 14px;font-size:14.5px;margin:12px 0}
 figure{margin:14px 0}
 figcaption{color:var(--muted);font-size:14px;margin-top:6px}
@@ -88,6 +89,8 @@ li{margin:4px 0}
 <button class="pill" role="tab" data-tab="next">Next steps</button>
 <button class="pill" role="tab" data-tab="milestones">Milestones</button>
 <button class="pill" role="tab" data-tab="m0">M0 in detail</button>
+<button class="pill" role="tab" data-tab="delivery">Delivery</button>
+<button class="pill" role="tab" data-tab="layout">Repository layout</button>
 <button class="pill" role="tab" data-tab="rules">Rule fixes</button>
 <button class="pill" role="tab" data-tab="verify">Verify first</button>
 </div>
@@ -215,7 +218,7 @@ li{margin:4px 0}
 <tr><td>admin@acme</td><td>Admin in Acme Shop</td><td>Manages the workspace; cannot manage members</td></tr>
 <tr><td>analyst@acme</td><td>Member in Acme Shop</td><td>Works in the workspace; no settings</td></tr>
 <tr><td>viewer@acme</td><td>Viewer in Acme Shop</td><td>Reads only; a write returns 403</td></tr>
-<tr><td>agency@orbit</td><td>Admin of the organization Orbit; member in Globex (Orbit) and in Acme Shop</td><td>Switching between workspaces in two organizations</td></tr>
+<tr><td>agency@orbit</td><td>Owner of the organization Orbit and of the workspace Globex; member in Acme Shop</td><td>Switching between workspaces in two organizations</td></tr>
 <tr><td>analyst@globex <span class="tag">revised</span></td><td>Member in Globex only</td><td>Isolation: every Acme Shop resource returns 404</td></tr>
 <tr><td>guest</td><td>None</td><td>Onboarding: create an organization and a workspace</td></tr>
 </table></div>
@@ -336,15 +339,16 @@ li{margin:4px 0}
 <div class="tw"><table>
 <tr><th>Decision</th><th>Choice</th><th>Record</th></tr>
 <tr><td>Principles</td><td>Adopt, don't build. Behavior by example. Nobody grades their own work. Evidence, not gut feeling.</td><td>ADR 0000, 0003, 0004</td></tr>
-<tr><td>Adoption bar <span class="tag">revised</span></td><td>"Maintained" means a release in the last twelve months and fixes or commits in the last six. Open-source Ory (last release 20 Mar 2026) is adopted as a named exception: nothing else covers login, OAuth, permissions and the edge together.</td><td>Amend ADR 0000</td></tr>
+<tr><td>Adoption bar <span class="tag">revised</span></td><td>"Maintained" means a release in the last twelve months and fixes or commits in the last six. Open-source Ory (last release 20 Mar 2026) is adopted as a named exception: nothing else covers login, OAuth, permissions and the edge together.</td><td><a href="adr/0000-adopt-dont-build.md">ADR 0000</a>, amended</td></tr>
 <tr><td>Repository</td><td>Polyglot Bazel monorepo; language follows the runtime profile of each service. Java builds with Bazel only, so there is one dependency list.</td><td>ADR 0001</td></tr>
 <tr><td>Coordination</td><td>Streams for facts, Temporal for goal-directed work, Pydantic AI agents inside workflows. Kafka Streams deduplicates facts before ClickHouse.</td><td>ADR 0002</td></tr>
-<tr><td>Event encoding <span class="tag">revised</span></td><td>CloudEvents Kafka binary mode. State topics separate from event topics.</td><td>Amend ADR 0002</td></tr>
-<tr><td>Tenancy <span class="tag">revised</span></td><td>Organization, workspace, membership. Workspace in the path. Memberships table is the authority. Row-level security. Keto is a projection of it.</td><td>ADR 0005, new</td></tr>
-<tr><td>Edge and identity <span class="tag">revised</span></td><td>Traefik and Oathkeeper; Kratos for people, Hydra for machines. Identity-only internal token. One rule template. Persona switcher outside the web image.</td><td>ADR 0006, new</td></tr>
+<tr><td>Event encoding <span class="tag">revised</span></td><td>CloudEvents Kafka binary mode. State topics separate from event topics.</td><td><a href="adr/0002-events-vs-workflows.md">ADR 0002</a>, amended</td></tr>
+<tr><td>Tenancy <span class="tag">revised</span></td><td>Organization, workspace, membership. Workspace in the path. Memberships table is the authority. Row-level security. Keto is a projection of it.</td><td><a href="adr/0005-tenancy.md">ADR 0005</a></td></tr>
+<tr><td>Edge and identity <span class="tag">revised</span></td><td>Traefik and Oathkeeper; Kratos for people, Hydra for machines. Identity-only internal token. One rule template. Persona switcher outside the web image.</td><td><a href="adr/0006-edge-and-identity.md">ADR 0006</a></td></tr>
 <tr><td>Data ownership <span class="tag">revised</span></td><td>core-api is the only public API and the only Postgres writer. Workers are stateless. Service identities with <code>acting_for</code>. Each module stays liftable into its own service with its own database; the ADR names the rules that keep it so and the conditions for doing it.</td><td><a href="adr/0007-data-ownership.md">ADR 0007</a></td></tr>
-<tr><td>Infrastructure licences <span class="tag">revised</span></td><td>Separately run infrastructure may be source-available or AGPL; linked code may not.</td><td>ADR 0008, new</td></tr>
-<tr><td>Delivery tooling <span class="tag">revised</span></td><td>The verify scorecard, scenario trace, acceptance lock and review packet are things we build. The first spec is exempt from the pipeline it creates. CI runs this tooling from <code>main</code>, never from the pull request, and the files that define the checks need the maintainer's approval.</td><td>ADR 0009, new</td></tr>
+<tr><td>Infrastructure licences <span class="tag">revised</span></td><td>Separately run infrastructure may be source-available or AGPL; linked code may not.</td><td><a href="adr/0008-infrastructure-licences.md">ADR 0008</a></td></tr>
+<tr><td>Delivery tooling <span class="tag">revised</span></td><td>The verify scorecard, scenario trace, acceptance lock and review packet are things we build. The first spec is exempt from the pipeline it creates. CI runs this tooling from <code>main</code>, never from the pull request, and the files that define the checks need the maintainer's approval.</td><td><a href="adr/0009-delivery-tooling.md">ADR 0009</a></td></tr>
+<tr><td>Role separation <span class="tag">revised</span></td><td>A feature is three pull requests: spec, tests, delivery. Paths per role, a worktree per role, commit trailers. Any coding agent and any model can take any role.</td><td><a href="adr/0010-role-separation.md">ADR 0010</a></td></tr>
 <tr><td>Stores</td><td>Postgres for entities, ClickHouse for facts loaded by Redpanda Connect, S3 API for large text (SeaweedFS in Compose).</td><td>This document</td></tr>
 <tr><td>Secrets</td><td>Provider keys encrypted with Tink, each ciphertext bound to its row. Secrets come from the environment or a mounted file (<code>*_FILE</code>), never from YAML.</td><td>This document</td></tr>
 <tr><td>Clients</td><td>Web app on Next.js and shadcn/ui; CLI in Rust with a product surface and a development surface compiled out of releases; a development-only workbench in Angular after M1.</td><td>This document</td></tr>
@@ -363,15 +367,15 @@ li{margin:4px 0}
 
 <section class="panel" id="next">
 <h2>Next steps</h2>
-<p>In order. Nothing in M0 is coded before step 6.</p>
+<p>In order. No code is written before step 5.</p>
 <ol>
 <li><b>Confirm nothing deploys from <code>main</code>.</b> The old web hosting project was disconnected on 1 Dec 2026. Check the old backend hosting project too. Rebuild the cloud agent environment so sessions start from the current rules, not the deleted ones.</li>
-<li><b>Make this file the single source.</b> Retire the earlier proposal and plan; they disagree with each other in seventeen places.</li>
-<li><b>Write the four remaining ADRs and amend two.</b> 0007 data ownership is written. To write: 0005 tenancy, 0006 edge and identity, 0008 infrastructure licences, 0009 delivery tooling and the bootstrap exemption. Amend 0000 for the adoption bar and the Ory exception, and 0002 for event encoding.</li>
-<li><b>Fix the rules that cannot work as written.</b> See <i>Rule fixes</i>. Update <code>AGENTS.md</code> and <code>docs/glossary.md</code> in the same pull request as the ADRs.</li>
-<li><b>Run the checks in <i>Verify first</i>.</b> Each is a short spike with a yes or no answer. Record the answers in the ADR they affect.</li>
-<li><b>Write the three M0 specs.</b> 000 boot, 001 delivery tooling, 002 walking skeleton. The open spec pull request becomes 002, revised as listed under <i>M0 in detail</i>. Each spec carries a <code>plan.md</code> with its OpenAPI changes.</li>
-<li><b>Build M0a, then M0b, then M0c.</b> One pull request each.</li>
+<li><b>Review and merge the baseline pull request.</b> It holds this page, ADRs 0005 to 0010, the amended rules, the role prompts and specs 000 to 002. Merging it approves their scenarios.</li>
+<li><b>Protect <code>main</code>.</b> Require a pull request and code-owner review. Required checks are added as spec 001 delivers them.</li>
+<li><b>Answer the open questions</b> at the end of each of the three specs.</li>
+<li><b>Run the checks in <i>Verify first</i></b> that block spec 000. Each is a short spike with a yes or no answer, recorded in the ADR it affects.</li>
+<li><b>Deliver spec 000, then spec 001.</b> Conventionally, with a full code read: they create the tooling the pipeline needs.</li>
+<li><b>Deliver spec 002 through the pipeline.</b> A test pull request, then a delivery pull request, each role in its own session.</li>
 <li><b>Before the M1 spec:</b> decide the surfaces M1 offers and the key decryption path, and measure the M0 stack's memory.</li>
 </ol>
 </section>
@@ -409,16 +413,17 @@ li{margin:4px 0}
 <section class="panel" id="m0">
 <h2>M0 in detail</h2>
 <div class="grid">
-<div class="card"><b>M0a &mdash; Boot (spec 000, Tier 1)</b>
-<ul><li>Toolchains: Java, Rust, TypeScript only.</li><li>Compose: Postgres, Traefik, core-api, web app.</li><li>core-api and the web app each serve a health page.</li><li>CLI: <code>dev up</code>, <code>down</code>, <code>status</code>, <code>logs</code>, <code>run</code>. Java runs through Bazel; there is no second build.</li><li>CI runs affected targets; forks get no secrets.</li><li>Exempt from the RED gate: nothing boots on an empty <code>main</code>. Recorded in ADR 0009 so it is not copied.</li></ul></div>
-<div class="card"><b>M0b &mdash; Delivery tooling (spec 001, Tier 1)</b>
-<ul><li>CLI: <code>dev spec new|lock|check</code>, <code>dev verify</code> with <code>--json</code> and <code>--packet</code>, <code>dev doctor</code>.</li><li>CI jobs: scenario trace, acceptance integrity, anti-cheat scan.</li><li><code>quality/thresholds.yaml</code>, <code>dependencies.yaml</code>, <code>review-rules.yaml</code>.</li><li>Role prompts in <code>docs/agents/</code>.</li><li><span class="tag">revised</span> CODEOWNERS on the protected paths: <code>quality/</code>, <code>.github/</code>, <code>tests/acceptance/</code>, the locks, the lint and policy rules, and the verify code itself. CI builds the tooling from the merge base.</li><li>Verified by CLI tests against fixture specs, since the tooling cannot grade itself.</li></ul></div>
-<div class="card"><b>M0c &mdash; Walking skeleton (spec 002, Tier 2)</b>
+<div class="card"><b>M0a &mdash; Boot (<a href="../specs/000-boot/spec.md">spec 000</a>, Tier 1)</b>
+<ul><li>Toolchains: Java, Rust, TypeScript only.</li><li>Compose: Postgres, Traefik, core-api, web app.</li><li>core-api and the web app each serve a health page.</li><li>CLI: <code>dev up</code>, <code>down</code>, <code>status</code>, <code>logs</code>. Java builds through Bazel; there is no second build.</li><li>CI runs affected targets; forks get no secrets.</li><li>Exempt from the RED gate: nothing boots on an empty <code>main</code>. Recorded in ADR 0009 so it is not copied.</li></ul></div>
+<div class="card"><b>M0b &mdash; Delivery tooling (<a href="../specs/001-delivery-tooling/spec.md">spec 001</a>, Tier 2)</b>
+<ul><li>CLI: <code>dev spec new|check|lock</code>, <code>dev role start|check</code>, <code>dev verify</code> with <code>--json</code> and <code>--packet</code>, <code>dev doctor</code>.</li><li>CI jobs: scenario trace, acceptance integrity, RED proof, role separation, anti-cheat scan.</li><li><code>quality/thresholds.yaml</code>, <code>dependencies.yaml</code>, <code>review-rules.yaml</code>.</li><li>Role prompts in <code>docs/agents/</code>.</li><li><span class="tag">revised</span> CODEOWNERS on the protected paths: <code>quality/</code>, <code>.github/</code>, <code>tests/acceptance/</code>, the locks, the lint and policy rules, and the verify code itself. CI builds the tooling from the merge base.</li><li>Verified by CLI tests against fixture specs, since the tooling cannot grade itself.</li></ul></div>
+<div class="card"><b>M0c &mdash; Walking skeleton (<a href="../specs/002-walking-skeleton/spec.md">spec 002</a>, Tier 2)</b>
 <ul><li>Edge: Oathkeeper, the test issuer, the persona switcher container; Kratos and Mailpit in the <code>ory</code> profile.</li><li>core-api tenancy module with row-level security, and Keto as its projection.</li><li>Web app: sign-in screens, onboarding, overview, workspace switcher.</li><li>CLI: <code>dev seed personas</code>, <code>dev login --as</code>, <code>auth whoami|status|logout</code>, <code>admin doctor</code>. <span class="tag">revised</span> Development credentials go to a private file and <code>APERTURE_TOKEN</code> is accepted, because CI and cloud machines have no keyring.</li><li><code>dev up</code> seeds personas by default.</li><li>The first spec through the full pipeline.</li></ul></div>
 </div>
 <h3>Not in M0</h3>
 <p>Redpanda, ClickHouse, Temporal, S3, Hydra, WireMock, the Grafana stack, Python, Go, <code>proto/</code>, API keys, <code>workspace list</code>, invitations, billing. Each enters with the milestone that calls it.</p>
 <h3>M0c API</h3>
+<p>The contract is <a href="../openapi/core-api.yaml">openapi/core-api.yaml</a>.</p>
 <div class="tw nw"><table>
 <tr><th>Operation</th><th>Who may call it</th><th>Used by</th></tr>
 <tr><td>GET /api/v1/me</td><td>Any signed-in identity</td><td>Web app shell, <code>auth whoami</code></td></tr>
@@ -427,29 +432,98 @@ li{margin:4px 0}
 <tr><td>POST /api/v1/organizations/{id}/workspaces</td><td>Organization owner or admin</td><td>Onboarding, seeding</td></tr>
 <tr><td>POST /api/v1/workspaces/{id}/memberships</td><td>Workspace owner</td><td>Seeding</td></tr>
 <tr><td>GET /api/v1/workspaces/{id}/members</td><td>Workspace owner or admin</td><td>Overview</td></tr>
+<tr><td>GET /api/v1/workspaces/{id}</td><td>Any member of the workspace; a non-member gets 404</td><td>Overview, the isolation scenario</td></tr>
 <tr><td>PATCH /api/v1/workspaces/{id}</td><td>Workspace owner or admin; renames the workspace</td><td>The one real write a viewer is refused</td></tr>
 </table></div>
 <p>Seeding calls these operations as the personas. It never writes SQL.</p>
-<h3>Spec 002 scenarios</h3>
+<h3>Scenarios</h3>
+<p>The scenarios are the specs. They are not repeated here.</p>
 <div class="tw"><table>
-<tr><th>#</th><th>Scenario</th><th>Compared with the open spec</th></tr>
-<tr><td>1</td><td>Each of the seven personas signs in and lands on the expected screen (one outline, seven rows).</td><td>Replaces the analyst-only scenario; owner and admin are now covered.</td></tr>
-<tr><td>2</td><td><code>admin@acme</code> renames Acme Shop and the header shows the new name after reload.</td><td>New: gives "no control visible" a counterpart.</td></tr>
-<tr><td>3</td><td><code>viewer@acme</code> sees no rename control.</td><td>Kept, now meaningful.</td></tr>
-<tr><td>4</td><td><code>viewer@acme</code> sends the rename through the API and gets 403.</td><td>Targets a real action; the stub endpoint is dropped.</td></tr>
-<tr><td>5</td><td><code>guest</code> creates an organization and a workspace in onboarding and lands on its overview.</td><td>Extended from "sees onboarding".</td></tr>
-<tr><td>6</td><td><code>agency@orbit</code> switches from Globex to Acme Shop and the overview follows.</td><td>Kept.</td></tr>
-<tr><td>7</td><td><code>analyst@globex</code> requests Acme Shop through the API and gets 404.</td><td>Rewritten with the new persona.</td></tr>
-<tr><td>8</td><td><code>admin@acme</code> tries to add a membership and gets 403; <code>owner@acme</code> succeeds.</td><td>New: two scenarios, one per persona.</td></tr>
-<tr><td>9</td><td>On a clean checkout, <code>aperture dev up</code> exits 0, every M0 container is healthy and the personas exist. Tagged <code>@persona-system</code>.</td><td>One command instead of two; the tag follows the plan.</td></tr>
-<tr><td>10</td><td>A persona signed in through the test issuer and through Kratos gets tokens with the same claim names, scopes and client kind.</td><td>Replaces "identical field by field".</td></tr>
+<tr><th>Spec</th><th>Scenarios</th><th>Delivered</th></tr>
+<tr><td><a href="../specs/000-boot/spec.md">000 Boot</a></td><td>8: start, stop, status, logs, health through the edge, a taken port</td><td>Conventionally, full code read</td></tr>
+<tr><td><a href="../specs/001-delivery-tooling/spec.md">001 Delivery tooling</a></td><td>23: spec check, lock and RED proof, role worktree and role check, scorecard, packet</td><td>Conventionally, full code read</td></tr>
+<tr><td><a href="../specs/002-walking-skeleton/spec.md">002 Walking skeleton</a></td><td>18: seven personas, onboarding, rename, isolation, membership, sign-out, the command line, real sign-in</td><td>The full pipeline</td></tr>
 </table></div>
-<p>Dropped: the two "<code>verify m0</code> passes" scenarios. That command is the milestone gate and runs the suite that would contain them. For M0c only, the whole suite runs in both auth modes; later specs run the auth subset with real Kratos.</p>
+<p>Spec 002 replaces the earlier walking-skeleton spec. For M0c only, the whole suite runs in both sign-in modes; later specs run the sign-in subset with real Kratos.</p>
+</section>
+
+<section class="panel" id="delivery">
+<h2>Delivery</h2>
+<p>A feature passes through four roles in separate sessions. The separation is checked, not requested: <a href="adr/0010-role-separation.md">ADR 0010</a>. How to run a role: <a href="agents/README.md">docs/agents</a>.</p>
+<div class="flow">
+<div class="step"><b>Spec pull request</b><span>Spec author. Scenarios, plan, contract changes.</span></div><div class="arr">&rarr;</div>
+<div class="step"><b>Human approves</b><span>Merging is the approval</span></div><div class="arr">&rarr;</div>
+<div class="step"><b>Test pull request</b><span>Test author. One test per scenario, proven RED, locked.</span></div><div class="arr">&rarr;</div>
+<div class="step"><b>Delivery pull request</b><span>Implementer, then verifier</span></div><div class="arr">&rarr;</div>
+<div class="step"><b>Human reads the packet</b><span>Outcome and evidence first, code where it points</span></div>
+</div>
+<div class="tw"><table>
+<tr><th>Role</th><th>Sees</th><th>May change</th></tr>
+<tr><td>Spec author</td><td>Everything</td><td>The spec, the plan, contracts, the glossary, ADRs</td></tr>
+<tr><td>Test author</td><td>Specs, contracts, seeds, existing acceptance tests. Its worktree has no <code>services/</code>, <code>apps/</code> or <code>libs/</code>.</td><td>Acceptance tests of this spec, and the lock</td></tr>
+<tr><td>Implementer</td><td>Everything; acceptance tests read-only</td><td>Product code and its own tests</td></tr>
+<tr><td>Verifier</td><td>A clean clone and a clean stack; not the implementer's transcript</td><td><code>verification.md</code>, held-out tests, the review packet</td></tr>
+</table></div>
+<p>Any coding agent and any model can take any role, chosen per step. A session starts with one line: read <code>AGENTS.md</code> and the role's prompt, then work on spec NNN. Every commit records its role, session, agent and model in trailers.</p>
+<h3>Enforced, and recorded</h3>
+<div class="tw"><table>
+<tr><th>Property</th><th>How</th></tr>
+<tr><td>A role changes only its own paths</td><td>Enforced: each pull request is compared with <code>main</code></td></tr>
+<tr><td>Tests exist and fail before the code</td><td>Enforced: the test pull request merges first</td></tr>
+<tr><td>The implementer cannot weaken a test</td><td>Enforced: any difference from <code>main</code> fails</td></tr>
+<tr><td>The implementer cannot edit the checks</td><td>Enforced: CI runs the tooling from the merge base; protected paths need the maintainer</td></tr>
+<tr><td>The test author cannot open the implementation</td><td>Enforced on the file system by a sparse worktree</td></tr>
+<tr><td>Implementer and verifier are different sessions, agents or models</td><td>Recorded in trailers and checked for consistency. One git identity cannot prove it; a GitHub identity per role would, and is deferred.</td></tr>
+</table></div>
+</section>
+
+<section class="panel" id="layout">
+<h2>Repository layout</h2>
+<p>The target tree. A folder is created by the spec that puts the first file in it, so most of this does not exist yet.</p>
+<pre>aperture/
+  AGENTS.md  README.md  CONTRIBUTING.md
+  MODULE.bazel                    000  Bazel: Java, Rust, TypeScript; Python in M1, Go in M5
+  .github/                        CODEOWNERS now; workflows from 000
+  docs/
+    architecture.html             this page
+    glossary.md                   the only source of domain words
+    adr/                          decisions and their reasons
+    agents/                       one prompt per delivery role
+  specs/NNN-slug/                 spec.md, plan.md, acceptance.lock, verification.md, disputes.md
+  quality/                        roles.yaml now; thresholds, dependency bans, review rules from 001
+  openapi/core-api.yaml           the public API, written before the code
+  proto/aperture/                 M1  events/v1 and workflows/v1
+  apps/                           what a person runs
+    web/                          000  Next.js
+    cli/                          000  Rust; the dev surface is compiled out of releases
+    workbench/                    after M1  Angular, development only
+    macos/                        after M2  SwiftUI
+  services/
+    core-api/                     000  Java, Spring Modulith; one module per bounded context
+    probe-worker/                 M1   Python
+    analytics/                    M2   Java, Kafka Streams
+    collector/                    M3   Rust
+    copilot/  mcp-server/         M4   Python, TypeScript
+    crawler/  notifier/           M5   Go
+  libs/&lt;lang&gt;/platform/           000  glue for adopted libraries; no domain code
+  libs/ts/ui/                     002  shadcn components
+  tests/
+    acceptance/NNN-slug/          one black-box test per scenario; locked
+    verifier/NNN-slug/            the verifier's held-out tests
+    db/  deps/  load/             schema, dependency-direction and load tests
+  seeds/                          002  personas.yaml; demo data from M1
+  deploy/
+    compose/                      000  one file plus profiles; auth-test overlay from 002
+    traefik/  config/             000
+    ory/                          002
+    connect/                      M2   Redpanda Connect pipelines
+    helm/                         M6
+  tools/                          empty until there is a real internal helper</pre>
 </section>
 
 <section class="panel" id="rules">
 <h2>Rule fixes</h2>
-<p>Rules already in <code>AGENTS.md</code> or the ADRs that cannot work as written. Each is fixed in the pull request that adds ADRs 0005 to 0009.</p>
+<p>Rules already in <code>AGENTS.md</code> or the ADRs that cannot work as written. Each fix is now in <code>AGENTS.md</code>, the glossary or the ADR that owns the rule.</p>
 <div class="tw"><table>
 <tr><th>Rule</th><th>Problem</th><th>Fix</th></tr>
 <tr><td>Contracts first</td><td>With springdoc alone, the contract exists only after the implementer writes the controller.</td><td>The spec author writes the OpenAPI change by hand, with the required role per operation. springdoc becomes the drift check.</td></tr>

@@ -1,0 +1,452 @@
+openapi: 3.0.3
+info:
+  title: Aperture API
+  version: 0.1.0
+  description: >-
+    The public API of Aperture, served by core-api behind the edge.
+    Each operation names the spec that introduces it in x-spec and the role it
+    requires in x-required-role. An operation is planned until its spec has a
+    verification.md on main.
+  license:
+    name: MIT
+servers:
+  - url: http://localhost:8080
+    description: Local stack
+security:
+  - session: []
+tags:
+  - name: system
+  - name: identity
+  - name: organizations
+  - name: workspaces
+paths:
+  /api/v1/health:
+    get:
+      operationId: getHealth
+      tags: [system]
+      summary: Whether core-api can serve requests
+      x-spec: "000"
+      x-required-role: public
+      security: []
+      responses:
+        "200":
+          description: core-api is up and can reach Postgres
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        "503":
+          description: core-api is up and cannot reach Postgres
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /api/v1/me:
+    get:
+      operationId: getMe
+      tags: [identity]
+      summary: The caller and every membership the caller holds
+      x-spec: "002"
+      x-required-role: identity
+      responses:
+        "200":
+          description: The caller
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+  /api/v1/workspaces:
+    get:
+      operationId: listWorkspaces
+      tags: [workspaces]
+      summary: The workspaces the caller is a member of, with the role in each
+      x-spec: "002"
+      x-required-role: identity
+      responses:
+        "200":
+          description: The caller's workspaces, ordered by name
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WorkspaceWithRole"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+  /api/v1/organizations:
+    post:
+      operationId: createOrganization
+      tags: [organizations]
+      summary: Create an organization. The caller becomes its owner.
+      x-spec: "002"
+      x-required-role: identity
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOrganization"
+      responses:
+        "201":
+          description: The organization
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Organization"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/organizations/{organizationId}/workspaces:
+    post:
+      operationId: createWorkspace
+      tags: [workspaces]
+      summary: Create a workspace in an organization. The caller becomes its owner.
+      x-spec: "002"
+      x-required-role: organization:owner,admin
+      parameters:
+        - $ref: "#/components/parameters/OrganizationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateWorkspace"
+      responses:
+        "201":
+          description: The workspace
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/workspaces/{workspaceId}:
+    get:
+      operationId: getWorkspace
+      tags: [workspaces]
+      summary: One workspace and the caller's role in it
+      x-spec: "002"
+      x-required-role: workspace:owner,admin,member,viewer
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: The workspace
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceWithRole"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: renameWorkspace
+      tags: [workspaces]
+      summary: Rename a workspace
+      x-spec: "002"
+      x-required-role: workspace:owner,admin
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RenameWorkspace"
+      responses:
+        "200":
+          description: The renamed workspace
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/workspaces/{workspaceId}/members:
+    get:
+      operationId: listMembers
+      tags: [workspaces]
+      summary: The members of a workspace
+      x-spec: "002"
+      x-required-role: workspace:owner,admin
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: The members, ordered by email
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Member"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/workspaces/{workspaceId}/memberships:
+    post:
+      operationId: addMembership
+      tags: [workspaces]
+      summary: Give an existing identity a role in a workspace
+      x-spec: "002"
+      x-required-role: workspace:owner
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddMembership"
+      responses:
+        "201":
+          description: The membership
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Member"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: aperture_session
+      description: The sign-in session. The edge exchanges it for a signed internal token.
+  parameters:
+    OrganizationId:
+      name: organizationId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    WorkspaceId:
+      name: workspaceId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    Invalid:
+      description: The request body is not valid
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Unauthenticated:
+      description: Nobody is signed in
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Forbidden:
+      description: The caller is a member and lacks the required role
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    NotFound:
+      description: The resource does not exist, or the caller is not a member
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Conflict:
+      description: The slug is taken, or the membership exists
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+  schemas:
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, unavailable]
+    WorkspaceRole:
+      type: string
+      enum: [owner, admin, member, viewer]
+    OrganizationRole:
+      type: string
+      enum: [owner, admin]
+    Me:
+      type: object
+      required: [identity_id, email, organizations, workspaces]
+      properties:
+        identity_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        organizations:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrganizationWithRole"
+        workspaces:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkspaceWithRole"
+    Organization:
+      type: object
+      required: [id, slug, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        name:
+          type: string
+    OrganizationWithRole:
+      allOf:
+        - $ref: "#/components/schemas/Organization"
+        - type: object
+          required: [role]
+          properties:
+            role:
+              $ref: "#/components/schemas/OrganizationRole"
+    Workspace:
+      type: object
+      required: [id, organization_id, slug, name, default_locale]
+      properties:
+        id:
+          type: string
+          format: uuid
+        organization_id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        name:
+          type: string
+        default_locale:
+          type: string
+          example: en-US
+    WorkspaceWithRole:
+      allOf:
+        - $ref: "#/components/schemas/Workspace"
+        - type: object
+          required: [role]
+          properties:
+            role:
+              $ref: "#/components/schemas/WorkspaceRole"
+    Member:
+      type: object
+      required: [identity_id, email, role]
+      properties:
+        identity_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        role:
+          $ref: "#/components/schemas/WorkspaceRole"
+    CreateOrganization:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        slug:
+          type: string
+          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+          maxLength: 40
+          description: Derived from the name when omitted
+    CreateWorkspace:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        slug:
+          type: string
+          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+          maxLength: 40
+          description: Derived from the name when omitted
+        default_locale:
+          type: string
+          default: en-US
+    RenameWorkspace:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+    AddMembership:
+      type: object
+      required: [identity_id, role]
+      additionalProperties: false
+      properties:
+        identity_id:
+          type: string
+          format: uuid
+        role:
+          $ref: "#/components/schemas/WorkspaceRole"
+    Problem:
+      type: object
+      description: RFC 9457 problem details
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string

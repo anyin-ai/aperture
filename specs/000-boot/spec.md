@@ -1,0 +1,114 @@
+# 000. Boot
+
+Milestone: M0a.
+
+## Outcome
+
+A developer with a clean checkout runs one command and gets a running stack: Postgres, the edge, `core-api` and the web app. The web app shows that `core-api` is reachable. Nothing else exists yet.
+
+## Risk tier
+
+Tier 1. No sign-in, no tenancy, no data.
+
+## Delivery
+
+This spec is under the bootstrap exemption in [ADR 0009](../../docs/adr/0009-delivery-tooling.md). It is delivered conventionally with a full human code read, because the pipeline that would grade it does not exist. Its acceptance tests are still written, one per scenario, and they stay as the regression suite. The RED gate does not apply: on an empty `main` every test fails with a setup error.
+
+## Scope
+
+- Bazel builds Java, Rust and TypeScript. No other toolchain.
+- Docker Compose runs Postgres, Traefik, `core-api` and the web app.
+- `core-api` answers `GET /api/v1/health`. It reports `ok` only when it can reach Postgres.
+- The web app serves one page that shows the product name and the health of `core-api`.
+- The `aperture` CLI has `dev up`, `dev down`, `dev status` and `dev logs`.
+- CI builds and tests what a pull request affects. A pull request from a fork gets no secrets.
+
+## Non-goals
+
+- Sign-in, personas, organizations, workspaces. They arrive with spec 002.
+- `aperture dev spec`, `verify`, `role` and `doctor`. They arrive with spec 001.
+- `aperture dev run` for a native fast loop. It arrives with the first spec that needs it.
+- Redpanda, ClickHouse, Temporal, S3, Ory, the Grafana stack, Python, Go, `proto/`.
+
+## Supersedes
+
+None.
+
+## Scenarios
+
+```gherkin
+@AC-1 @persona-developer
+Scenario: One command starts the stack
+  Given a clean checkout and no Aperture container running
+  When the developer runs "aperture dev up"
+  Then the command exits with status 0
+  And every Aperture container reports healthy
+```
+
+```gherkin
+@AC-2 @persona-developer
+Scenario: The web app shows that core-api is reachable
+  Given the stack is running
+  When the developer opens "http://localhost:8080/"
+  Then the page shows "Aperture"
+  And the page shows "core-api: ok"
+```
+
+```gherkin
+@AC-3 @persona-developer
+Scenario: The API answers through the edge
+  Given the stack is running
+  When the developer requests "GET http://localhost:8080/api/v1/health"
+  Then the response status is 200
+  And the response body has "status" equal to "ok"
+```
+
+```gherkin
+@AC-4 @persona-developer
+Scenario: Status lists every container
+  Given the stack is running
+  When the developer runs "aperture dev status"
+  Then the output lists "postgres", "traefik", "core-api" and "web"
+  And each is shown as "healthy"
+```
+
+```gherkin
+@AC-5 @persona-developer
+Scenario: Logs show one service
+  Given the stack is running
+  When the developer runs "aperture dev logs core-api"
+  Then the output contains log lines from "core-api"
+  And the output contains no log line from "web"
+```
+
+```gherkin
+@AC-6 @persona-developer
+Scenario: One command stops the stack
+  Given the stack is running
+  When the developer runs "aperture dev down"
+  Then the command exits with status 0
+  And no Aperture container is running
+```
+
+```gherkin
+@AC-7 @persona-developer
+Scenario: A taken port is named
+  Given another process listens on port 8080
+  When the developer runs "aperture dev up"
+  Then the command exits with a non-zero status
+  And the output names port 8080
+```
+
+```gherkin
+@AC-8 @persona-developer
+Scenario: The health check fails when Postgres is down
+  Given the stack is running
+  And the "postgres" container has been stopped
+  When the developer requests "GET http://localhost:8080/api/v1/health"
+  Then the response status is 503
+```
+
+## Open questions
+
+1. **The local port.** The scenarios use 8080 for the edge. Recommendation: keep 8080 as the default and make it a config key, `edge.port`.
+2. **Supported developer machines.** Recommendation: macOS and Linux with Docker; Windows through WSL only, untested.
