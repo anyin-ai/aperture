@@ -107,13 +107,15 @@ li{margin:4px 0}
 <h3>What changed from the earlier draft</h3>
 <p>Items marked <span class="tag">revised</span> differ from the draft and become final when their ADR is accepted.</p>
 <ul>
-<li><b>Access control moved into core-api.</b> The edge proves who is calling; core-api decides what they may do from one memberships table. Keto is deferred.</li>
+<li><b>Access control moved into core-api.</b> The edge proves who is calling; core-api decides what they may do from one memberships table. Keto mirrors that table and decides nothing yet.</li>
 <li><b>Workers lost their tables.</b> Rows people read or edit belong to core-api modules, so there is one public API, one writer and a read path from the first probe.</li>
 <li><b>The persona switcher left the web image.</b> The shipped image is the same in every mode.</li>
 <li><b>A seventh persona.</b> <code>analyst@globex</code> is the only one that can prove isolation between workspaces.</li>
 <li><b>Events changed encoding.</b> CloudEvents binary mode, one producer per topic, facts safe to deliver twice.</li>
 <li><b>Spend and scale have control points.</b> Budgets per workspace, explicit retry policies, chunked probe runs.</li>
 <li><b>M0 is three specs, not one.</b> It starts only what it uses, and the first spec is exempt from the pipeline it creates.</li>
+<li><b>The checks are protected from the code they check.</b> CI runs the verification tooling from <code>main</code>, and the files that define the checks need the maintainer's approval.</li>
+<li><b>Probing uses each provider's own SDK.</b> The raw response is kept, so a convenience layer never filters what we measure.</li>
 <li><b>The external agent-harness tier is undecided again.</b> M4 ships on Pydantic AI only.</li>
 </ul>
 </section>
@@ -139,7 +141,7 @@ li{margin:4px 0}
 <rect class="b" x="760" y="344" width="140" height="56" rx="8"/><text class="t" x="830" y="368" text-anchor="middle">crawler</text><text class="s" x="830" y="385" text-anchor="middle">Go, site crawl</text>
 <rect class="b" x="110" y="470" width="125" height="56" rx="8"/><text class="t" x="172" y="494" text-anchor="middle">Postgres</text><text class="s" x="172" y="511" text-anchor="middle">entities</text>
 <rect class="b" x="250" y="470" width="125" height="56" rx="8"/><text class="t" x="312" y="494" text-anchor="middle">Temporal</text><text class="s" x="312" y="511" text-anchor="middle">workflows</text>
-<rect class="b" x="390" y="470" width="125" height="56" rx="8"/><text class="t" x="452" y="494" text-anchor="middle">Ory</text><text class="s" x="452" y="511" text-anchor="middle">Kratos, Hydra</text>
+<rect class="b" x="390" y="470" width="125" height="56" rx="8"/><text class="t" x="452" y="494" text-anchor="middle">Ory</text><text class="s" x="452" y="511" text-anchor="middle">Kratos, Hydra, Keto</text>
 <rect class="b" x="530" y="470" width="125" height="56" rx="8"/><text class="t" x="592" y="494" text-anchor="middle">S3 storage</text><text class="s" x="592" y="511" text-anchor="middle">answers, pages</text>
 <rect class="b" x="670" y="470" width="125" height="56" rx="8"/><text class="t" x="732" y="494" text-anchor="middle">ClickHouse</text><text class="s" x="732" y="511" text-anchor="middle">facts, rollups</text>
 <rect class="b" x="810" y="470" width="125" height="56" rx="8"/><text class="t" x="872" y="494" text-anchor="middle">Redpanda</text><text class="s" x="872" y="511" text-anchor="middle">events</text>
@@ -151,13 +153,13 @@ li{margin:4px 0}
 <path class="l" marker-end="url(#ah)" d="M920 186V470"/><text class="s" x="932" y="300" transform="rotate(90 932 300)">raw events</text>
 <path class="l" marker-end="url(#ah)" d="M810 498H795"/><text class="s" x="802" y="542" text-anchor="middle">loaded by Redpanda Connect</text>
 </svg>
-<figcaption>Not drawn: core-api publishes domain events to Redpanda from its outbox; analytics reads ClickHouse; notifier consumes alert events; workers read and write answer text in S3.</figcaption>
+<figcaption>Not drawn: core-api publishes domain events to Redpanda from its outbox; analytics deduplicates fact topics with Kafka Streams and reads ClickHouse; notifier consumes alert events; workers read and write answer text in S3.</figcaption>
 </figure>
 <div class="tw nw"><table>
 <tr><th>Service</th><th>Language</th><th>Does</th><th>Owns</th><th>Arrives</th></tr>
 <tr><td>core-api</td><td>Java, Spring Modulith</td><td>Every action a client can take. Starts workflows, persists their results, publishes domain events from the Modulith event registry.</td><td>All Postgres schemas except notifier's ledger <span class="tag">revised</span></td><td>M0</td></tr>
-<tr><td>probe-worker</td><td>Python, Pydantic AI</td><td>Calls surfaces, extracts mentions and citations, scores answers. Stateless.</td><td>Nothing durable <span class="tag">revised</span></td><td>M1</td></tr>
-<tr><td>analytics</td><td>Java</td><td>Query API over ClickHouse: visibility score, share of voice, citations, AI traffic. Loading is Redpanda Connect configuration; rollups are ClickHouse views. Kafka Streams is added only when a named join needs it.</td><td>ClickHouse tables <span class="tag">revised</span></td><td>M2</td></tr>
+<tr><td>probe-worker</td><td>Python; provider SDKs, Pydantic AI for judging <span class="tag">revised</span></td><td>Calls each surface through the provider's own SDK and stores the raw response in S3, so citations and grounding arrive unfiltered. Extracts mentions and citations, scores answers. Stateless.</td><td>Nothing durable <span class="tag">revised</span></td><td>M1</td></tr>
+<tr><td>analytics</td><td>Java</td><td>Query API over ClickHouse: visibility score, share of voice, citations, AI traffic. A Kafka Streams topology removes duplicate facts by event id before they are loaded. Loading is Redpanda Connect configuration; rollups are ClickHouse views.</td><td>ClickHouse tables <span class="tag">revised</span></td><td>M2</td></tr>
 <tr><td>collector</td><td>Rust, axum</td><td>Public ingestion: snippet beacons and log uploads. Verifies the site key, classifies AI crawlers and AI referrers, stamps <code>workspace_id</code>, writes to Redpanda.</td><td>Raw topics</td><td>M3</td></tr>
 <tr><td>copilot</td><td>Python, Pydantic AI</td><td>Agent sessions over the action layer; briefs and drafts with a human approval wait. Stateless. Same image as probe-worker, its own entry point.</td><td>Nothing durable <span class="tag">revised</span></td><td>M4</td></tr>
 <tr><td>mcp-server</td><td>TypeScript, MCP SDK</td><td>Exposes actions as MCP tools. Validates tokens issued for itself, then calls core-api with its own identity on behalf of the person.</td><td>Nothing</td><td>M4</td></tr>
@@ -169,8 +171,9 @@ li{margin:4px 0}
 <div class="tw"><table>
 <tr><th>Limit</th><th>Design answer</th></tr>
 <tr><td>Temporal history and pending-activity limits</td><td>Probe runs fan out through child workflows of at most 200 probes, continue-as-new past a fixed count, and a 1,000-prompt run sits in the workflow tests.</td></tr>
-<tr><td>LLM spend on the customer's key <span class="tag">revised</span></td><td>A budget per run and per month, checked before fan-out and again per chunk. Rate limits per workspace and provider. The workspace names which credential pays for judging and for the copilot.</td></tr>
-<tr><td>What a surface really is <span class="tag">revised</span></td><td>Each surface states how it is reached, and the web app shows that next to every number. A surface with no adopted way to reach it is not offered.</td></tr>
+<tr><td>LLM spend on the customer's key <span class="tag">revised</span></td><td>A budget per run and per month, checked before fan-out and again per chunk. Rate limits belong to the customer's key, so concurrency is bounded per credential, the provider's <code>Retry-After</code> sets the next attempt, and fairness across workspaces keeps one large run from starving the rest. The workspace names which credential pays for judging and for the copilot.</td></tr>
+<tr><td>What a surface really is <span class="tag">revised</span></td><td>An API answer is a proxy for what the consumer product shows, and is labelled as one. Each surface states how it is reached in <code>surfaces.access</code>, and the web app shows that next to every number. A surface with no adopted way to reach it is not offered.</td></tr>
+<tr><td>Calls to addresses a user supplies <span class="tag">revised</span></td><td>Provider base URLs, webhooks and crawl targets could point back into the cluster. Every such call leaves through one egress control that refuses private and internal addresses, and a test asserts the refusal.</td></tr>
 <tr><td>Self-hosting footprint <span class="tag">revised</span></td><td>Docker Compose on one machine is a supported install. Target: the full stack idles within 8 GB and 4 vCPU, enforced by summing container memory limits. Measured at M2 and adjusted then.</td></tr>
 <tr><td>Licences</td><td>Code linked into what we ship: permissive licences only. Infrastructure that runs as its own container may be source-available or AGPL (Redpanda, the Grafana stack), recorded in an ADR. Geo data is operator-supplied or DB-IP Lite with attribution.</td></tr>
 </table></div>
@@ -188,7 +191,8 @@ li{margin:4px 0}
 <tr><th>Concern</th><th>Decision</th></tr>
 <tr><td>Internal token <span class="tag">revised</span></td><td>Carries <code>sub</code>, <code>scopes</code> and the client kind (session, API key, service). No workspace and no role: a person can hold several, and they change. Oathkeeper has one catch-all rule per upstream, so a new endpoint never edits edge config.</td></tr>
 <tr><td>Authorization <span class="tag">revised</span></td><td>core-api decides. <code>tenancy.memberships</code> is the single authority; one indexed lookup per request. Not a member: 404. Member without the role: 403. The web app reads roles from <code>GET /api/v1/me</code>.</td></tr>
-<tr><td>Keto <span class="tag">revised</span></td><td>Deferred. Four fixed roles on one table do not need a relationship engine. It returns with the first feature that shares a single object.</td></tr>
+<tr><td>Keto <span class="tag">revised</span></td><td>A projection of the memberships tables. A listener in the tenancy module writes each change to Keto idempotently, and a reconciler repairs drift nightly and after seeding. Nothing decides from Keto until a feature shares a single object; a test asserts Keto and the table agree for every persona.</td></tr>
+<tr><td>Cross-site requests <span class="tag">revised</span></td><td>The API accepts session cookies, so every state-changing request needs a JSON content type and a custom header, with <code>SameSite=Lax</code> cookies. A test sends a form post and expects a refusal.</td></tr>
 <tr><td>People</td><td>Kratos for login, registration, recovery and settings, rendered with Ory Elements.</td></tr>
 <tr><td>Machines</td><td>Hydra, from M1: API keys and the CLI device flow, later MCP connectors. An API key is one opaque string with an <code>apk_</code> prefix. Revocation takes effect within the edge cache lifetime, which is documented and tested.</td></tr>
 <tr><td>Routes <span class="tag">revised</span></td><td><code>/api/v1/*</code> goes to core-api. Everything else goes to the web app, which serves its public config at <code>/config.json</code>. A policy check rejects overlapping routes.</td></tr>
@@ -201,7 +205,7 @@ li{margin:4px 0}
 <li>A test issuer (mock-oauth2-server) replaces Kratos and Hydra as the proof of identity. Nothing else changes.</li>
 <li><span class="tag">revised</span> Both Oathkeeper rule files are rendered from one template whose only variable is the list of authenticators. A policy check asserts they differ in nothing else.</li>
 <li><span class="tag">revised</span> The persona switcher at <code>/dev/login</code> is a small container in the test overlay, routed only there. The web image is byte-identical in every mode and contains no switch.</li>
-<li><span class="tag">revised</span> Parity between modes means: the same claim names, the same scopes and client kind, and a <code>sub</code> that resolves to the same persona. Timestamps and token ids are excluded.</li>
+<li><span class="tag">revised</span> Parity between modes means: the same claim names, the same scopes and client kind, and a <code>sub</code> that resolves to the same persona. Timestamps and token ids are excluded. Memberships reference a persona id that both the test issuer and Kratos map to, so the personas line up in both modes.</li>
 <li>Deployed environments contain no test issuer. A policy check on rendered config and <code>aperture admin doctor</code> both fail if one appears.</li>
 </ul>
 <h3>Personas</h3>
@@ -230,7 +234,7 @@ li{margin:4px 0}
 <tr><td></td><td>workspaces</td><td><code>organization_id</code>, <code>slug</code> unique across the install, <code>name</code>, <code>default_locale</code></td><td>M0</td></tr>
 <tr><td></td><td>memberships</td><td><code>workspace_id</code>, <code>identity_id</code>, role <code>owner|admin|member|viewer</code>. The authority for access.</td><td>M0</td></tr>
 <tr><td></td><td>api_keys</td><td><code>workspace_id</code>, <code>hydra_client_id</code>, <code>name</code>, <code>scopes</code>, <code>revoked_at</code></td><td>M1</td></tr>
-<tr><td></td><td>provider_credentials</td><td><code>workspace_id</code>, <code>provider</code>, Tink ciphertext, <code>base_url</code>, <code>use_for_judging</code></td><td>M1</td></tr>
+<tr><td></td><td>provider_credentials</td><td><code>workspace_id</code>, <code>provider</code>, Tink ciphertext bound to workspace, credential and provider so it cannot be moved to another row <span class="tag">revised</span>, <code>base_url</code>, <code>use_for_judging</code></td><td>M1</td></tr>
 <tr><td></td><td>budgets <span class="tag">revised</span></td><td><code>workspace_id</code>, limit per probe run and per month</td><td>M1</td></tr>
 <tr><td>catalog</td><td>brands, competitors, topics</td><td><code>workspace_id</code> on each; names, domains, aliases</td><td>M1</td></tr>
 <tr><td></td><td>prompts</td><td><code>workspace_id</code>, <code>topic_id</code>, <code>text</code>, <code>locale</code>, <code>active</code>. One locale per prompt; fan-out is prompts x surfaces.</td><td>M1</td></tr>
@@ -238,7 +242,7 @@ li{margin:4px 0}
 <tr><td></td><td>probe_schedules</td><td><code>workspace_id</code>, prompt filter, surfaces, cron</td><td>M2</td></tr>
 <tr><td></td><td>sites</td><td><code>workspace_id</code>, <code>brand_id</code>, <code>domain</code>, public half of the site key pair, <code>crawl_policy</code></td><td>M3</td></tr>
 <tr><td>probe</td><td>probe_runs</td><td><code>workspace_id</code>, trigger, status, cost estimate, totals. The run id is the workflow id.</td><td>M1</td></tr>
-<tr><td></td><td>probes, answers</td><td><code>workspace_id</code>; answer text as an S3 URI; model version, tokens, cost</td><td>M1</td></tr>
+<tr><td></td><td>probes, answers</td><td><code>workspace_id</code>; each probe keeps the prompt text and model settings it was sent with <span class="tag">revised</span>; answer text and the raw provider response as S3 URIs; model version, tokens, cost</td><td>M1</td></tr>
 <tr><td></td><td>answer_mentions, answer_citations</td><td><code>workspace_id</code>; position, sentiment, excerpt; <code>judge_model</code> and <code>scoring_version</code> on every row <span class="tag">revised</span></td><td>M1</td></tr>
 <tr><td>agent</td><td>sessions, steps</td><td><code>workspace_id</code>, <code>identity_id</code>, origin (web, mcp, cli), goal, status</td><td>M4</td></tr>
 <tr><td>crawl</td><td>crawls, pages</td><td><code>workspace_id</code>; pages unique on <code>(site_id, url)</code> <span class="tag">revised</span>; snapshot URI, signals</td><td>M5</td></tr>
@@ -247,13 +251,13 @@ li{margin:4px 0}
 <tr><td>notify</td><td>deliveries</td><td>notifier's private ledger, for idempotent delivery only</td><td>M5</td></tr>
 </table></div>
 <h3>ClickHouse</h3>
-<p><span class="tag">revised</span> Every fact row carries <code>workspace_id</code>, <code>event_id</code> and, for probe facts, <code>scoring_version</code>. Fact tables are <code>ReplacingMergeTree</code> on the natural key, and rollups aggregate over ids rather than counting rows, so delivering an event twice changes nothing. A test inserts every fixture twice and expects identical rollups.</p>
+<p><span class="tag">revised</span> Every fact row carries <code>workspace_id</code>, <code>event_id</code> and, for probe facts, <code>scoring_version</code>. Kafka Streams in analytics removes duplicates by event id before loading. Fact tables are still <code>ReplacingMergeTree</code> on the natural key, and rollups aggregate over ids rather than counting rows, so a duplicate that slips through changes nothing. A test delivers every fixture twice and out of order and expects identical rollups. Every table leads its sort key with <code>workspace_id</code>, has a row policy on it, and a retention period.</p>
 <div class="tw nw"><table>
 <tr><th>Table</th><th>Grain</th><th>Fed by</th><th>From</th></tr>
-<tr><td>probe_facts</td><td>One row per answer x brand</td><td><code>probe.answer.scored</code></td><td>M2</td></tr>
+<tr><td>probe_facts</td><td>One row per answer x brand</td><td><code>probe.facts</code></td><td>M2</td></tr>
 <tr><td>visibility_daily</td><td>Workspace x brand x surface x day: mention rate, share of voice, position, citation share</td><td>View over <code>probe_facts</code></td><td>M2</td></tr>
-<tr><td>web_events</td><td>One row per beacon</td><td><code>web.events.raw</code></td><td>M3</td></tr>
-<tr><td>crawler_hits</td><td>One row per AI crawler request</td><td><code>crawler.hits.raw</code></td><td>M3</td></tr>
+<tr><td>web_events</td><td>One row per beacon</td><td><code>web.events</code></td><td>M3</td></tr>
+<tr><td>crawler_hits</td><td>One row per AI crawler request</td><td><code>crawler.hits</code></td><td>M3</td></tr>
 <tr><td>page_signals</td><td>Latest crawl per site and URL</td><td><code>crawl.page.analyzed</code></td><td>M5</td></tr>
 </table></div>
 </section>
@@ -267,12 +271,14 @@ li{margin:4px 0}
 <div class="step"><b>Call surface</b><span>probe-worker: fetches the key by credential id, calls the provider</span></div><div class="arr">&rarr;</div>
 <div class="step"><b>Score answer</b><span>probe-worker: mentions, citations, judge</span></div><div class="arr">&rarr;</div>
 <div class="step"><b>Persist answer</b><span>core-api worker: rows plus the outbox event, one transaction</span></div><div class="arr">&rarr;</div>
-<div class="step"><b>probe.answer.scored</b><span>Redpanda, then ClickHouse from M2</span></div>
+<div class="step"><b>probe.answer.scored</b><span>Redpanda; from M2 deduplicated into ClickHouse</span></div>
 </div>
 <ul>
 <li><span class="tag">revised</span> Calling the provider and persisting the answer are separate activities, so a storage failure never pays for the call twice.</li>
 <li><span class="tag">revised</span> Retry policies are explicit: a maximum number of attempts, and no retry for authentication or validation errors.</li>
 <li><span class="tag">revised</span> Workflows carry a credential id, never a key. Workflow payloads are encrypted at rest with a Temporal payload codec.</li>
+<li><span class="tag">revised</span> The stored answer is the only source of the event: scoring is persisted first and published from the stored row, so a retried judge call cannot leave two versions of one answer.</li>
+<li><span class="tag">revised</span> Every workflow carries a workspace search attribute. The Temporal UI shows every workspace's history, so it is for operators only.</li>
 <li>Until ClickHouse arrives in M2, "show me the answers of this run" is a core-api read of the <code>probe</code> schema.</li>
 </ul>
 <h3>Web and crawler ingestion</h3>
@@ -280,6 +286,7 @@ li{margin:4px 0}
 <div class="step"><b>Snippet or log upload</b><span>Customer site</span></div><div class="arr">&rarr;</div>
 <div class="step"><b>collector</b><span>Verify site key, classify, stamp the workspace</span></div><div class="arr">&rarr;</div>
 <div class="step"><b>Raw topics</b><span>Redpanda</span></div><div class="arr">&rarr;</div>
+<div class="step"><b>Kafka Streams</b><span>In analytics: drop duplicates by event id</span></div><div class="arr">&rarr;</div>
 <div class="step"><b>Redpanda Connect</b><span>Configuration, not code</span></div><div class="arr">&rarr;</div>
 <div class="step"><b>ClickHouse</b><span>Facts and views</span></div><div class="arr">&rarr;</div>
 <div class="step"><b>analytics</b><span>Query API</span></div>
@@ -304,13 +311,19 @@ li{margin:4px 0}
 <tr><td>Events</td><td><code>proto/aperture/events/v1</code></td><td>buf breaking, schema registry</td></tr>
 <tr><td>Workflows and signals <span class="tag">revised</span></td><td><code>proto/aperture/workflows/v1</code>, with Temporal's protobuf converter in every SDK</td><td>buf breaking, replay tests</td></tr>
 </table></div>
-<p><span class="tag">revised</span> Events are CloudEvents in the Kafka binary mode: attributes travel as <code>ce_*</code> headers and the record value is the registry-framed Protobuf payload. The registry then enforces each topic's payload, and sinks read it without unwrapping. Every <code>catalog.*</code> event carries an aggregate version; consumers keep the highest.</p>
+<p><span class="tag">revised</span> Events are CloudEvents in the Kafka binary mode: attributes travel as <code>ce_*</code> headers and the record value is the registry-framed Protobuf payload. The registry then enforces each topic's payload, and sinks read it without unwrapping. Every <code>catalog.*</code> event carries an aggregate version; consumers keep the highest. The workspace travels as the attribute <code>workspaceid</code>, because attribute names allow no underscore.</p>
+<ul>
+<li><span class="tag">revised</span> Two kinds of topic: domain events, kept for a period, and state topics, compacted and keyed by entity id.</li>
+<li><span class="tag">revised</span> Every consumer has a dead-letter policy, written in the spec that adds it.</li>
+<li><span class="tag">revised</span> Consumers are tested with every event delivered twice and out of order.</li>
+</ul>
 <div class="tw nw"><table>
 <tr><th>Topic</th><th>Producer</th><th>Consumers</th><th>From</th></tr>
-<tr><td>probe.answer.scored</td><td>core-api</td><td>ClickHouse</td><td>M1</td></tr>
+<tr><td>probe.answer.scored</td><td>core-api</td><td>analytics, from M2</td><td>M1</td></tr>
+<tr><td>probe.facts, web.events, crawler.hits (deduplicated) <span class="tag">revised</span></td><td>analytics</td><td>ClickHouse</td><td>M2, M3</td></tr>
 <tr><td>probe.run.completed</td><td>core-api</td><td>notifier</td><td>M1</td></tr>
 <tr><td>catalog.site (compacted)</td><td>core-api</td><td>collector</td><td>M3</td></tr>
-<tr><td>web.events.raw, crawler.hits.raw</td><td>collector</td><td>ClickHouse</td><td>M3</td></tr>
+<tr><td>web.events.raw, crawler.hits.raw</td><td>collector</td><td>analytics</td><td>M3</td></tr>
 <tr><td>crawl.page.analyzed</td><td>core-api</td><td>ClickHouse</td><td>M5</td></tr>
 <tr><td>content.draft.ready</td><td>core-api</td><td>notifier</td><td>M5</td></tr>
 <tr><td>alert.triggered</td><td>core-api</td><td>notifier</td><td>M5</td></tr>
@@ -323,17 +336,18 @@ li{margin:4px 0}
 <div class="tw"><table>
 <tr><th>Decision</th><th>Choice</th><th>Record</th></tr>
 <tr><td>Principles</td><td>Adopt, don't build. Behavior by example. Nobody grades their own work. Evidence, not gut feeling.</td><td>ADR 0000, 0003, 0004</td></tr>
-<tr><td>Repository</td><td>Polyglot Bazel monorepo; language follows the runtime profile of each service.</td><td>ADR 0001</td></tr>
-<tr><td>Coordination</td><td>Streams for facts, Temporal for goal-directed work, Pydantic AI agents inside workflows.</td><td>ADR 0002</td></tr>
-<tr><td>Event encoding <span class="tag">revised</span></td><td>CloudEvents Kafka binary mode. Kafka Streams only when a named join needs it.</td><td>Amend ADR 0002</td></tr>
-<tr><td>Tenancy <span class="tag">revised</span></td><td>Organization, workspace, membership. Workspace in the path. Memberships table is the authority. Row-level security. Keto deferred.</td><td>ADR 0005, new</td></tr>
+<tr><td>Adoption bar <span class="tag">revised</span></td><td>"Maintained" means a release in the last twelve months and fixes or commits in the last six. Open-source Ory (last release 20 Mar 2026) is adopted as a named exception: nothing else covers login, OAuth, permissions and the edge together.</td><td>Amend ADR 0000</td></tr>
+<tr><td>Repository</td><td>Polyglot Bazel monorepo; language follows the runtime profile of each service. Java builds with Bazel only, so there is one dependency list.</td><td>ADR 0001</td></tr>
+<tr><td>Coordination</td><td>Streams for facts, Temporal for goal-directed work, Pydantic AI agents inside workflows. Kafka Streams deduplicates facts before ClickHouse.</td><td>ADR 0002</td></tr>
+<tr><td>Event encoding <span class="tag">revised</span></td><td>CloudEvents Kafka binary mode. State topics separate from event topics.</td><td>Amend ADR 0002</td></tr>
+<tr><td>Tenancy <span class="tag">revised</span></td><td>Organization, workspace, membership. Workspace in the path. Memberships table is the authority. Row-level security. Keto is a projection of it.</td><td>ADR 0005, new</td></tr>
 <tr><td>Edge and identity <span class="tag">revised</span></td><td>Traefik and Oathkeeper; Kratos for people, Hydra for machines. Identity-only internal token. One rule template. Persona switcher outside the web image.</td><td>ADR 0006, new</td></tr>
 <tr><td>Data ownership <span class="tag">revised</span></td><td>core-api is the only public API and the only Postgres writer. Workers are stateless. Service identities with <code>acting_for</code>.</td><td>ADR 0007, new</td></tr>
 <tr><td>Infrastructure licences <span class="tag">revised</span></td><td>Separately run infrastructure may be source-available or AGPL; linked code may not.</td><td>ADR 0008, new</td></tr>
-<tr><td>Delivery tooling <span class="tag">revised</span></td><td>The verify scorecard, scenario trace, acceptance lock and review packet are things we build. The first spec is exempt from the pipeline it creates.</td><td>ADR 0009, new</td></tr>
+<tr><td>Delivery tooling <span class="tag">revised</span></td><td>The verify scorecard, scenario trace, acceptance lock and review packet are things we build. The first spec is exempt from the pipeline it creates. CI runs this tooling from <code>main</code>, never from the pull request, and the files that define the checks need the maintainer's approval.</td><td>ADR 0009, new</td></tr>
 <tr><td>Stores</td><td>Postgres for entities, ClickHouse for facts loaded by Redpanda Connect, S3 API for large text (SeaweedFS in Compose).</td><td>This document</td></tr>
-<tr><td>Secrets</td><td>Provider keys encrypted with Tink. Secrets come from the environment or a mounted file (<code>*_FILE</code>), never from YAML.</td><td>This document</td></tr>
-<tr><td>Clients</td><td>Web app on Next.js and shadcn/ui; CLI in Rust with a product surface and a development surface compiled out of releases.</td><td>This document</td></tr>
+<tr><td>Secrets</td><td>Provider keys encrypted with Tink, each ciphertext bound to its row. Secrets come from the environment or a mounted file (<code>*_FILE</code>), never from YAML.</td><td>This document</td></tr>
+<tr><td>Clients</td><td>Web app on Next.js and shadcn/ui; CLI in Rust with a product surface and a development surface compiled out of releases; a development-only workbench in Angular after M1.</td><td>This document</td></tr>
 <tr><td>Runtime</td><td>Compose now and as a supported single-machine install; Helm as the cluster shape.</td><td>This document</td></tr>
 </table></div>
 <h3>Still open</h3>
@@ -344,7 +358,6 @@ li{margin:4px 0}
 <tr><td>Key decryption path</td><td>The worker fetches ciphertext and decrypts in process, so plaintext never crosses the network</td><td>M1 spec</td></tr>
 <tr><td>External agent harnesses</td><td>Not adopted. Reopen with an ADR when a named step fails on Pydantic AI, with the sandbox, approval path and adoption evidence.</td><td>After M4</td></tr>
 <tr><td>Notification delivery</td><td>Libraries in notifier first; a delivery service if volume grows</td><td>M5 spec</td></tr>
-<tr><td>Workbench</td><td>Keep it after M1; the persona switcher can move into it then</td><td>After M1</td></tr>
 </table></div>
 </section>
 
@@ -352,9 +365,9 @@ li{margin:4px 0}
 <h2>Next steps</h2>
 <p>In order. Nothing in M0 is coded before step 6.</p>
 <ol>
-<li><b>Confirm nothing deploys from <code>main</code>.</b> The old web hosting project was disconnected on 1 Dec 2026. Check the old backend hosting project too.</li>
+<li><b>Confirm nothing deploys from <code>main</code>.</b> The old web hosting project was disconnected on 1 Dec 2026. Check the old backend hosting project too. Rebuild the cloud agent environment so sessions start from the current rules, not the deleted ones.</li>
 <li><b>Make this file the single source.</b> Retire the earlier proposal and plan; they disagree with each other in seventeen places.</li>
-<li><b>Write the five new ADRs and amend one.</b> 0005 tenancy, 0006 edge and identity, 0007 data ownership, 0008 infrastructure licences, 0009 delivery tooling and the bootstrap exemption. Amend 0002 for event encoding and Kafka Streams.</li>
+<li><b>Write the five new ADRs and amend two.</b> 0005 tenancy, 0006 edge and identity, 0007 data ownership, 0008 infrastructure licences, 0009 delivery tooling and the bootstrap exemption. Amend 0000 for the adoption bar and the Ory exception, and 0002 for event encoding.</li>
 <li><b>Fix the rules that cannot work as written.</b> See <i>Rule fixes</i>. Update <code>AGENTS.md</code> and <code>docs/glossary.md</code> in the same pull request as the ADRs.</li>
 <li><b>Run the checks in <i>Verify first</i>.</b> Each is a short spike with a yes or no answer. Record the answers in the ADR they affect.</li>
 <li><b>Write the three M0 specs.</b> 000 boot, 001 delivery tooling, 002 walking skeleton. The open spec pull request becomes 002, revised as listed under <i>M0 in detail</i>. Each spec carries a <code>plan.md</code> with its OpenAPI changes.</li>
@@ -374,21 +387,21 @@ li{margin:4px 0}
 <tr><th>Milestone</th><th>What a person can do</th><th>Enters</th><th>Exit check</th></tr>
 <tr><td>M0a Boot</td><td>Run one command and get a stack with a health page.</td><td>Bazel with Java, Rust and TypeScript. Postgres, Traefik. core-api and web app shells. CI.</td><td><code>aperture dev up</code> exits 0 on a clean checkout and every M0a container is healthy.</td></tr>
 <tr><td>M0b Delivery tooling</td><td>Write a spec, lock its tests, get a scorecard and a review packet.</td><td><code>aperture dev spec</code> and <code>verify</code>, scenario trace, acceptance lock, anti-cheat scan, thresholds file, Playwright project.</td><td>CLI tests pass against fixture specs: a good one, one with a missing test, one with a changed lock.</td></tr>
-<tr><td>M0c Walking skeleton</td><td>Sign in as each of seven personas and land where the membership allows.</td><td>Oathkeeper, test issuer, persona switcher container. Kratos and Mailpit in the <code>ory</code> profile. Tenancy module. First spec through the full pipeline.</td><td>Spec 002 scenarios pass in test mode and with real Kratos; an independent verifier wrote the packet.</td></tr>
+<tr><td>M0c Walking skeleton</td><td>Sign in as each of seven personas and land where the membership allows.</td><td>Oathkeeper, test issuer, persona switcher container. Kratos and Mailpit in the <code>ory</code> profile. Keto. Tenancy module. First spec through the full pipeline.</td><td>Spec 002 scenarios pass in test mode and with real Kratos; an independent verifier wrote the packet.</td></tr>
 <tr><td>M1 First probe</td><td>Create a brand, prompts and a provider credential, run a probe, read mentions and citations per answer.</td><td>Temporal, Redpanda, S3, WireMock, Hydra. Python. <code>proto/</code>. Catalog and probe modules, probe-worker. API keys and CLI sign-in. Budgets.</td><td>10 prompts x 2 surfaces complete against the fake surface; answers readable through core-api; a run over budget is refused.</td></tr>
-<tr><td>M2 Facts to charts</td><td>See visibility score, share of voice and citation share over time; schedule runs.</td><td>ClickHouse, Redpanda Connect, the Grafana stack. analytics query API. Temporal Schedules.</td><td>Overview numbers equal a direct ClickHouse query; delivering every event twice changes nothing; the stack fits the memory target.</td></tr>
+<tr><td>M2 Facts to charts</td><td>See visibility score, share of voice and citation share over time; schedule runs.</td><td>ClickHouse, Redpanda Connect, the Grafana stack. analytics: query API and Kafka Streams deduplication. Temporal Schedules.</td><td>Overview numbers equal a direct ClickHouse query; delivering every event twice changes nothing; the stack fits the memory target.</td></tr>
 <tr><td>M3 Site ingestion</td><td>Install the snippet and see AI referral traffic and AI crawler coverage per URL.</td><td>collector. Sites, the <code>catalog.site</code> topic, raw topics.</td><td>Sustained synthetic load meets the budget on the named reference runner; classification accuracy on fixture logs.</td></tr>
 <tr><td>M4 Copilot and MCP</td><td>Ask how visible a brand is and why, from the web app, the CLI or an MCP client.</td><td>copilot, mcp-server. Agent module. Consent screen.</td><td>The MCP SDK client completes OAuth in CI and calls a tool; a side-effecting tool waits for approval. Real connectors are a manual smoke.</td></tr>
 <tr><td>M5 Crawl, content, alerts</td><td>Crawl a site, read readiness per page, approve a draft, receive alerts.</td><td>Go. crawler, notifier. Crawl, content and alerts modules.</td><td>An approval resumes a workflow that waited across a worker restart; an alert is assertable in Mailpit and the WireMock journal.</td></tr>
 <tr><td>M6 Cluster shape</td><td>Install the same stack with Helm.</td><td>Helm charts, hermetic images, backups, release builds of the CLI.</td><td>Install from scratch to a passing <code>verify all</code>; upgrade from the previous release.</td></tr>
 </table></div>
-<p>Later: the macOS app after M2, the workbench after M1, Kafka Streams when a named join needs it, Keto when one object is shared.</p>
+<p>Later: the macOS app after M2, the workbench after M1.</p>
 <h3>Closed before each spec is written</h3>
 <div class="tw"><table>
 <tr><th>Before</th><th>Must be decided</th></tr>
 <tr><td>M0c</td><td>ADR 0005 and 0006 accepted. How the first owner appears on a fresh install.</td></tr>
-<tr><td>M1</td><td>ADR 0007 accepted. Surfaces offered. Key decryption path. Retry policy defaults. API key format.</td></tr>
-<tr><td>M2</td><td>Footprint number confirmed from M1 measurements. Rollup definitions for visibility score and share of voice in the glossary.</td></tr>
+<tr><td>M1</td><td>ADR 0007 accepted. Surfaces offered. Key decryption path. Retry policy defaults. API key format. How deleting a workspace reaches every store: Postgres, ClickHouse, S3, Temporal histories and topics.</td></tr>
+<tr><td>M2</td><td>Footprint number confirmed from M1 measurements. Rollup definitions for visibility score and share of voice in the glossary. Whether a day is a UTC day or the workspace's local day. Where mirrored catalog dimensions live.</td></tr>
 <tr><td>M4</td><td>An ADR for the MCP server: token audience, how the workspace is chosen, what <code>aperture mcp</code> does.</td></tr>
 </table></div>
 </section>
@@ -397,14 +410,14 @@ li{margin:4px 0}
 <h2>M0 in detail</h2>
 <div class="grid">
 <div class="card"><b>M0a &mdash; Boot (spec 000, Tier 1)</b>
-<ul><li>Toolchains: Java, Rust, TypeScript only.</li><li>Compose: Postgres, Traefik, core-api, web app.</li><li>core-api and the web app each serve a health page.</li><li>CLI: <code>dev up</code>, <code>down</code>, <code>status</code>, <code>logs</code>, <code>run</code>.</li><li>CI runs affected targets; forks get no secrets.</li><li>Exempt from the RED gate: nothing boots on an empty <code>main</code>. Recorded in ADR 0009 so it is not copied.</li></ul></div>
+<ul><li>Toolchains: Java, Rust, TypeScript only.</li><li>Compose: Postgres, Traefik, core-api, web app.</li><li>core-api and the web app each serve a health page.</li><li>CLI: <code>dev up</code>, <code>down</code>, <code>status</code>, <code>logs</code>, <code>run</code>. Java runs through Bazel; there is no second build.</li><li>CI runs affected targets; forks get no secrets.</li><li>Exempt from the RED gate: nothing boots on an empty <code>main</code>. Recorded in ADR 0009 so it is not copied.</li></ul></div>
 <div class="card"><b>M0b &mdash; Delivery tooling (spec 001, Tier 1)</b>
-<ul><li>CLI: <code>dev spec new|lock|check</code>, <code>dev verify</code> with <code>--json</code> and <code>--packet</code>, <code>dev doctor</code>.</li><li>CI jobs: scenario trace, acceptance integrity, anti-cheat scan.</li><li><code>quality/thresholds.yaml</code>, <code>dependencies.yaml</code>, <code>review-rules.yaml</code>.</li><li>Role prompts in <code>docs/agents/</code>.</li><li>Verified by CLI tests against fixture specs, since the tooling cannot grade itself.</li></ul></div>
+<ul><li>CLI: <code>dev spec new|lock|check</code>, <code>dev verify</code> with <code>--json</code> and <code>--packet</code>, <code>dev doctor</code>.</li><li>CI jobs: scenario trace, acceptance integrity, anti-cheat scan.</li><li><code>quality/thresholds.yaml</code>, <code>dependencies.yaml</code>, <code>review-rules.yaml</code>.</li><li>Role prompts in <code>docs/agents/</code>.</li><li><span class="tag">revised</span> CODEOWNERS on the protected paths: <code>quality/</code>, <code>.github/</code>, <code>tests/acceptance/</code>, the locks, the lint and policy rules, and the verify code itself. CI builds the tooling from the merge base.</li><li>Verified by CLI tests against fixture specs, since the tooling cannot grade itself.</li></ul></div>
 <div class="card"><b>M0c &mdash; Walking skeleton (spec 002, Tier 2)</b>
-<ul><li>Edge: Oathkeeper, the test issuer, the persona switcher container; Kratos and Mailpit in the <code>ory</code> profile.</li><li>core-api tenancy module with row-level security.</li><li>Web app: sign-in screens, onboarding, overview, workspace switcher.</li><li>CLI: <code>dev seed personas</code>, <code>dev login --as</code>, <code>auth whoami|status|logout</code>, <code>admin doctor</code>.</li><li><code>dev up</code> seeds personas by default.</li><li>The first spec through the full pipeline.</li></ul></div>
+<ul><li>Edge: Oathkeeper, the test issuer, the persona switcher container; Kratos and Mailpit in the <code>ory</code> profile.</li><li>core-api tenancy module with row-level security, and Keto as its projection.</li><li>Web app: sign-in screens, onboarding, overview, workspace switcher.</li><li>CLI: <code>dev seed personas</code>, <code>dev login --as</code>, <code>auth whoami|status|logout</code>, <code>admin doctor</code>. <span class="tag">revised</span> Development credentials go to a private file and <code>APERTURE_TOKEN</code> is accepted, because CI and cloud machines have no keyring.</li><li><code>dev up</code> seeds personas by default.</li><li>The first spec through the full pipeline.</li></ul></div>
 </div>
 <h3>Not in M0</h3>
-<p>Redpanda, ClickHouse, Temporal, S3, Hydra, Keto, WireMock, the Grafana stack, Python, Go, <code>proto/</code>, API keys, <code>workspace list</code>, invitations, billing. Each enters with the milestone that calls it.</p>
+<p>Redpanda, ClickHouse, Temporal, S3, Hydra, WireMock, the Grafana stack, Python, Go, <code>proto/</code>, API keys, <code>workspace list</code>, invitations, billing. Each enters with the milestone that calls it.</p>
 <h3>M0c API</h3>
 <div class="tw nw"><table>
 <tr><th>Operation</th><th>Who may call it</th><th>Used by</th></tr>
@@ -441,11 +454,18 @@ li{margin:4px 0}
 <tr><th>Rule</th><th>Problem</th><th>Fix</th></tr>
 <tr><td>Contracts first</td><td>With springdoc alone, the contract exists only after the implementer writes the controller.</td><td>The spec author writes the OpenAPI change by hand, with the required role per operation. springdoc becomes the drift check.</td></tr>
 <tr><td>RED before implementation</td><td>On an empty <code>main</code>, tests fail with a setup error.</td><td>Spec 000 is exempt, in writing.</td></tr>
+<tr><td>RED is an assertion failure</td><td>In a browser test a timeout inside an assertion looks like a setup error.</td><td>Tests mark their Given, When and Then steps. RED counts only when every Given passed and the failure is inside a Then.</td></tr>
+<tr><td>Acceptance tests are read-only</td><td>It is a CI check, not a permission: the implementer can edit the check, the thresholds or the workflow in the same pull request.</td><td>CI builds and runs the verification tooling from the merge base. Protected paths need the maintainer's approval through CODEOWNERS, and a change to them routes the pull request to a human.</td></tr>
+<tr><td>Tests stay identical to the lock</td><td>A later spec will legitimately change behavior an earlier test asserts, and there is no way to do it.</td><td>The new spec lists the scenarios it supersedes. The human approves them with the new scenarios, the test author edits the old tests and re-locks.</td></tr>
 <tr><td>New tests run 20 times before the lock</td><td>Before the lock the tests fail by design.</td><td>The flake run happens at GREEN, by the verifier.</td></tr>
 <tr><td>Lock predates the first implementation commit</td><td>Breaks under squash and rebase.</td><td>Compare the lock to the hash recorded on the test author's pull request.</td></tr>
-<tr><td>Mutation threshold on changed lines</td><td>Unreachable on glue code; no tool for the web app in M0.</td><td>Scope the gate by path to domain and application packages. StrykerJS arrives with M0c.</td></tr>
+<tr><td>Mutation threshold on changed lines</td><td>Unreachable on glue code; no tool for the web app in M0.</td><td>Scope the gate by path to domain and application packages. The percentage applies from ten mutants; below that the survivors are listed for the verifier. StrykerJS arrives with M0c.</td></tr>
 <tr><td>Migration upgrade test</td><td>There is no previous release.</td><td>Starts with the first release tag.</td></tr>
 <tr><td>No narrative comments</td><td>Tools read comments: clap help text, agent tool docstrings, proto docs, build directives, generated code.</td><td>Allowlist in the rule: tool directives by prefix, doc comments a tool consumes, generated and vendored paths.</td></tr>
+<tr><td>Adoption bar: a release in the last six months</td><td>Open-source Ory and the Rust config crate first chosen both fail it.</td><td>The revised bar under <i>Decisions</i>; Ory as a named exception; a maintained config crate.</td></tr>
+<tr><td>One key name in every source</td><td>With one underscore, <code>APERTURE_DATABASE_POOL_SIZE</code> is ambiguous, and each language's loader guesses differently. Spring also has its own flag and key shapes.</td><td>Nesting uses two underscores (<code>APERTURE_DATABASE__POOL_SIZE</code>). The mapping to Spring's own keys is written once. A test in each loader pins it.</td></tr>
+<tr><td>An unknown key fails</td><td>The environment always holds unrelated variables.</td><td>Applies to <code>APERTURE_*</code> and to keys in the file. CLI flags are optional values, so an unset flag never overrides the environment or the file.</td></tr>
+<tr><td>Only public fields reach the browser</td><td>A secret cannot be told from its name.</td><td>The schema marks secret fields explicitly; a field marked both secret and public fails the build.</td></tr>
 <tr><td>One version per library</td><td>Transitive duplicates are normal in Rust and JavaScript trees.</td><td>Applies to direct dependencies.</td></tr>
 <tr><td>Licence allow-list</td><td>Misses licences the M0 trees already contain.</td><td>Generate it from a dry run over the M0 dependency set, then freeze it.</td></tr>
 <tr><td>Secrets only in the environment</td><td>Excludes Docker and Kubernetes secret files.</td><td>Also allow <code>*_FILE</code> references.</td></tr>
@@ -464,16 +484,19 @@ li{margin:4px 0}
 <div class="tw"><table>
 <tr><th>Check</th><th>If the answer is no</th><th>Blocks</th></tr>
 <tr><td>mock-oauth2-server can issue tokens under a fixed, reserved issuer name that Oathkeeper can fetch keys from.</td><td>Pick another test issuer.</td><td>M0c, ADR 0006</td></tr>
+<tr><td>Kratos lets the seed choose an identity's id, so it can equal the test issuer's <code>sub</code>.</td><td>Key memberships on a persona id that both map to.</td><td>M0c, ADR 0006</td></tr>
 <tr><td>Oathkeeper's <code>jwt</code> authenticator reads the token from a cookie.</td><td>The switcher sets a bearer token through the web app's middleware instead.</td><td>M0c, ADR 0006</td></tr>
 <tr><td>Ory Elements and the Next.js middleware work against self-hosted Kratos.</td><td>Use Kratos's own self-service UI for M0c.</td><td>M0c</td></tr>
 <tr><td>Kratos accepts persona emails on a reserved domain without a verification step blocking sign-in.</td><td>Seed identities as already verified.</td><td>M0c</td></tr>
 <tr><td>The Rust client generator accepts the OpenAPI version we write.</td><td>Write the contract in the version it accepts.</td><td>M0c</td></tr>
-<tr><td>The chosen Rust config crate reads YAML without the banned YAML library.</td><td>Record the exception in an ADR or change the ban.</td><td>M0b</td></tr>
+<tr><td>A maintained Rust config crate (config or confique) layers under clap and reads YAML without the banned YAML library.</td><td>Record the exception in an ADR or change the ban.</td><td>M0b</td></tr>
 <tr><td>A maintained Gherkin parser meets the adoption bar (the Rust crate, or the Cucumber project's parser inside the Playwright project).</td><td>Use the one that does; no exception ADR.</td><td>M0b</td></tr>
 <tr><td>The current Spring Boot and Spring Modulith releases are supported by springdoc, NullAway and PIT.</td><td>Start one minor version back.</td><td>M0a</td></tr>
+<tr><td>A Spring Boot jar built by Bazel keeps its auto-configuration, Testcontainers runs inside <code>bazel test</code>, and PIT runs from a Bazel classpath.</td><td>Record the glue we write in ADR 0009, or build Java natively and accept two dependency lists.</td><td>M0a, ADR 0001</td></tr>
+<tr><td>The CLI's snapshot and binary tests run under both Bazel and Cargo.</td><td>Run them under Cargo only and say so.</td><td>M0b</td></tr>
 <tr><td>Spring Modulith's Kafka externalization can emit registry-framed Protobuf with CloudEvents headers.</td><td>A thin publisher behind the same registry, with an ADR.</td><td>M1, ADR 0002</td></tr>
 <tr><td>Hydra supports the device flow and the token audience an MCP client asks for.</td><td>Revisit the authorization server choice for machines.</td><td>M1 and M4</td></tr>
-<tr><td>Temporal can rate-limit per workspace within one task queue.</td><td>A task queue per provider plus a limiter in the activity.</td><td>M1</td></tr>
+<tr><td>Temporal can bound concurrency per credential and keep workspaces fair within one task queue.</td><td>A task queue per provider plus a limiter in the activity.</td><td>M1</td></tr>
 <tr><td>Redpanda Connect's ClickHouse output and schema-registry decoding are in the free tier.</td><td>Use ClickHouse's Kafka table engine.</td><td>M2</td></tr>
 </table></div>
 </section>
