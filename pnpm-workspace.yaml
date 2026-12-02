@@ -1,0 +1,4 @@
+packages:
+  - libs/ts/platform
+
+allowBuilds: {}

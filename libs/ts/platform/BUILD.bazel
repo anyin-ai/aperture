@@ -1,0 +1,61 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library", "js_test")
+load("@npm//:defs.bzl", "npm_link_all_packages")
+load("@npm//libs/ts/platform:eslint/package_json.bzl", eslint_bin = "bin")
+load("@npm//libs/ts/platform:typescript/package_json.bzl", typescript_bin = "bin")
+
+npm_link_all_packages(name = "node_modules")
+
+js_library(
+    name = "platform",
+    srcs = [
+        "package.json",
+        "src/config.ts",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":node_modules/yaml",
+        ":node_modules/zod",
+    ],
+)
+
+js_test(
+    name = "config_test",
+    size = "small",
+    data = [
+        ":platform",
+        "src/config.test.ts",
+    ],
+    entry_point = "src/config.test.ts",
+)
+
+SRCS = glob(["src/**/*.ts"])
+
+eslint_bin.eslint_test(
+    name = "lint",
+    size = "small",
+    args = ["src"],
+    chdir = package_name(),
+    data = SRCS + [
+        "//:eslintrc",
+        ":node_modules/@types/node",
+    ],
+)
+
+typescript_bin.tsc_test(
+    name = "typecheck",
+    size = "small",
+    args = [
+        "--noEmit",
+        "-p",
+        "tsconfig.json",
+    ],
+    chdir = package_name(),
+    data = SRCS + [
+        "package.json",
+        "tsconfig.json",
+        "//:tsconfig_base",
+        ":node_modules/@types/node",
+        ":node_modules/yaml",
+        ":node_modules/zod",
+    ],
+)

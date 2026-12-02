@@ -1,0 +1,84 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}
+          repository-cache: true
+      - name: Find affected targets
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/target-determinator" \
+            https://github.com/bazel-contrib/target-determinator/releases/download/v0.34.1/target-determinator.linux.amd64
+          echo "7f3360cf38d43d4d106440e8ce9d394d4b16bde52af11cd010e897394cec439b  $RUNNER_TEMP/target-determinator" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/target-determinator"
+          if git cat-file -e "$BASE_SHA:MODULE.bazel" 2>/dev/null; then
+            "$RUNNER_TEMP/target-determinator" -working-directory . "$BASE_SHA" > "$RUNNER_TEMP/affected.txt"
+          else
+            echo "//..." > "$RUNNER_TEMP/affected.txt"
+          fi
+          cat "$RUNNER_TEMP/affected.txt"
+      - name: Build, lint and test affected targets
+        run: |
+          if [ -s "$RUNNER_TEMP/affected.txt" ]; then
+            bazel test --config=ci --config=lint --build_tests_only=false \
+              --target_pattern_file="$RUNNER_TEMP/affected.txt"
+          else
+            echo "No affected targets."
+          fi
+      - name: Check formatting
+        run: bazel run --config=ci //:format.check
+
+  secret-scan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Scan commits for secrets
+        run: |
+          since=()
+          if git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            since=(--since-commit "$BASE_SHA")
+          fi
+          docker run --rm -v "$PWD:/repo" \
+            trufflesecurity/trufflehog:3.100.1@sha256:9c7a8325d43a4af2960d3f21d61a08981d8a1bf0542e007efa2e47097e386452 \
+            git file:///repo --branch HEAD "${since[@]}" \
+            --results=verified,unknown --fail --no-update
+
+  vulnerability-scan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Scan lockfiles for known vulnerabilities
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/osv-scanner" \
+            https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64
+          echo "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8  $RUNNER_TEMP/osv-scanner" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/osv-scanner"
+          mkdir -p "$RUNNER_TEMP/maven"
+          jq -r '.artifacts | to_entries[] | select(.value.version) | "\(.key):\(.value.version)=runtimeClasspath"' \
+            maven_install.json > "$RUNNER_TEMP/maven/gradle.lockfile"
+          "$RUNNER_TEMP/osv-scanner" scan source \
+            -L Cargo.lock -L pnpm-lock.yaml -L "$RUNNER_TEMP/maven/gradle.lockfile"

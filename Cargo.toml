@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["libs/rust/platform"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
+rust-version = "1.100"
+
+[workspace.dependencies]
+aperture-platform = { path = "libs/rust/platform" }
+assert_cmd = "2.2"
+clap = { version = "4.6", features = ["derive"] }
+config = { version = "0.15", default-features = false, features = ["yaml"] }
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
