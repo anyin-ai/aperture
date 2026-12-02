@@ -1,0 +1,705 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::acceptance::{self, TestCase};
+use crate::error::{Error, Result};
+use crate::finding::Finding;
+use crate::lock::{self, Lock};
+use crate::markdown;
+use crate::repo::{Repo, SpecDir, State};
+use crate::rules::ReviewRules;
+use crate::scenarios::StepKind;
+use crate::spec::SpecDoc;
+
+pub const STRUCTURE: &str = "spec-structure";
+pub const GLOSSARY: &str = "glossary";
+pub const TRACE: &str = "scenario-trace";
+pub const INTEGRITY: &str = "acceptance-integrity";
+
+pub const CHECKS: [&str; 4] = [STRUCTURE, GLOSSARY, TRACE, INTEGRITY];
+
+#[derive(Debug, Clone)]
+pub struct SpecReport {
+    pub spec: SpecDir,
+    pub state: State,
+    pub scenarios: usize,
+    pub tests: usize,
+    pub findings: Vec<Finding>,
+}
+
+impl SpecReport {
+    pub fn only(mut self, checks: &[String]) -> Self {
+        if !checks.is_empty() {
+            self.findings
+                .retain(|finding| checks.iter().any(|check| check == finding.check));
+        }
+        self
+    }
+}
+
+pub struct Checker<'a> {
+    pub repo: &'a Repo,
+    pub rules: ReviewRules,
+    tags: Vec<Regex>,
+}
+
+impl<'a> Checker<'a> {
+    pub fn new(repo: &'a Repo) -> Result<Self> {
+        let rules = ReviewRules::load(&repo.tooling)?;
+        let glossary = glossary_words(&crate::error::read(&repo.path("docs/glossary.md"))?);
+        for banned in &rules.banned_phrases {
+            if !glossary
+                .iter()
+                .any(|word| word.eq_ignore_ascii_case(&banned.replacement))
+            {
+                return Err(Error::new(format!(
+                    "{}: the banned phrase {:?} points at {:?}, which is not a word in docs/glossary.md",
+                    crate::rules::REVIEW_RULES,
+                    banned.phrase,
+                    banned.replacement
+                )));
+            }
+        }
+        let tags = rules
+            .scenario_tags
+            .iter()
+            .map(|pattern| {
+                Regex::new(&format!("^(?:{pattern})$")).map_err(|error| {
+                    Error::new(format!("bad scenario tag pattern {pattern:?}: {error}"))
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self { repo, rules, tags })
+    }
+
+    pub fn check(&self, spec: &SpecDir) -> Result<SpecReport> {
+        let doc = SpecDoc::load(self.repo, spec)?;
+        let state = self.repo.state(spec);
+        let cases = acceptance::cases(self.repo, spec)?;
+        let mut findings = self.structure(&doc)?;
+        findings.extend(self.glossary(&doc));
+        if state != State::Approved {
+            findings.extend(trace(&doc, &cases));
+        }
+        if let Some(lock) = self.lock(spec, &mut findings) {
+            findings.extend(self.integrity(&doc, &lock, &cases)?);
+        }
+        Ok(SpecReport {
+            spec: spec.clone(),
+            state,
+            scenarios: doc.scenarios.len(),
+            tests: cases.len(),
+            findings,
+        })
+    }
+
+    fn lock(&self, spec: &SpecDir, findings: &mut Vec<Finding>) -> Option<Lock> {
+        match Lock::load(self.repo, spec) {
+            Ok(lock) => lock,
+            Err(error) => {
+                findings.push(Finding::new(INTEGRITY, error.to_string()).at(spec.lock()));
+                None
+            }
+        }
+    }
+
+    pub fn structure(&self, doc: &SpecDoc) -> Result<Vec<Finding>> {
+        let mut findings = Vec::new();
+        let layout = &self.rules.spec_layout;
+        for heading in &layout.spec_headings {
+            if !doc.headings.iter().any(|h| h.eq_ignore_ascii_case(heading)) {
+                findings.push(
+                    Finding::new(STRUCTURE, format!("missing the heading \"## {heading}\""))
+                        .at(doc.location(1)),
+                );
+            }
+        }
+        match &doc.plan {
+            None => findings.push(Finding::new(STRUCTURE, "plan.md is missing").at(doc.dir.plan())),
+            Some(plan) => {
+                let headings: Vec<String> = markdown::sections(plan)
+                    .into_iter()
+                    .map(|s| s.title)
+                    .collect();
+                for heading in &layout.plan_headings {
+                    if !headings.iter().any(|h| h.eq_ignore_ascii_case(heading)) {
+                        findings.push(
+                            Finding::new(
+                                STRUCTURE,
+                                format!("missing the heading \"## {heading}\""),
+                            )
+                            .at(format!("{}:1", doc.dir.plan())),
+                        );
+                    }
+                }
+            }
+        }
+        if doc.tier.is_none() {
+            findings.push(
+                Finding::new(
+                    STRUCTURE,
+                    "the \"Risk tier\" section names no tier: write \"Tier 1.\" or \"Tier 2.\"",
+                )
+                .at(doc.location(1)),
+            );
+        }
+        for (line, message) in &doc.parse_errors {
+            findings.push(
+                Finding::new(STRUCTURE, format!("Gherkin: {message}")).at(doc.location(*line)),
+            );
+        }
+        if doc.scenarios.is_empty() && doc.parse_errors.is_empty() {
+            findings.push(Finding::new(STRUCTURE, "the spec has no scenarios").at(doc.location(1)));
+        }
+        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+        for scenario in &doc.scenarios {
+            let label = scenario.label();
+            let at = doc.location(scenario.line);
+            match scenario.ac_tags().len() {
+                0 => findings.push(
+                    Finding::new(
+                        STRUCTURE,
+                        format!("scenario {:?} has no @AC-n tag", scenario.title),
+                    )
+                    .at(&at),
+                ),
+                1 => {}
+                _ => findings.push(
+                    Finding::new(STRUCTURE, format!("{label} has more than one @AC-n tag")).at(&at),
+                ),
+            }
+            if let Some(tag) = scenario.ac_tag()
+                && let Some(first) = seen.insert(tag, scenario.line)
+            {
+                findings.push(
+                    Finding::new(
+                        STRUCTURE,
+                        format!("{tag} is also used by the scenario at line {first}"),
+                    )
+                    .at(&at),
+                );
+            }
+            let personas = scenario
+                .tags
+                .iter()
+                .filter(|tag| tag.starts_with("@persona-"))
+                .count();
+            match personas {
+                0 => findings.push(
+                    Finding::new(STRUCTURE, format!("{label} has no @persona-* tag")).at(&at),
+                ),
+                1 => {}
+                _ => findings.push(
+                    Finding::new(
+                        STRUCTURE,
+                        format!("{label} has more than one @persona-* tag"),
+                    )
+                    .at(&at),
+                ),
+            }
+            for tag in &scenario.tags {
+                if !self.tags.iter().any(|pattern| pattern.is_match(tag)) {
+                    findings.push(
+                        Finding::new(
+                            STRUCTURE,
+                            format!(
+                                "{label} carries the tag {tag}, which the glossary does not list"
+                            ),
+                        )
+                        .at(&at),
+                    );
+                }
+            }
+            let whens = scenario.count(StepKind::When);
+            if whens != 1 {
+                findings.push(
+                    Finding::new(
+                        STRUCTURE,
+                        format!("{label} has {whens} When steps; a scenario has exactly one When"),
+                    )
+                    .at(&at),
+                );
+            }
+            if scenario.count(StepKind::Then) == 0 {
+                findings.push(Finding::new(STRUCTURE, format!("{label} has no Then")).at(&at));
+            }
+            for step in scenario
+                .steps
+                .iter()
+                .filter(|step| step.keyword.eq_ignore_ascii_case("Then"))
+            {
+                let text = markdown::without_quotes(&step.text);
+                if !self
+                    .rules
+                    .observable
+                    .iter()
+                    .any(|word| markdown::contains_phrase(&text, word))
+                {
+                    findings.push(
+                        Finding::new(
+                            STRUCTURE,
+                            format!(
+                                "{label}: \"Then {}\" names nothing a person can observe (screen text, an HTTP status, an event, a journal entry, output or an exit status)",
+                                step.text
+                            ),
+                        )
+                        .at(doc.location(step.line)),
+                    );
+                }
+            }
+        }
+        findings.extend(self.supersedes(doc)?);
+        Ok(findings)
+    }
+
+    fn supersedes(&self, doc: &SpecDoc) -> Result<Vec<Finding>> {
+        let mut findings = Vec::new();
+        for entry in &doc.supersedes {
+            let at = doc.location(entry.line);
+            let Ok(target) = self.repo.resolve(&entry.spec) else {
+                findings.push(
+                    Finding::new(
+                        STRUCTURE,
+                        format!(
+                            "Supersedes names {}, and no spec {:?} exists",
+                            entry.key(),
+                            entry.spec
+                        ),
+                    )
+                    .at(at),
+                );
+                continue;
+            };
+            let target_doc = SpecDoc::load(self.repo, &target)?;
+            if target_doc.scenario(&entry.tag).is_none() {
+                findings.push(
+                    Finding::new(
+                        STRUCTURE,
+                        format!(
+                            "Supersedes names {}, and {} has no such scenario",
+                            entry.key(),
+                            target.name
+                        ),
+                    )
+                    .at(at),
+                );
+            }
+            if let Some(replacement) = &entry.replaced_by
+                && doc.scenario(replacement).is_none()
+            {
+                findings.push(
+                    Finding::new(
+                        STRUCTURE,
+                        format!("Supersedes says {} is replaced by {replacement}, which is not a scenario here", entry.key()),
+                    )
+                    .at(doc.location(entry.line)),
+                );
+            }
+        }
+        Ok(findings)
+    }
+
+    pub fn glossary(&self, doc: &SpecDoc) -> Vec<Finding> {
+        let mut findings = Vec::new();
+        for scenario in &doc.scenarios {
+            let mut texts = vec![(scenario.line, scenario.title.clone())];
+            texts.extend(
+                scenario
+                    .steps
+                    .iter()
+                    .map(|step| (step.line, step.text.clone())),
+            );
+            for (line, text) in texts {
+                let text = markdown::without_quotes(&text);
+                for banned in &self.rules.banned_phrases {
+                    if markdown::contains_phrase(&text, &banned.phrase) {
+                        findings.push(
+                            Finding::new(
+                                GLOSSARY,
+                                format!(
+                                    "{}: {:?} is not the glossary word; use {:?} (docs/glossary.md)",
+                                    scenario.label(),
+                                    banned.phrase,
+                                    banned.replacement
+                                ),
+                            )
+                            .at(doc.location(line)),
+                        );
+                    }
+                }
+            }
+        }
+        findings
+    }
+
+    pub fn integrity(
+        &self,
+        doc: &SpecDoc,
+        lock: &Lock,
+        cases: &[TestCase],
+    ) -> Result<Vec<Finding>> {
+        let mut findings = Vec::new();
+        let spec = &doc.dir;
+        let disputes = Disputes::load(self.repo, spec)?;
+        let locked: BTreeSet<&str> = lock.tests.iter().map(|test| test.file.as_str()).collect();
+        for test in &lock.tests {
+            let path = self.repo.path(&test.file);
+            if !path.is_file() {
+                findings.push(
+                    Finding::new(
+                        INTEGRITY,
+                        format!("{} is in acceptance.lock but missing", test.file),
+                    )
+                    .at(spec.lock()),
+                );
+                continue;
+            }
+            if lock::sha256(&path)? == test.sha256 || disputes.accepted(&test.file) {
+                continue;
+            }
+            let reason = if disputes.mentions(&test.file) {
+                format!("its entry in {} is not marked accepted", spec.disputes())
+            } else {
+                format!("{} has no accepted entry for it", spec.disputes())
+            };
+            findings.push(
+                Finding::new(
+                    INTEGRITY,
+                    format!(
+                        "{} differs from its hash in acceptance.lock, and {reason}",
+                        test.file
+                    ),
+                )
+                .at(&test.file),
+            );
+        }
+        let files: BTreeSet<&str> = cases.iter().map(|case| case.file.as_str()).collect();
+        for file in files.difference(&locked) {
+            findings.push(
+                Finding::new(INTEGRITY, format!("{file} is not in acceptance.lock")).at(*file),
+            );
+        }
+        let harness = lock::harness(self.repo)?;
+        let names: BTreeSet<&String> = harness.keys().chain(lock.harness.keys()).collect();
+        for name in names {
+            if harness.get(name) != lock.harness.get(name) {
+                findings.push(
+                    Finding::new(
+                        INTEGRITY,
+                        format!(
+                            "the harness differs from the hash acceptance.lock records: {name}"
+                        ),
+                    )
+                    .at(spec.lock()),
+                );
+            }
+        }
+        if !lock.support.is_empty() {
+            let support = lock::support(self.repo, spec)?;
+            let names: BTreeSet<&String> = support.keys().chain(lock.support.keys()).collect();
+            for name in names {
+                if support.get(name) != lock.support.get(name) && !disputes.accepted(name) {
+                    findings.push(
+                        Finding::new(
+                            INTEGRITY,
+                            format!("{name} differs from the support hash acceptance.lock records"),
+                        )
+                        .at(name.as_str()),
+                    );
+                }
+            }
+        }
+        for retired in &lock.retires {
+            let path = self.repo.path(&retired.file);
+            let unchanged = path.is_file() && lock::sha256(&path)? == retired.sha256;
+            if !unchanged {
+                findings.push(
+                    Finding::new(
+                        INTEGRITY,
+                        format!(
+                            "the superseded test {} for {} was edited; a superseded test is replaced, not edited",
+                            retired.file, retired.scenario
+                        ),
+                    )
+                    .at(&retired.file),
+                );
+            }
+        }
+        for entry in &doc.supersedes {
+            let wanted = self.normalise(&entry.spec, &entry.tag);
+            if !lock
+                .retires
+                .iter()
+                .any(|retired| self.normalise_key(&retired.scenario) == wanted)
+            {
+                findings.push(
+                    Finding::new(
+                        INTEGRITY,
+                        format!(
+                            "Supersedes lists {}, but acceptance.lock retires no test for it",
+                            entry.key()
+                        ),
+                    )
+                    .at(spec.lock()),
+                );
+            }
+        }
+        Ok(findings)
+    }
+
+    fn normalise(&self, spec: &str, tag: &str) -> String {
+        let name = self
+            .repo
+            .resolve(spec)
+            .map_or_else(|_| spec.to_owned(), |dir| dir.name);
+        format!("{name} {tag}")
+    }
+
+    fn normalise_key(&self, key: &str) -> String {
+        match key.rsplit_once(' ') {
+            Some((spec, tag)) => self.normalise(spec, tag),
+            None => key.to_owned(),
+        }
+    }
+}
+
+pub fn trace(doc: &SpecDoc, cases: &[TestCase]) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let mut by_tag: BTreeMap<&str, Vec<&TestCase>> = BTreeMap::new();
+    for case in cases {
+        for tag in &case.tags {
+            by_tag.entry(tag.as_str()).or_default().push(case);
+        }
+    }
+    for scenario in &doc.scenarios {
+        let Some(tag) = scenario.ac_tag() else {
+            continue;
+        };
+        match by_tag.get(tag).map_or(0, Vec::len) {
+            0 => findings.push(
+                Finding::new(
+                    TRACE,
+                    format!("{tag} {:?} has no acceptance test", scenario.title),
+                )
+                .at(doc.location(scenario.line)),
+            ),
+            1 => {}
+            _ => findings.push(
+                Finding::new(
+                    TRACE,
+                    format!(
+                        "{tag} is cited by more than one test: {}",
+                        by_tag[tag]
+                            .iter()
+                            .map(|case| case.location())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                )
+                .at(doc.location(scenario.line)),
+            ),
+        }
+    }
+    for case in cases {
+        match case.tags.as_slice() {
+            [] => findings.push(
+                Finding::new(
+                    TRACE,
+                    format!("{}: test {:?} cites no scenario", case.file, case.title),
+                )
+                .at(case.location()),
+            ),
+            [tag] => {
+                if doc.scenario(tag).is_none() {
+                    findings.push(
+                        Finding::new(
+                            TRACE,
+                            format!(
+                                "{}: test {:?} cites {tag}, and the spec has no such scenario",
+                                case.file, case.title
+                            ),
+                        )
+                        .at(case.location()),
+                    );
+                }
+            }
+            _ => findings.push(
+                Finding::new(
+                    TRACE,
+                    format!(
+                        "{}: test {:?} cites more than one scenario",
+                        case.file, case.title
+                    ),
+                )
+                .at(case.location()),
+            ),
+        }
+    }
+    findings
+}
+
+pub fn glossary_words(glossary: &str) -> Vec<String> {
+    glossary
+        .lines()
+        .filter_map(|line| {
+            let cells: Vec<&str> = line
+                .trim()
+                .strip_prefix('|')?
+                .split('|')
+                .map(str::trim)
+                .collect();
+            let word = *cells.first()?;
+            (!word.is_empty() && word != "Word" && !word.starts_with('-')).then(|| word.to_owned())
+        })
+        .collect()
+}
+
+static DISPUTE_FILE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"tests/acceptance/[\w./-]+\.spec\.ts").unwrap());
+static ACCEPTED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?im)^\W*status\W*:\W*accepted\b").unwrap());
+
+#[derive(Debug, Default)]
+pub struct Disputes {
+    entries: Vec<(BTreeSet<String>, bool)>,
+}
+
+impl Disputes {
+    pub fn load(repo: &Repo, spec: &SpecDir) -> Result<Self> {
+        let path = repo.path(&spec.disputes());
+        if !path.is_file() {
+            return Ok(Self::default());
+        }
+        Ok(Self::parse(&crate::error::read(&path)?))
+    }
+
+    pub fn parse(text: &str) -> Self {
+        let mut entries = Vec::new();
+        for section in markdown::sections(text) {
+            let body = format!("{}\n{}", section.title, section.body);
+            let files = DISPUTE_FILE
+                .find_iter(&body)
+                .map(|found| found.as_str().to_owned())
+                .collect();
+            entries.push((files, ACCEPTED.is_match(&section.body)));
+        }
+        Self { entries }
+    }
+
+    pub fn accepted(&self, file: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|(files, accepted)| *accepted && files.contains(file))
+    }
+
+    pub fn mentions(&self, file: &str) -> bool {
+        self.entries.iter().any(|(files, _)| files.contains(file))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenarios::{Parsed, Scenario, Step};
+
+    fn scenario(tags: &[&str], line: usize) -> Scenario {
+        Scenario {
+            title: "x".into(),
+            line,
+            tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+            outline: false,
+            examples: 0,
+            steps: vec![Step {
+                keyword: "When".into(),
+                kind: StepKind::When,
+                text: "y".into(),
+                line: line + 1,
+            }],
+        }
+    }
+
+    fn doc(scenarios: Vec<Scenario>) -> SpecDoc {
+        SpecDoc::from_parts(
+            SpecDir::parse("005-untested").unwrap(),
+            String::new(),
+            None,
+            Parsed {
+                scenarios,
+                errors: vec![],
+            },
+        )
+    }
+
+    fn case(file: &str, tags: &[&str]) -> TestCase {
+        TestCase {
+            file: file.into(),
+            title: tags.join(" "),
+            line: 1,
+            tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_scenario_without_a_test_is_named() {
+        let doc = doc(vec![scenario(&["@AC-1"], 10), scenario(&["@AC-2"], 20)]);
+        let findings = trace(&doc, &[case("a.spec.ts", &["@AC-1"])]);
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].message.starts_with("@AC-2"), "{}", findings[0]);
+        assert!(findings[0].message.contains("no acceptance test"));
+    }
+
+    #[test]
+    fn a_test_citing_an_unknown_scenario_is_named_with_its_file() {
+        let doc = doc(vec![scenario(&["@AC-1"], 10)]);
+        let findings = trace(
+            &doc,
+            &[case("a.spec.ts", &["@AC-1"]), case("b.spec.ts", &["@AC-9"])],
+        );
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].message.contains("b.spec.ts"));
+        assert!(findings[0].message.contains("@AC-9"));
+    }
+
+    #[test]
+    fn two_tests_for_one_scenario_and_two_tags_in_one_test_are_refused() {
+        let doc = doc(vec![scenario(&["@AC-1"], 10), scenario(&["@AC-2"], 20)]);
+        let findings = trace(
+            &doc,
+            &[
+                case("a.spec.ts", &["@AC-1"]),
+                case("b.spec.ts", &["@AC-1"]),
+                case("c.spec.ts", &["@AC-1", "@AC-2"]),
+            ],
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.message.contains("more than one test"))
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.message.contains("more than one scenario"))
+        );
+    }
+
+    #[test]
+    fn glossary_words_come_from_the_first_column() {
+        let words = glossary_words(
+            "| Word | Means | Do not say |\n|------|---|---|\n| Workspace | unit | project |\n| Probe run | set | job |\n",
+        );
+        assert_eq!(words, ["Workspace", "Probe run"]);
+    }
+
+    #[test]
+    fn a_dispute_is_accepted_only_when_marked() {
+        let disputes = Disputes::parse(
+            "# Disputes\n\n## `tests/acceptance/014-repaired/ac-1-x.spec.ts`\n\nStatus: accepted\n\n## Another\n\nThe test tests/acceptance/010-tampered/ac-1-x.spec.ts contradicts line 20.\n\nStatus: open\n",
+        );
+        assert!(disputes.accepted("tests/acceptance/014-repaired/ac-1-x.spec.ts"));
+        assert!(!disputes.accepted("tests/acceptance/010-tampered/ac-1-x.spec.ts"));
+        assert!(disputes.mentions("tests/acceptance/010-tampered/ac-1-x.spec.ts"));
+    }
+}

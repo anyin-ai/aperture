@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/cli", "libs/rust/platform"]
+members = ["apps/cli", "libs/rust/platform", "tools/delivery"]
 
 [workspace.package]
 edition = "2024"
@@ -9,14 +9,20 @@ publish = false
 rust-version = "1.100"
 
 [workspace.dependencies]
+aperture-delivery = { path = "tools/delivery" }
 aperture-platform = { path = "libs/rust/platform" }
 assert_cmd = "2.2"
 clap = { version = "4.6", features = ["derive"] }
 config = { version = "0.15", default-features = false, features = ["yaml"] }
 getrandom = "0.4"
+glob = "0.3"
+quick-xml = "0.42"
+regex = "1.13"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 tempfile = "3"
+yaml-rust2 = "0.11"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
