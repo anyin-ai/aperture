@@ -5,6 +5,7 @@ use regex::Regex;
 
 use crate::error::{Error, Result};
 use crate::repo::{Repo, SpecDir};
+use crate::typescript;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestCase {
@@ -20,11 +21,8 @@ impl TestCase {
     }
 }
 
-static TITLE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?m)^[ \t]*test(?:\.(?:only|skip|fixme|fail))?\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`)"#,
-    )
-    .unwrap()
+static CALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?m)^[ \t]*test(?:\.(?:only|skip|fixme|fail))?\(\s*["'`]"#).unwrap()
 });
 static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@AC-\d+\b").unwrap());
 
@@ -72,17 +70,11 @@ pub fn cases(repo: &Repo, spec: &SpecDir) -> Result<Vec<TestCase>> {
 }
 
 pub fn parse(file: &str, text: &str) -> Vec<TestCase> {
-    TITLE
-        .captures_iter(text)
-        .filter_map(|captures| {
-            let whole = captures.get(0)?;
-            let title = captures
-                .get(1)
-                .or_else(|| captures.get(2))
-                .or_else(|| captures.get(3))?
-                .as_str()
-                .to_owned();
-            let line = text[..whole.start()].matches('\n').count() + 1;
+    let code = typescript::code(text);
+    CALL.find_iter(&code.text)
+        .filter_map(|call| {
+            let title = text.get(code.literal(call.end() - 1)?)?.to_owned();
+            let line = text[..call.start()].matches('\n').count() + 1;
             let tags = TAG
                 .find_iter(&title)
                 .map(|tag| tag.as_str().to_owned())
@@ -142,6 +134,107 @@ mod tests {
         );
         assert_eq!(cases[0].tags.len(), 2);
         assert!(cases[1].tags.is_empty());
+    }
+
+    fn tags(text: &str) -> Vec<String> {
+        parse("f", text)
+            .into_iter()
+            .flat_map(|case| case.tags)
+            .collect()
+    }
+
+    #[test]
+    fn a_block_commented_test_call_is_not_a_test() {
+        let text = "/*\ntest(\"@AC-1 a scenario needs an executable test\", async () => {});\n*/\n";
+        assert!(parse("f", text).is_empty());
+    }
+
+    #[test]
+    fn a_line_commented_test_call_is_not_a_test() {
+        let text = "// test(\"@AC-1 x\", async () => {});\n//\ttest('@AC-2 y', () => {});\n";
+        assert!(parse("f", text).is_empty());
+    }
+
+    #[test]
+    fn doc_comments_and_comments_after_code_hide_test_calls() {
+        let text = concat!(
+            "/**\n",
+            " * test(\"@AC-1 in a doc comment\", () => {});\n",
+            " */\n",
+            "const x = 1; /* start\n",
+            "test(\"@AC-2 in a comment opened after code\", () => {});\n",
+            "end */\n",
+            "const y = 2; // trailing\n",
+        );
+        assert!(parse("f", text).is_empty());
+    }
+
+    #[test]
+    fn a_test_call_inside_a_multi_line_string_is_not_a_test() {
+        let text = concat!(
+            "const fixture = `\n",
+            "test(\"@AC-1 inside a template\", () => {});\n",
+            "`;\n",
+            "const other = \"\\\n",
+            "test('@AC-2 inside a continued string', () => {});\";\n",
+        );
+        assert!(parse("f", text).is_empty());
+    }
+
+    #[test]
+    fn a_test_after_a_comment_keeps_its_line_and_title() {
+        let text = concat!(
+            "/* a \"quoted\" 'comment' with `ticks`\n",
+            "   test(\"@AC-9 commented\", () => {}); */\n",
+            "/* inline */ test(\"@AC-3 real // not a comment /* nor this\", () => {});\n",
+            "test(// first argument follows\n",
+            "  '@AC-4 also real', () => {});\n",
+        );
+        let cases = parse("f", text);
+        assert_eq!(cases.len(), 2);
+        assert_eq!(cases[0].title, "@AC-3 real // not a comment /* nor this");
+        assert_eq!(cases[0].line, 3);
+        assert_eq!(cases[1].tags, ["@AC-4"]);
+        assert_eq!(cases[1].line, 4);
+    }
+
+    #[test]
+    fn comment_markers_inside_strings_do_not_hide_the_next_test() {
+        let text = concat!(
+            "const url = \"http://localhost:8080/*\";\n",
+            "const glob = 'specs/**/*.md';\n",
+            "test(\"@AC-1 x\", () => {});\n",
+            "const end = `*/ ${url} /*`;\n",
+            "test(\"@AC-2 y\", () => {});\n",
+        );
+        assert_eq!(tags(text), ["@AC-1", "@AC-2"]);
+    }
+
+    #[test]
+    fn regular_expression_literals_are_not_strings_or_comments() {
+        let text = concat!(
+            "const quote = /[\"'`]/g;\n",
+            "const slashes = /\\/\\*[^/]*/;\n",
+            "test(\"@AC-1 x\", () => {\n",
+            "  expect(a / b / c).toBe(1); // \"\n",
+            "});\n",
+            "test(\"@AC-2 y\", () => {});\n",
+        );
+        assert_eq!(tags(text), ["@AC-1", "@AC-2"]);
+    }
+
+    #[test]
+    fn a_template_title_with_an_expression_is_read_whole() {
+        let text =
+            "test(`@AC-1 ${name} /* not a comment */`, () => {});\ntest(\"@AC-2 y\", () => {});\n";
+        let cases = parse("f", text);
+        assert_eq!(cases[0].title, "@AC-1 ${name} /* not a comment */");
+        assert_eq!(tags(text), ["@AC-1", "@AC-2"]);
+    }
+
+    #[test]
+    fn an_unterminated_title_is_not_a_test() {
+        assert!(parse("f", "test(\"@AC-1 x\n, () => {});\n").is_empty());
     }
 
     #[test]

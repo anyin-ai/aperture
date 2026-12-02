@@ -651,6 +651,26 @@ mod tests {
     }
 
     #[test]
+    fn a_commented_out_test_does_not_trace_its_scenario() {
+        let doc = doc(vec![scenario(&["@AC-1"], 10), scenario(&["@AC-2"], 20)]);
+        let block = acceptance::parse(
+            "tests/acceptance/005-untested/ac-1.spec.ts",
+            "/*\ntest(\"@AC-1 a scenario needs an executable test\", async () => {});\n*/\n",
+        );
+        let line = acceptance::parse(
+            "tests/acceptance/005-untested/ac-2.spec.ts",
+            "// test(\"@AC-2 another\", async () => {});\n",
+        );
+        let cases: Vec<TestCase> = block.into_iter().chain(line).collect();
+        assert!(cases.is_empty());
+        let findings = trace(&doc, &cases);
+        assert_eq!(findings.len(), 2);
+        assert!(findings[0].message.starts_with("@AC-1"), "{}", findings[0]);
+        assert!(findings[0].message.contains("no acceptance test"));
+        assert!(findings[1].message.starts_with("@AC-2"), "{}", findings[1]);
+    }
+
+    #[test]
     fn a_test_citing_an_unknown_scenario_is_named_with_its_file() {
         let doc = doc(vec![scenario(&["@AC-1"], 10)]);
         let findings = trace(

@@ -17,6 +17,7 @@ pub mod rules;
 pub mod scaffold;
 pub mod scenarios;
 pub mod spec;
+pub mod typescript;
 pub mod verify;
 pub mod yaml;
 
