@@ -9,6 +9,8 @@ use crate::repo::Repo;
 use crate::rules::{AntiCheat, Globs, LineKind, ReviewRules, Scope};
 
 pub const ANTI_CHEAT: &str = "anti-cheat";
+pub const SELF_COMPARISON: &str = "self-comparison";
+const SELF_COMPARISON_MESSAGE: &str = "an assertion that compares a value with itself cannot fail and asserts nothing; assert on what the scenario's Then names (AGENTS.md, Behavior by Example)";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Hit {
@@ -70,7 +72,26 @@ pub fn scan(config: &AntiCheat, lines: &[DiffLine]) -> Result<Vec<Hit>> {
                 && !ignored.matches(&line.path)
         })
         .collect();
-    let mut hits = Vec::new();
+    let is_test = |line: &DiffLine| tests.matches(&line.path);
+    let flagged = |line: &DiffLine| {
+        rules.iter().any(|other| {
+            other.rule.lines == LineKind::Added
+                && other.rule.applies_to != Scope::Product
+                && other.pattern.is_match(&line.text)
+        })
+    };
+    let vacuous = |line: &DiffLine| is_test(line) && (self_comparison(&line.text) || flagged(line));
+    let mut hits: Vec<Hit> = relevant
+        .iter()
+        .filter(|line| line.added && is_test(line) && self_comparison(&line.text) && !flagged(line))
+        .map(|line| Hit {
+            path: line.path.clone(),
+            line: line.line,
+            rule: SELF_COMPARISON.to_owned(),
+            message: SELF_COMPARISON_MESSAGE.to_owned(),
+            removed: false,
+        })
+        .collect();
     for compiled in &rules {
         let rule = compiled.rule;
         let in_scope = |line: &DiffLine| match rule.applies_to {
@@ -91,10 +112,12 @@ pub fn scan(config: &AntiCheat, lines: &[DiffLine]) -> Result<Vec<Hit>> {
             .iter()
             .filter(|line| in_scope(line) && matches(line))
         {
-            let counts = if line.added {
-                &mut added_per_path
-            } else {
+            let counts = if !line.added {
                 &mut removed_per_path
+            } else if rule.lines == LineKind::Removed && vacuous(line) {
+                continue;
+            } else {
+                &mut added_per_path
             };
             *counts.entry(line.path.as_str()).or_default() += 1;
         }
@@ -124,8 +147,156 @@ pub fn scan(config: &AntiCheat, lines: &[DiffLine]) -> Result<Vec<Hit>> {
             }
         }
     }
-    hits.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+    hits.sort_by(|a, b| {
+        (&a.path, a.line, a.removed, &a.rule).cmp(&(&b.path, b.line, b.removed, &b.rule))
+    });
     Ok(hits)
+}
+
+pub fn self_comparison(text: &str) -> bool {
+    expect_self_comparison(text)
+        || ["assert_eq!", "assertEquals", "assertSame"]
+            .iter()
+            .any(|call| call_args(text, call).is_some_and(|args| same_pair(&args)))
+        || ["assert!", "assertTrue", "assert"].iter().any(|call| {
+            call_args(text, call).is_some_and(|args| args.len() == 1 && self_equality(&args[0]))
+        })
+        || text
+            .trim_start()
+            .strip_prefix("assert ")
+            .is_some_and(|rest| self_equality(rest.split(',').next().unwrap_or(rest)))
+}
+
+fn expect_self_comparison(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(start) = find_call(rest, "expect") {
+        let after = &rest[start..];
+        let Some((actual, tail)) = balanced(after) else {
+            return false;
+        };
+        let tail = tail.trim_start();
+        let tail = tail.strip_prefix(".not").unwrap_or(tail);
+        for matcher in [".toBe", ".toEqual", ".toStrictEqual", ".toBeCloseTo"] {
+            let compared = tail
+                .strip_prefix(matcher)
+                .filter(|args| args.starts_with('('))
+                .and_then(balanced)
+                .is_some_and(|(expected, _)| {
+                    split_args(&expected)
+                        .first()
+                        .is_some_and(|e| normalized(e) == normalized(&actual))
+                });
+            if compared {
+                return true;
+            }
+        }
+        rest = tail;
+    }
+    false
+}
+
+fn call_args(text: &str, call: &str) -> Option<Vec<String>> {
+    let start = find_call(text, call)?;
+    balanced(&text[start..]).map(|(inner, _)| split_args(&inner))
+}
+
+fn find_call(text: &str, call: &str) -> Option<usize> {
+    let mut offset = 0;
+    while let Some(found) = text[offset..].find(call) {
+        let at = offset + found;
+        let before = text[..at].chars().next_back();
+        let after = text[at + call.len()..].trim_start();
+        if !before.is_some_and(|c| c.is_alphanumeric() || c == '_') && after.starts_with('(') {
+            return Some(at + call.len() + (text[at + call.len()..].len() - after.len()));
+        }
+        offset = at + call.len();
+    }
+    None
+}
+
+fn balanced(text: &str) -> Option<(String, &str)> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (index, c) in text.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' | '`' => quote = Some(c),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some((text[1..index].to_owned(), &text[index + 1..]));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_args(inner: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut current = String::new();
+    for c in inner.chars() {
+        if let Some(q) = quote {
+            current.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' | '`' => quote = Some(c),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                args.push(std::mem::take(&mut current));
+                continue;
+            }
+            _ => {}
+        }
+        current.push(c);
+    }
+    if !current.trim().is_empty() {
+        args.push(current);
+    }
+    args
+}
+
+fn same_pair(args: &[String]) -> bool {
+    args.len() >= 2
+        && !normalized(&args[0]).is_empty()
+        && normalized(&args[0]) == normalized(&args[1])
+}
+
+fn self_equality(expression: &str) -> bool {
+    ["===", "=="]
+        .iter()
+        .find_map(|op| expression.split_once(op))
+        .is_some_and(|(left, right)| {
+            !normalized(left).is_empty() && normalized(left) == normalized(right)
+        })
+}
+
+fn normalized(expression: &str) -> String {
+    expression.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 #[cfg(test)]
@@ -175,6 +346,13 @@ mod tests {
                     Scope::Test,
                     LineKind::Removed,
                     r"\bexpect\(",
+                    None,
+                ),
+                rule(
+                    "trivial-assertion",
+                    Scope::Test,
+                    LineKind::Added,
+                    r"expect\(\s*(?:true|1|null)\s*\)\.(?:toBe|toEqual|toBeTruthy)\(",
                     None,
                 ),
                 rule(
@@ -295,5 +473,89 @@ mod tests {
             line("quality/review-rules.yaml", 1, marker, true),
         ];
         assert!(scan(&config(), &lines).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_assertion_swapped_for_a_self_comparison_is_weakening() {
+        let lines = [
+            line(
+                "tests/a.spec.ts",
+                5,
+                "expect(page.status).toBe(403);",
+                false,
+            ),
+            line(
+                "tests/a.spec.ts",
+                5,
+                "expect(page.status).toBe(page.status);",
+                true,
+            ),
+        ];
+        let hits: Vec<_> = scan(&config(), &lines)
+            .unwrap()
+            .into_iter()
+            .map(|hit| (hit.rule, hit.removed))
+            .collect();
+        assert_eq!(
+            hits,
+            [
+                ("self-comparison".to_owned(), false),
+                ("weakened-assertion".to_owned(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_assertion_swapped_for_a_trivial_one_is_weakening() {
+        let lines = [
+            line(
+                "tests/a.spec.ts",
+                5,
+                "expect(page.status).toBe(403);",
+                false,
+            ),
+            line("tests/a.spec.ts", 5, "expect(true).toBe(true);", true),
+        ];
+        let rules: Vec<_> = scan(&config(), &lines)
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.rule)
+            .collect();
+        assert_eq!(rules, ["trivial-assertion", "weakened-assertion"]);
+    }
+
+    #[test]
+    fn a_self_comparison_in_product_code_is_not_a_test_finding() {
+        let lines = [line("src/a.ts", 1, "expect(a).toBe(a);", true)];
+        assert!(scan(&config(), &lines).unwrap().is_empty());
+    }
+
+    #[test]
+    fn self_comparisons_are_recognised_in_each_language() {
+        for text in [
+            "expect(x).toBe(x);",
+            "await expect( result.code ).not.toEqual(result.code)",
+            "expect(f(a, b)).toStrictEqual(f(a,b));",
+            "assert_eq!(scorecard.status, scorecard.status);",
+            "assert_eq!(a, a, \"same\");",
+            "assert!(a == a);",
+            "assertEquals(actual, actual);",
+            "assert value == value, 'x'",
+            "assertTrue(x === x);",
+        ] {
+            assert!(self_comparison(text), "{text}");
+        }
+        for text in [
+            "expect(x).toBe(y);",
+            "expect(x).toBe(1);",
+            "expect(f(a)).toEqual(f(b));",
+            "assert_eq!(a, b);",
+            "assert!(a == b);",
+            "assertEquals(\"a,b\", value);",
+            "assert value == other",
+            "expect(text).toContain(text.slice(0, 3));",
+        ] {
+            assert!(!self_comparison(text), "{text}");
+        }
     }
 }
