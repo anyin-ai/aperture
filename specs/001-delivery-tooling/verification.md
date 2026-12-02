@@ -1,12 +1,12 @@
 # Verification: spec 001 delivery tooling
 
-Verdict: **PASS for @AC-1 through @AC-33; merge remains blocked on two maintainer decisions.**
+Verdict: **FAIL. @AC-8 fails a held-out provenance check; seven additional implementation failures violate the plan and delivery gates.**
 
 Last implementer commit: e1eb95f9583e21758ec64e8f12c8931331ec8f57 (verified).
 
 ## Outcome
 
-A developer can scaffold, check and lock specs; prepare and check role work; produce a scorecard and review packet; detect anti-cheat violations; and diagnose missing local tools. All 33 observable scenarios passed. The automated Tier 2 role-separation gate cannot establish the verifier/implementer model-family distinction until a maintainer populates `quality/roles.yaml`, and the planned branch protection is not configured.
+A developer can exercise all 33 requested examples, but the delivery is not safe to use as the grader for later specs. A forged RED-proof base or runner passes `spec lock --check`; ordinary release builds retain development commands; maintenance trailers can bypass spec delivery for product code; stale or incomplete reports can produce successful scorecards and packets; Scenario Outline failures can be hidden; failed replacement tests do not fail acceptance; and equal-count assertion weakening evades anti-cheat. The automated Tier 2 role-separation gate also cannot establish the verifier/implementer model-family distinction until a maintainer populates `quality/roles.yaml`, and the planned branch protection is not configured.
 
 ## Evidence per scenario
 
@@ -21,7 +21,7 @@ A developer can scaffold, check and lock specs; prepare and check role work; pro
 | @AC-5    | pass    | The banned-word fixture exited non-zero and named `tenant` and `Organization`.                                                          |
 | @AC-6    | pass    | The untested fixture named `@AC-2` as having no acceptance test.                                                                        |
 | @AC-7    | pass    | The orphan fixture named its test file and `@AC-9`.                                                                                     |
-| @AC-8    | pass    | Locking the RED fixture exited 0 and recorded the test hash, base, harness hashes and runner.                                           |
+| @AC-8    | fail    | The example records the fields, but `--check` ignores lock `base`, `runner`, `version` and `spec`; forged provenance is accepted.       |
 | @AC-9    | pass    | The already-green fixture was refused, named the passing test and wrote no lock.                                                        |
 | @AC-10   | pass    | The setup-error fixture was refused and named the test and failing Given step.                                                          |
 | @AC-11   | pass    | The tampered fixture was refused and named the changed file.                                                                            |
@@ -52,13 +52,24 @@ Additional evidence:
 
 - `cargo test -p aperture-delivery -p aperture-cli`: 83 tests passed.
 - `cargo clippy -p aperture-delivery -p aperture-cli --all-targets -- -D warnings`: passed.
-- `cargo build -p aperture-cli --no-default-features`: passed; release-style builds omit the delivery commands.
+- `cargo build -p aperture-cli --no-default-features`: passed and omitted the delivery commands; the normal release build still enables them by default.
 - Anti-cheat scan: 0 hits; every added-line hit was read.
 - Changed-line mutation sample: cargo-mutants 27.1.0 tested 30 generated mutants in two deterministic shards; 22 of 25 viable mutants were caught (88.0%), above the Tier 2 threshold of 85%. Three survivors were listed:
   - `tools/delivery/src/acceptance.rs:66`: replacing acceptance-test discovery with an empty result.
   - `tools/delivery/src/anticheat.rs:39`: replacing the repository anti-cheat scan with an empty result.
   - `tools/delivery/src/anticheat.rs:92`: replacing the added-line scope conjunction with a disjunction.
 - GitHub CI run 46970470573 passed at the verified implementer commit, including build/lint/test, formatting, vulnerability scan, secret scan, Compose validation and acceptance.
+- GitHub CI run 46972465707 passed at verifier commit `3585e631a70f`: the required project passed 41/41 tests, including all 33 spec 001 tests. Its pending project contained no tests and emitted `Error: No tests found` with exit 1 under the workflow’s non-binding `continue-on-error` step.
+- Delivery run 46972465735 reached terminal status with scenario-trace, acceptance-integrity, RED-proof and anti-cheat passing. The `role-separation` check failed with ten unknown-family findings: nine for `claude-opus-5-5-high` and one for `gpt-5.6-sol-high`. Across both workflows, 1 of 11 checks failed: `role-separation`.
+- Held-out code-path review and release execution found these IMPL failures:
+  1. **@AC-8 / RED provenance:** `tools/delivery/src/red.rs:283-288` compares only tests, retirements, harness and support. A changed lock `base`, `runner`, `version` or `spec` passes `spec lock --check`. `red.rs:170-205` runs the configured acceptance binary rather than building or selecting the requested `--base`, while `red.rs:341-352` records that base as provenance.
+  2. **Release boundary:** `cargo build -p aperture-cli --release` succeeded, and `target/release/aperture dev --help` listed `spec`, `role`, `verify` and `doctor`. `apps/cli/Cargo.toml` enables `development` by default and the Bazel target always enables it, contrary to the plan’s release-build boundary.
+  3. **Maintenance bypass:** `tools/delivery/src/role.rs:212-255` derives pull-request kind from Role trailers. The maintainer role may write product code, so a product change labelled `Role: maintainer` can pass without a spec even though the plan says kind comes from changed paths.
+  4. **Incomplete or stale scorecards:** missing acceptance, unit, SARIF and mutation reports become `skip`, and skip does not fail the scorecard. `verify --packet` reuses any existing `verification.json` without checking its commit or base. Mutation filtering covers matching paths, not changed lines.
+  5. **Scenario Outline evidence:** `tools/delivery/src/verify.rs:438-456` uses only the first matching JUnit case, so a later failed example row can be hidden.
+  6. **Retired replacement gate:** `verify.rs:449-489` computes acceptance status only from non-retired original scenarios; a missing or failed replacement is evidence but does not fail the entry.
+  7. **Assertion weakening:** anti-cheat compares removed and added assertion counts per file. Replacing a meaningful assertion with an equal-count self-comparison evades both weakened- and trivial-assertion rules.
+  8. **Dependency policy:** `quality/dependencies.yaml` declares licence, ban and one-version rules, but no implemented check enforces them.
 
 ## Try it
 
@@ -74,7 +85,10 @@ target/debug/aperture dev doctor
 
 ## Unrequested changes
 
-None by verifier judgment. Every changed hunk maps to a scenario, a plan step, the bootstrap exception, dependency locking, formatting needed by the build, or generated report/test output exclusion.
+- `apps/cli/AGENTS.md` adds historical implementation prose rather than only ownership, check commands or an unenforced rule.
+- `rustfmt.toml` changes repository-wide formatting configuration. It fixed the current edition mismatch but maps to no scenario or plan line.
+
+No unrequested service, contract, schema or migration change was found.
 
 ## Changed expectations
 
@@ -86,6 +100,7 @@ None by verifier judgment. Every changed hunk maps to a scenario, a plan step, t
 ## Not verified
 
 - The base `impl/000-boot` has no `tools/delivery`, so the five delivery jobs build the grader from this pull request and are non-binding. This leaves trusted merge-base grading unverified: CI proves the submitted grader runs, not that an independent base grader would reject a bad delivery.
+- The pending acceptance project had no tests after `verification.md` made spec 001 delivered. Its command exited 1 with `Error: No tests found`; `continue-on-error` kept the acceptance job green. Required acceptance did run and pass all delivered tests.
 - Plan step 10 is unset. No required-check or code-owner branch protection currently enforces the delivery gates. This is a maintainer decision.
 - `quality/roles.yaml` has `model_families: {}`. The role-separation scorecard therefore reports every `claude-opus-5-5-high` implementer commit, and after the verifier commit will report `gpt-5.6-sol-high`, as unknown-family findings. The actual models are from different families, but the automated Tier 2 check cannot place them. This is a maintainer decision; the verifier did not edit the protected mapping.
 - The remaining 580 of 610 changed-line mutation candidates were not sampled; the required sample exceeded ten viable mutants.
@@ -102,25 +117,38 @@ None by verifier judgment. Every changed hunk maps to a scenario, a plan step, t
 
 ## Scorecard and provenance
 
-| Check                | Status              | Evidence / decision                                        | Route      |
-| -------------------- | ------------------- | ---------------------------------------------------------- | ---------- |
-| spec-check           | pass                | 0 findings                                                 | SPEC       |
-| scenario-trace       | pass                | 33 scenarios, exactly one locked acceptance test each      | TEST       |
-| acceptance-integrity | pass                | 0 findings                                                 | TEST       |
-| red-proof            | pass                | 33 locks at `b4ab1253fa5c` under the bootstrap exemption   | TEST       |
-| role-separation      | maintainer decision | Empty `model_families` prevents automated Tier 2 placement | MAINTAINER |
-| anti-cheat           | pass                | 0 hits; scan reviewed                                      | IMPL       |
-| acceptance           | pass                | 33/33, five consecutive runs, zero flakes                  | IMPL       |
-| unit                 | pass                | 83/83 local tests; CI build-and-test passed                | IMPL       |
-| static analysis      | pass                | Clippy with denied warnings and CI lint passed             | IMPL       |
-| mutation             | pass                | 22/25 viable changed-line mutants caught, 88.0% ≥ 85%      | IMPL       |
-| branch protection    | maintainer decision | Plan step 10 unset                                         | MAINTAINER |
+| Check                | Status              | Evidence / decision                                                                  | Route      |
+| -------------------- | ------------------- | ------------------------------------------------------------------------------------ | ---------- |
+| spec-check           | pass                | 0 findings                                                                           | SPEC       |
+| scenario-trace       | pass                | 33 scenarios, exactly one locked acceptance test each                                | TEST       |
+| acceptance-integrity | pass                | 0 findings for locked test bytes and harness                                         | TEST       |
+| red-proof            | fail                | Lock provenance fields are not compared; requested base is recorded but not selected | IMPL       |
+| role-separation      | maintainer decision | Empty `model_families` prevents automated Tier 2 placement                           | MAINTAINER |
+| anti-cheat           | fail                | Equal-count assertion weakening evades the scan                                      | IMPL       |
+| acceptance examples  | pass                | 33/33, five consecutive runs, zero flakes                                            | IMPL       |
+| scorecard and packet | fail                | Missing reports can skip successfully; packet can reuse a stale scorecard            | IMPL       |
+| unit/static analysis | pass                | 83/83 local tests; Clippy and CI lint passed                                         | IMPL       |
+| mutation sample      | pass                | 22/25 viable changed-line mutants caught, 88.0% ≥ 85%                                | IMPL       |
+| release boundary     | fail                | Normal Cargo release and Bazel CLI builds include development commands               | IMPL       |
+| maintenance boundary | fail                | A maintainer trailer can classify a product-code change as maintenance               | IMPL       |
+| outline/retirement   | fail                | Later failed example rows and failed replacement tests do not fail acceptance        | IMPL       |
+| dependency policy    | fail                | Declared bans, licences and one-version policy have no enforcing check               | IMPL       |
+| branch protection    | maintainer decision | Plan step 10 unset                                                                   | MAINTAINER |
 
-No failure is routed to IMPL.
+Failures routed to IMPL:
+
+- `RED provenance is not verified: spec lock --check ignores acceptance.lock base, runner, version and spec, and --base does not select the tested product binary.`
+- `Release builds retain aperture dev spec, role, verify and doctor although the plan requires release builds to compile them out.`
+- `Role check trusts Role: maintainer to classify the pull request, so product code can bypass spec delivery.`
+- `Missing reports can be skipped without failing verification, mutation scope is not limited to changed lines, and --packet can reuse a stale scorecard.`
+- `Scenario Outline verification reads only the first matching JUnit case, and failed or missing retirement replacements do not fail acceptance.`
+- `Anti-cheat assertion weakening can be bypassed by replacing a meaningful assertion with an equal-count weak assertion.`
+- `Dependency policy is declarative only; no check enforces bans, licences or one-version-per-library.`
 
 - Verified commit: `e1eb95f9583e21758ec64e8f12c8931331ec8f57`.
 - Base: `b4ab1253fa5c944181b1cbb6ad1a888f075a3975`.
 - Environment: local Linux x86_64, Rust 1.100.1, Node 22.23.5, pnpm 10.33.4; GitHub Actions Ubuntu 24.04.
 - Implementer: Cursor, `claude-opus-5-5-high`, session `bc-60a5f27c-451a-56e4-b746-7ffcd7448946`.
 - Verifier: Cursor, `gpt-5.6-sol-high`, session `bc-655332f8-d7ff-5d8e-9a57-081eac14ea3a`.
-- CI: runs 46970470573 and 46970470680 at the verified implementer commit.
+- Implementer CI: runs 46970470573 and 46970470680 at the verified implementer commit.
+- Verifier CI: run 46972465707 passed all required jobs and 41/41 required acceptance tests; pending acceptance found no tests and exited 1 non-binding. Delivery run 46972465735 had one failed check, `role-separation`, with the empty model-family mapping text above.
