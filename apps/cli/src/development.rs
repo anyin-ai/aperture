@@ -311,16 +311,28 @@ fn verify(repo: &Repo, command: Verify) -> Outcome {
             let dir = repo.resolve(&spec)?;
             let options =
                 verify::Options::new(repo, base, reports.map(|path| absolute(repo, &path)));
-            let scorecard = match Scorecard::load(repo, &dir)? {
-                Some(existing) if show_packet && !json => existing,
-                _ => {
+            let base = aperture_delivery::git::merge_base(&repo.root, options.base.as_deref())?;
+            let existing = match Scorecard::load(repo, &dir)? {
+                Some(existing) if show_packet && !json => {
+                    match existing.staleness(repo, &dir, &base)? {
+                        None => Some(existing),
+                        Some(stale) => {
+                            eprintln!("{stale}");
+                            None
+                        }
+                    }
+                }
+                _ => None,
+            };
+            let scorecard = match existing {
+                Some(existing) => existing,
+                None => {
                     let scorecard = verify::spec(repo, &dir, &options)?;
                     scorecard.write(repo, &dir)?;
                     scorecard
                 }
             };
             if show_packet {
-                let base = aperture_delivery::git::merge_base(&repo.root, options.base.as_deref())?;
                 print!("{}", packet::render(repo, &dir, &scorecard, &base)?);
             } else if json {
                 println!("{}", to_json(&scorecard)?);

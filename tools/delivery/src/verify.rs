@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -74,11 +75,58 @@ impl fmt::Display for Route {
     }
 }
 
+const PASSED: &str = "passed";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScenarioResult {
     pub scenario: String,
     pub file: Option<String>,
     pub result: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<RowResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RowResult {
+    pub row: usize,
+    pub scenario: String,
+    pub result: String,
+}
+
+pub fn scenario_result(
+    key: &str,
+    outline: bool,
+    expected: usize,
+    runs: &[&reports::JunitCase],
+) -> (String, Vec<RowResult>) {
+    if runs.is_empty() {
+        return ("missing from the report".to_owned(), Vec::new());
+    }
+    let rows: Vec<RowResult> = if outline || runs.len() > 1 {
+        runs.iter()
+            .enumerate()
+            .map(|(index, case)| RowResult {
+                row: index + 1,
+                scenario: format!("{key} row {}", index + 1),
+                result: result_text(&case.result),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let result = if let Some(row) = rows.iter().find(|row| row.result != PASSED) {
+        format!("row {}: {}", row.row, row.result)
+    } else if rows.is_empty() {
+        result_text(&runs[0].result)
+    } else if runs.len() < expected {
+        format!(
+            "only {} of {expected} example rows in the report",
+            runs.len()
+        )
+    } else {
+        PASSED.to_owned()
+    };
+    (result, rows)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -88,6 +136,12 @@ pub struct RetiredResult {
     pub replacement: Option<String>,
     pub run: bool,
     pub result: String,
+}
+
+impl RetiredResult {
+    pub fn replaced(&self) -> bool {
+        self.replacement.is_some() && self.run && self.result == PASSED
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -186,6 +240,31 @@ impl Scorecard {
 
     pub fn path(spec: &SpecDir) -> String {
         spec.file("verification.json")
+    }
+
+    pub fn staleness(&self, repo: &Repo, spec: &SpecDir, base: &str) -> Result<Option<String>> {
+        let head = git::resolve(&repo.root, "HEAD")?;
+        let mut stale = Vec::new();
+        if self.spec.as_deref() != Some(spec.name.as_str()) {
+            stale.push(format!(
+                "spec {}, not {}",
+                self.spec.as_deref().unwrap_or("none"),
+                spec.name
+            ));
+        }
+        if self.commit != head {
+            stale.push(format!("commit {}, not HEAD {head}", self.commit));
+        }
+        if self.base != base {
+            stale.push(format!("base {}, not {base}", self.base));
+        }
+        Ok((!stale.is_empty()).then(|| {
+            format!(
+                "{} is for {}; rebuilding it",
+                Self::path(spec),
+                stale.join(", ")
+            )
+        }))
     }
 
     pub fn load(repo: &Repo, spec: &SpecDir) -> Result<Option<Self>> {
@@ -301,12 +380,20 @@ pub fn spec(repo: &Repo, spec: &SpecDir, options: &Options) -> Result<Scorecard>
     ));
     entries.push(anti_cheat(repo, &base)?);
     entries.push(acceptance_tests(repo, spec, &doc, state, &options.reports)?);
-    entries.push(unit(&options.reports)?);
+    entries.push(unit(&options.reports, state)?);
     entries.push(static_analysis(
         &options.reports,
         thresholds.static_analysis.max_errors,
+        state,
     )?);
-    entries.push(mutation(&options.reports, &thresholds, doc.tier, name)?);
+    entries.push(mutation(
+        &options.reports,
+        &thresholds,
+        doc.tier,
+        name,
+        state,
+        &changed_lines(repo, &base)?,
+    )?);
     let mut scorecard = Scorecard::new(repo, Some(spec), &base, entries)?;
     scorecard.tier = doc.tier;
     Ok(scorecard)
@@ -340,6 +427,38 @@ fn red_proof(spec: &SpecDir, lock: Option<&Lock>) -> Entry {
                 "the red-proof job proved RED on the test pull request".to_owned(),
             ]),
     }
+}
+
+fn missing(state: State) -> Status {
+    if state == State::Approved {
+        Status::Skip
+    } else {
+        Status::Fail
+    }
+}
+
+fn missing_metric(state: State, what: &str) -> String {
+    if state == State::Approved {
+        format!("{what}; not needed while the spec is approved")
+    } else {
+        format!("{what}; a {state} spec is not verified without it")
+    }
+}
+
+pub type ChangedLines = Option<BTreeMap<String, BTreeSet<usize>>>;
+
+pub fn changed_lines(repo: &Repo, base: &str) -> Result<ChangedLines> {
+    if git::resolve(&repo.root, "HEAD")? == git::resolve(&repo.root, base)? {
+        return Ok(None);
+    }
+    let mut changed: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    for line in git::diff_lines(&repo.root, base)?
+        .into_iter()
+        .filter(|line| line.added)
+    {
+        changed.entry(line.path).or_default().insert(line.line);
+    }
+    Ok(Some(changed))
 }
 
 fn short(sha: &str) -> &str {
@@ -385,7 +504,7 @@ fn case_file(case: &reports::JunitCase) -> String {
 
 fn result_text(result: &CaseResult) -> String {
     match result {
-        CaseResult::Passed => "passed".to_owned(),
+        CaseResult::Passed => PASSED.to_owned(),
         CaseResult::Skipped => "skipped".to_owned(),
         CaseResult::Failed(message) => format!("failed: {}", crate::red::first_line(message)),
     }
@@ -415,8 +534,11 @@ fn acceptance_tests(
     }
     let Some(cases) = junit_cases(&dir)? else {
         return Ok(entry.measured(
-            Status::Skip,
-            format!("no JUnit XML under {}", relative(repo, &dir)),
+            missing(state),
+            missing_metric(
+                state,
+                &format!("no JUnit XML under {}", relative(repo, &dir)),
+            ),
             threshold,
         ));
     };
@@ -435,38 +557,50 @@ fn acceptance_tests(
             .iter()
             .find(|test| test.tags.iter().any(|t| t == tag))
             .map(|test| test.file.clone());
-        let run = cases.iter().find(|case| {
-            file.as_deref() == Some(case_file(case).as_str()) && contains_exact(&case.name, tag)
-        });
+        let runs: Vec<&reports::JunitCase> = cases
+            .iter()
+            .filter(|case| {
+                file.as_deref() == Some(case_file(case).as_str()) && contains_exact(&case.name, tag)
+            })
+            .collect();
+        let expected = if scenario.outline {
+            scenario.examples.max(1)
+        } else {
+            1
+        };
+        let (result, rows) = scenario_result(&key, scenario.outline, expected, &runs);
         results.push(ScenarioResult {
             scenario: key,
             file,
-            result: run.map_or_else(
-                || "missing from the report".to_owned(),
-                |case| result_text(&case.result),
-            ),
+            result,
+            rows,
         });
     }
     let passed = results
         .iter()
-        .filter(|result| result.result == "passed")
+        .filter(|result| result.result == PASSED)
         .count();
-    let status = if passed == results.len() {
+    let replaced = retired.iter().filter(|item| item.replaced()).count();
+    let status = if passed == results.len() && replaced == retired.len() {
         Status::Pass
     } else {
         Status::Fail
     };
-    let mut evidence: Vec<String> = results
-        .iter()
-        .map(|result| {
-            format!(
-                "{}: {} ({})",
-                result.scenario,
-                result.result,
-                result.file.as_deref().unwrap_or("no test file")
-            )
-        })
-        .collect();
+    let mut evidence = Vec::new();
+    for result in &results {
+        evidence.push(format!(
+            "{}: {} ({})",
+            result.scenario,
+            result.result,
+            result.file.as_deref().unwrap_or("no test file")
+        ));
+        evidence.extend(
+            result
+                .rows
+                .iter()
+                .map(|row| format!("{}: {}", row.scenario, row.result)),
+        );
+    }
     evidence.extend(retired.iter().map(|item| {
         format!(
             "{}: retired by {}; replacement {} {}",
@@ -480,12 +614,15 @@ fn acceptance_tests(
             }
         )
     }));
+    let mut metric = format!("{passed} of {} scenarios passed", results.len());
+    if !retired.is_empty() {
+        metric.push_str(&format!(
+            "; {replaced} of {} retired scenarios replaced by a passing test",
+            retired.len()
+        ));
+    }
     let mut entry = entry
-        .measured(
-            status,
-            format!("{passed} of {} scenarios passed", results.len()),
-            threshold,
-        )
+        .measured(status, metric, threshold)
         .with_evidence(evidence);
     entry.scenarios = results;
     entry.retired = retired;
@@ -511,20 +648,28 @@ fn retirements(
             .iter()
             .filter(|item| item.file.starts_with(&prefix))
         {
-            let run = item
+            let runs: Vec<&reports::JunitCase> = item
                 .replacement
                 .as_ref()
-                .and_then(|file| cases.iter().find(|case| case_file(case) == *file))
-                .filter(|case| case.result != CaseResult::Skipped);
+                .map(|file| {
+                    cases
+                        .iter()
+                        .filter(|case| case_file(case) == *file)
+                        .filter(|case| case.result != CaseResult::Skipped)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let failed = runs.iter().find(|case| case.result != CaseResult::Passed);
             retired.push(RetiredResult {
                 scenario: item.scenario.clone(),
                 retired_by: other.slug.clone(),
                 replacement: item.replacement.clone(),
-                run: run.is_some(),
-                result: run.map_or_else(
-                    || "not in the report".to_owned(),
-                    |case| result_text(&case.result),
-                ),
+                run: !runs.is_empty(),
+                result: match (runs.first(), failed) {
+                    (None, _) => "not in the report".to_owned(),
+                    (Some(_), Some(case)) => result_text(&case.result),
+                    (Some(case), None) => result_text(&case.result),
+                },
             });
         }
     }
@@ -535,7 +680,7 @@ fn relative(repo: &Repo, path: &Path) -> String {
     acceptance::relative(&repo.root, path)
 }
 
-fn unit(reports: &Path) -> Result<Entry> {
+fn unit(reports: &Path, state: State) -> Result<Entry> {
     let entry = Entry::new(
         UNIT,
         Route::Impl,
@@ -544,7 +689,11 @@ fn unit(reports: &Path) -> Result<Entry> {
     );
     let threshold = "every unit and integration test passes";
     let Some(cases) = junit_cases(&reports.join("unit"))? else {
-        return Ok(entry.measured(Status::Skip, "no JUnit XML under reports/unit", threshold));
+        return Ok(entry.measured(
+            missing(state),
+            missing_metric(state, "no JUnit XML under reports/unit"),
+            threshold,
+        ));
     };
     let failed: Vec<String> = cases
         .iter()
@@ -572,7 +721,7 @@ fn unit(reports: &Path) -> Result<Entry> {
         .with_evidence(failed))
 }
 
-fn static_analysis(reports: &Path, max_errors: u64) -> Result<Entry> {
+fn static_analysis(reports: &Path, max_errors: u64, state: State) -> Result<Entry> {
     let entry = Entry::new(
         STATIC_ANALYSIS,
         Route::Impl,
@@ -582,7 +731,11 @@ fn static_analysis(reports: &Path, max_errors: u64) -> Result<Entry> {
     let threshold = format!("at most {max_errors} errors");
     let files = reports::find(&reports.join("sarif"), &["sarif", "json"]);
     if files.is_empty() {
-        return Ok(entry.measured(Status::Skip, "no SARIF under reports/sarif", threshold));
+        return Ok(entry.measured(
+            missing(state),
+            missing_metric(state, "no SARIF under reports/sarif"),
+            threshold,
+        ));
     }
     let mut results = Vec::new();
     for file in &files {
@@ -616,6 +769,8 @@ fn mutation(
     thresholds: &Thresholds,
     tier: Option<u8>,
     name: &str,
+    state: State,
+    changed: &ChangedLines,
 ) -> Result<Entry> {
     let entry = Entry::new(
         MUTATION,
@@ -632,24 +787,29 @@ fn mutation(
         ));
     };
     let threshold = format!(
-        "{}% from {} mutants; listed, not gated, below that",
+        "{}% of the mutants on changed lines from {} mutants; listed, not gated, below that",
         limits.mutation.score, limits.mutation.minimum_mutants
     );
     let files = reports::find(&reports.join("mutation"), &["json"]);
     if files.is_empty() {
         return Ok(entry.measured(
-            Status::Skip,
-            "no mutation-testing JSON under reports/mutation",
+            missing(state),
+            missing_metric(state, "no mutation-testing JSON under reports/mutation"),
             threshold,
         ));
     }
     let scope = Globs::new(&thresholds.mutation_scope)?;
     let mut detected = 0usize;
     let mut survivors = Vec::new();
+    let mut outside = 0usize;
     for file in &files {
         let report = reports::mutation(file)?;
         for (path, mutants) in report.files.iter().filter(|(path, _)| scope.matches(path)) {
             for mutant in &mutants.mutants {
+                if !on_changed_line(changed, path, mutant.location.start.line) {
+                    outside += 1;
+                    continue;
+                }
                 match mutant.detected() {
                     Some(true) => detected += 1,
                     Some(false) => survivors.push(Survivor {
@@ -663,9 +823,19 @@ fn mutation(
             }
         }
     }
+    let lines = match changed {
+        None => "HEAD is the base, so every line counts as changed".to_owned(),
+        Some(_) => format!("{outside} mutants off the changed lines are not counted"),
+    };
     let total = detected + survivors.len();
     if total == 0 {
-        return Ok(entry.measured(Status::Skip, "no mutants in the mutation scope", threshold));
+        return Ok(entry
+            .measured(
+                Status::Skip,
+                "no mutants on changed lines in the mutation scope",
+                threshold,
+            )
+            .with_evidence(vec![lines]));
     }
     let score = detected as f64 * 100.0 / total as f64;
     let metric = format!("{detected} of {total} mutants detected ({score:.1}%)");
@@ -692,11 +862,18 @@ fn mutation(
             ),
         );
     }
+    evidence.push(lines);
     let mut entry = entry
         .measured(status, metric, threshold)
         .with_evidence(evidence);
     entry.survivors = survivors;
     Ok(entry)
+}
+
+fn on_changed_line(changed: &ChangedLines, path: &str, line: usize) -> bool {
+    changed
+        .as_ref()
+        .is_none_or(|changed| changed.get(path).is_some_and(|lines| lines.contains(&line)))
 }
 
 #[cfg(test)]
@@ -730,6 +907,94 @@ mod tests {
             result: CaseResult::Passed,
         };
         assert_eq!(case_file(&case), "tests/acceptance/001-good/ac-1.spec.ts");
+    }
+
+    fn case(result: CaseResult) -> reports::JunitCase {
+        reports::JunitCase {
+            classname: "001-good/ac-3.spec.ts".into(),
+            name: "@AC-3 x".into(),
+            result,
+        }
+    }
+
+    #[test]
+    fn a_later_failed_example_row_fails_the_outline() {
+        let cases = [
+            case(CaseResult::Passed),
+            case(CaseResult::Failed("expect(received).toBe(expected)".into())),
+            case(CaseResult::Passed),
+        ];
+        let runs: Vec<_> = cases.iter().collect();
+        let (result, rows) = scenario_result("good @AC-3", true, 3, &runs);
+        assert_eq!(result, "row 2: failed: expect(received).toBe(expected)");
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.scenario.as_str(), row.result.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("good @AC-3 row 1", "passed"),
+                (
+                    "good @AC-3 row 2",
+                    "failed: expect(received).toBe(expected)"
+                ),
+                ("good @AC-3 row 3", "passed"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_outline_with_rows_missing_from_the_report_does_not_pass() {
+        let cases = [case(CaseResult::Passed), case(CaseResult::Passed)];
+        let runs: Vec<_> = cases.iter().collect();
+        let (result, rows) = scenario_result("good @AC-3", true, 3, &runs);
+        assert_eq!(result, "only 2 of 3 example rows in the report");
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn a_plain_scenario_keeps_a_single_result() {
+        let cases = [case(CaseResult::Passed)];
+        let runs: Vec<_> = cases.iter().collect();
+        assert_eq!(
+            scenario_result("good @AC-1", false, 1, &runs),
+            ("passed".to_owned(), Vec::new())
+        );
+        assert_eq!(
+            scenario_result("good @AC-1", false, 1, &[]).0,
+            "missing from the report"
+        );
+    }
+
+    #[test]
+    fn a_retirement_counts_only_when_its_replacement_ran_and_passed() {
+        let retired = |replacement: Option<&str>, run: bool, result: &str| RetiredResult {
+            scenario: "good @AC-1".into(),
+            retired_by: "superseder".into(),
+            replacement: replacement.map(Into::into),
+            run,
+            result: result.into(),
+        };
+        assert!(retired(Some("t.spec.ts"), true, "passed").replaced());
+        assert!(!retired(Some("t.spec.ts"), true, "failed: boom").replaced());
+        assert!(!retired(Some("t.spec.ts"), false, "not in the report").replaced());
+        assert!(!retired(None, false, "not in the report").replaced());
+    }
+
+    #[test]
+    fn a_missing_report_fails_once_the_spec_is_tested() {
+        assert_eq!(missing(State::Approved), Status::Skip);
+        assert_eq!(missing(State::Tested), Status::Fail);
+        assert_eq!(missing(State::Delivered), Status::Fail);
+    }
+
+    #[test]
+    fn mutants_count_only_on_changed_lines() {
+        let changed: ChangedLines =
+            Some([("services/a/domain/x.rs".to_owned(), [4, 5].into())].into());
+        assert!(on_changed_line(&changed, "services/a/domain/x.rs", 4));
+        assert!(!on_changed_line(&changed, "services/a/domain/x.rs", 6));
+        assert!(!on_changed_line(&changed, "services/a/domain/y.rs", 4));
+        assert!(on_changed_line(&None, "services/a/domain/y.rs", 4));
     }
 
     #[test]
