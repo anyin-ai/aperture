@@ -64,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [scenario-trace, acceptance-integrity, red-proof, anti-cheat, role-separation]
+        check: [scenario-trace, acceptance-integrity, red-proof, anti-cheat, role-separation, dependencies]
     env:
       CHECK: ${{ matrix.check }}
       MERGE_BASE: ${{ needs.grader.outputs.base }}
@@ -111,6 +111,10 @@ jobs:
               ;;
             role-separation)
               "${grader[@]}" dev role check --base "$MERGE_BASE"
+              ;;
+            dependencies)
+              pnpm install --frozen-lockfile
+              "${grader[@]}" dev verify dependencies
               ;;
             red-proof)
               specs=$(git diff --name-only "$MERGE_BASE" HEAD -- 'specs/*/acceptance.lock' | cut -d/ -f2)

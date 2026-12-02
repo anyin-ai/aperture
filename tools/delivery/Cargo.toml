@@ -13,6 +13,7 @@ regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+spdx = { workspace = true }
 yaml-rust2 = { workspace = true }
 
 [dev-dependencies]

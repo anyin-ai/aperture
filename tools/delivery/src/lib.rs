@@ -1,6 +1,7 @@
 pub mod acceptance;
 pub mod anticheat;
 pub mod check;
+pub mod dependencies;
 pub mod doctor;
 pub mod error;
 pub mod finding;

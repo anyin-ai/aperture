@@ -5,7 +5,7 @@ use aperture_delivery::check::{self, Checker};
 use aperture_delivery::red::{self, Verdict};
 use aperture_delivery::repo::Repo;
 use aperture_delivery::verify::{self, Scorecard, Status};
-use aperture_delivery::{doctor, packet, role, scaffold};
+use aperture_delivery::{dependencies, doctor, packet, role, scaffold};
 use clap::Subcommand;
 
 #[derive(Debug, Subcommand)]
@@ -95,6 +95,13 @@ pub enum Verify {
             help = "Where the reports are [default: reports/]"
         )]
         reports: Option<PathBuf>,
+    },
+    #[command(
+        about = "Check the lockfiles against quality/dependencies.yaml: bans, one version per library, licences"
+    )]
+    Dependencies {
+        #[arg(long, help = "Print the result as JSON")]
+        json: bool,
     },
     #[command(about = "Run the anti-cheat scan on the branch")]
     Branch {
@@ -341,6 +348,26 @@ fn verify(repo: &Repo, command: Verify) -> Outcome {
                 println!("wrote {}", Scorecard::path(&dir));
             }
             Ok(scorecard.status != Status::Fail)
+        }
+        Verify::Dependencies { json } => {
+            let problems = dependencies::check(repo)?;
+            let errors = problems
+                .iter()
+                .filter(|problem| problem.level == dependencies::Level::Error)
+                .count();
+            if json {
+                println!("{}", to_json(&problems)?);
+            } else {
+                for problem in &problems {
+                    println!("{problem}");
+                }
+                println!(
+                    "{errors} errors, {} warnings in {}",
+                    problems.len() - errors,
+                    dependencies::lockfiles(&repo.root).join(", ")
+                );
+            }
+            Ok(errors == 0)
         }
         Verify::Branch { base, json } => {
             let options = verify::Options::new(repo, base, None);

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::acceptance;
 use crate::anticheat::{self, ANTI_CHEAT};
 use crate::check::{self, Checker};
+use crate::dependencies::{self, Level, Problem};
 use crate::error::{Error, Result};
 use crate::git;
 use crate::lock::Lock;
@@ -385,6 +386,7 @@ pub fn spec(repo: &Repo, spec: &SpecDir, options: &Options) -> Result<Scorecard>
         &options.reports,
         thresholds.static_analysis.max_errors,
         state,
+        &dependencies::check(repo)?,
     )?);
     entries.push(mutation(
         &options.reports,
@@ -721,35 +723,58 @@ fn unit(reports: &Path, state: State) -> Result<Entry> {
         .with_evidence(failed))
 }
 
-fn static_analysis(reports: &Path, max_errors: u64, state: State) -> Result<Entry> {
+fn static_analysis(
+    reports: &Path,
+    max_errors: u64,
+    state: State,
+    dependencies: &[Problem],
+) -> Result<Entry> {
     let entry = Entry::new(
         STATIC_ANALYSIS,
         Route::Impl,
-        "aperture dev verify spec <spec> --json, after the linters write SARIF to reports/sarif/"
+        "aperture dev verify dependencies, then aperture dev verify spec <spec> --json after the linters write SARIF to reports/sarif/"
             .to_owned(),
     );
-    let threshold = format!("at most {max_errors} errors");
+    let threshold = format!("at most {max_errors} errors, counting the dependency policy");
+    let mut errors: Vec<String> = dependencies
+        .iter()
+        .filter(|problem| problem.level == Level::Error)
+        .map(Problem::evidence)
+        .collect();
+    let mut warnings = dependencies.len() - errors.len();
     let files = reports::find(&reports.join("sarif"), &["sarif", "json"]);
     if files.is_empty() {
-        return Ok(entry.measured(
-            missing(state),
-            missing_metric(state, "no SARIF under reports/sarif"),
-            threshold,
-        ));
+        let status = if errors.len() as u64 > max_errors {
+            Status::Fail
+        } else {
+            missing(state)
+        };
+        return Ok(entry
+            .measured(
+                status,
+                missing_metric(
+                    state,
+                    &format!(
+                        "no SARIF under reports/sarif; {} dependency policy errors",
+                        errors.len()
+                    ),
+                ),
+                threshold,
+            )
+            .with_evidence(errors));
     }
-    let mut results = Vec::new();
     for file in &files {
-        results.extend(reports::sarif(file)?);
+        for result in reports::sarif(file)? {
+            match result.level.as_str() {
+                "error" => errors.push(format!(
+                    "{}: {}: {}",
+                    result.location, result.rule, result.message
+                )),
+                "warning" => warnings += 1,
+                _ => {}
+            }
+        }
     }
-    let errors: Vec<String> = results
-        .iter()
-        .filter(|result| result.level == "error")
-        .map(|result| format!("{}: {}: {}", result.location, result.rule, result.message))
-        .collect();
-    let warnings = results
-        .iter()
-        .filter(|result| result.level == "warning")
-        .count();
     let status = if errors.len() as u64 > max_errors {
         Status::Fail
     } else {
