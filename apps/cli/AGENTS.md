@@ -1,16 +1,17 @@
 # aperture CLI
 
-The `aperture` command a person runs. Spec 000 gives it `dev up`, `dev down`, `dev status` and `dev logs`, which drive the Compose project in `deploy/compose/` and build the images with Bazel. Spec 001 adds `dev spec`, `dev role`, `dev verify` and `dev doctor` behind the `development` Cargo feature; they only call `//tools/delivery`.
+The `aperture` command a person runs. `dev up`, `dev down`, `dev status` and `dev logs` drive the Compose project in `deploy/compose/`. `dev spec`, `dev role`, `dev verify` and `dev doctor` exist only in development builds, behind the `development` feature, and only call `//tools/delivery`.
 
 ## Check
 
 ```
 bazel test //apps/cli/... //tools/delivery/...
+bazel build -c opt //apps/cli:aperture
 cargo test -p aperture-cli -p aperture-delivery
-cargo build -p aperture-cli --no-default-features
+cargo test -p aperture-cli --features development
 ```
 
-The binary tests in `tests/cli.rs` run under both.
+Release builds (`bazel build -c opt`, `cargo build --release`) leave the `development` feature off. `tests/cli.rs` checks the command list in both modes.
 
 ## Run
 

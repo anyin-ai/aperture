@@ -11,7 +11,7 @@ name = "aperture"
 path = "src/main.rs"
 
 [features]
-default = ["development"]
+default = []
 development = ["dep:aperture-delivery"]
 
 [dependencies]
