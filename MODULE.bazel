@@ -46,8 +46,12 @@ maven.install(
         "org.springframework.modulith:spring-modulith-bom:2.2.0",
     ],
     fail_if_repin_required = True,
+    known_contributing_modules = ["protobuf"],
     lock_file = "//:maven_install.json",
-    repositories = ["https://repo1.maven.org/maven2"],
+    repositories = [
+        "https://maven-central.storage-download.googleapis.com/maven2",
+        "https://repo1.maven.org/maven2",
+    ],
 )
 use_repo(maven, "maven")
 
