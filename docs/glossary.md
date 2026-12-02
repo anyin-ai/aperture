@@ -10,9 +10,11 @@ Humans own this file. A spec that needs a new word adds it here in the same chan
 | Workspace | The unit of data and permissions. One piece of work lives here. | project, team |
 | Membership | A person's role in one workspace | user role, assignment |
 | Organization membership | A person's role in one organization: `owner` or `admin` | org user |
+| Invitation | An offer of a role in one workspace, addressed to an email. The person joins only by accepting it. | invite link, add member |
 | Persona | A seeded person used in scenarios and in `aperture dev login --as`: `owner@acme`, `admin@acme`, `analyst@acme`, `viewer@acme`, `agency@orbit`, `analyst@globex`, `guest` | test user |
 | Role | `owner`, `admin`, `member` or `viewer`, stored on the membership and returned by `GET /api/v1/me` | permission level |
 | Developer | A person working in a checkout of this repository. The actor in scenarios about `aperture dev`. | operator, user |
+| Visitor | A person who is not signed in | anonymous user, guest |
 | Brand | A name and domain whose AI visibility Aperture measures | client, account |
 | Competitor | Another brand tracked for comparison | rival |
 | Surface | One AI system we probe: a provider, a model and a mode | engine, channel |
@@ -26,6 +28,12 @@ Humans own this file. A spec that needs a new word adds it here in the same chan
 | Workbench | The development control panel, `apps/workbench` (Angular): the visual companion of `aperture dev`. Not shipped to customers. | admin app, dev console, devtools |
 
 "Do not say" bans a word for the meaning in its row only. "User" for a persona is banned; an OAuth client, a crawl job and an HTTP request keep their technical names.
+
+Scenario tags:
+
+- `@persona-<name>` names the persona who acts, by the part before the `@`, with the organization added where two share it (`@persona-analyst-globex`). `@persona-developer` and `@persona-visitor` name the two actors who are not personas. `@persona-each` marks a Scenario Outline whose rows each name their own persona.
+- `@mode-test` and `@mode-ory` limit a scenario to one way of signing in. A scenario without either runs in both.
+- `@changes-seed` marks a scenario that changes seeded data, so the seed is reset after it.
 
 Two technical names stay technical, and the glossary says so:
 

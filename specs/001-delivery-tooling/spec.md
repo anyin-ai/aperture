@@ -30,6 +30,7 @@ Under the bootstrap exemption in [ADR 0009](../../docs/adr/0009-delivery-tooling
 - Launching agents. A human starts each session; the tooling prepares the worktree and checks the result.
 - A separate GitHub identity per role. ADR 0010 defers it.
 - Mutation testing for the web app. It arrives with spec 002.
+- Running scenarios by sign-in mode. The mode tags are parsed here; the second mode arrives with spec 005.
 - Automatic mapping of diff hunks to scenarios. That is the verifier's judgment.
 
 ## Supersedes
@@ -43,9 +44,9 @@ In every scenario the developer works in a checkout that contains the fixture sp
 ```gherkin
 @AC-1 @persona-developer
 Scenario: A new spec is scaffolded with the next number
-  Given the highest spec number is 002
+  Given the highest spec number is 005
   When the developer runs "aperture dev spec new brand-catalog"
-  Then the folder "specs/003-brand-catalog" exists
+  Then the folder "specs/006-brand-catalog" exists
   And it contains "spec.md" and "plan.md" with every required heading
 ```
 
@@ -321,6 +322,24 @@ Scenario: A commit for another spec is refused
   When the developer runs "aperture dev role check"
   Then the command exits with a non-zero status
   And the output names the commit and both specs
+```
+
+```gherkin
+@AC-32 @persona-developer
+Scenario: A maintenance pull request needs no spec
+  Given a branch that changes only "README.md", with commits that carry "Role: maintainer" and no "Spec"
+  When the developer runs "aperture dev role check"
+  Then the command exits with status 0
+  And the output shows the kind "maintenance"
+```
+
+```gherkin
+@AC-33 @persona-developer
+Scenario: A maintenance pull request may not touch a scenario
+  Given a branch with "Role: maintainer" commits that changes a scenario in a "spec.md"
+  When the developer runs "aperture dev role check"
+  Then the command exits with a non-zero status
+  And the output names the file and says the change needs a spec pull request
 ```
 
 ## Open questions

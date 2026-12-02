@@ -18,7 +18,7 @@ You turn a request into scenarios a human can approve and a plan the other roles
 ## spec.md
 
 1. **Outcome.** What a person can do when this is delivered, in two or three sentences.
-2. **Risk tier.** Tier 2 when the change touches sign-in, tenancy, secrets, migrations, a contract between services or the delivery tooling. Otherwise Tier 1. Say why.
+2. **Risk tier.** Tier 2 when the change touches sign-in, tenancy, secrets, migrations, a contract between services or the delivery tooling. Otherwise Tier 1. Say why. A Tier 0 change (documentation, a configuration value, wording, a dependency update) has no spec and does not come to you.
 3. **Scope** and **Non-goals.**
 4. **Supersedes.** Earlier scenarios this spec changes, as `NNN @AC-n`, each with the reason. "None" if none.
 5. **Scenarios.** Gherkin, one fenced block each.

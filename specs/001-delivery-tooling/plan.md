@@ -42,7 +42,8 @@ The kind of a pull request is read from the paths it changes, using `quality/rol
 - Scenarios are the fenced `gherkin` blocks of `spec.md`, wrapped in one generated Feature per spec before parsing.
 - A scenario's key is the spec's number plus its tag, so `@AC-1` may repeat across specs.
 - A Scenario Outline is one scenario and one test. Each row is that key plus its row number and keeps its own evidence.
-- Persona tags are the glossary's personas plus the tags the glossary lists for an actor who is not one.
+- The tags a scenario may carry are the ones the glossary lists: a persona tag, and optionally a mode tag and `@changes-seed`.
+- A mode tag selects the runner's project for that way of signing in. No test carries a skip marker for a mode.
 
 ## A spec's state
 
@@ -57,6 +58,8 @@ The kind of a pull request is read from the paths it changes, using `quality/rol
 `verify` reads each tool's native report: JUnit XML, SARIF, mutation-testing JSON. One small adapter per format. A check that cannot write one of these does not count.
 
 ## Thresholds to start with
+
+Tier 0 has no spec and no thresholds beyond the checks every pull request runs.
 
 | Metric | Tier 1 | Tier 2 |
 |---|---|---|

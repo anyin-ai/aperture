@@ -16,6 +16,8 @@ ADR 0003 says a feature passes through four roles, each in a separate session: s
 | Test | Test author | `tests/acceptance/NNN-slug/`, `specs/NNN-slug/acceptance.lock` | `scenario-trace`, and the RED proof on every new test |
 | Delivery | Implementer, then verifier | Implementer: product code and its own tests. Verifier: `specs/NNN-slug/verification.md`, held-out tests, the description | The scorecard, then the human reads the review packet |
 
+**Tier 0 needs no spec.** A change that alters nothing a scenario asserts is one maintenance pull request: documentation, a configuration value, wording, a dependency update, a rule or an ADR. Its commits carry `Role: maintainer` and no `Spec`. It may not touch a spec's scenarios, an acceptance test, a lock, a verification or a contract. It merges when the checks pass and the maintainer has read the outcome; a change to a protected path is read in full. A dependency bot's pull request is Tier 0.
+
 **A spec has a state, read from its files.**
 
 | State | Recognised by | What the checks require |
@@ -42,7 +44,8 @@ Model: <the model id>
 
 `aperture dev role check` fails when:
 
-- a commit has no `Spec` or `Role`, or names a spec other than the pull request's;
+- a commit has no `Role`, or a commit outside a maintenance pull request has no `Spec` or names a spec other than the pull request's;
+- a maintenance pull request touches a path Tier 0 may not;
 - a commit changes a path its role may not write;
 - two roles share a `Session`;
 - a delivery has no verifier commit, or its `verification.md` does not name the last implementer commit as the commit verified;

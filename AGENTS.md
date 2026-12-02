@@ -46,7 +46,7 @@ Features are delivered by separate agent sessions that hand off through files in
   7. Where to read code: files flagged by the risk rules, with the reason.
   8. Scorecard and provenance: commit, environment, run IDs.
 
-  The human judges whether this is what was wanted and reads code where the packet points. Tier 2 changes, new dependencies and new boundaries always get a code read, and a random sample of Tier 1 PRs gets one too.
+  The human judges whether this is what was wanted and reads code where the packet points. Tier 2 changes, new dependencies and new boundaries always get a code read, and a random sample of Tier 1 PRs gets one too. Tier 0 changes (documentation, configuration values, wording, dependency updates) need no spec: one pull request, checks pass, the maintainer reads the outcome.
 - **Disputes:** if an acceptance test contradicts the spec, the implementer records it in `specs/NNN-slug/disputes.md` and stops. It never changes the test or special-cases the code to pass.
 - **Third parties:** PRs and agent sessions only use local fakes that expose what they received (Mailpit for email; WireMock for Slack, Teams, webhooks and LLM APIs), so every side effect can be asserted. Provider sandboxes run in a nightly contract job that detects fakes drifting from the real APIs.
 

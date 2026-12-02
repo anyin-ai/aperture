@@ -1,6 +1,6 @@
 version: 1
 
-spec_variable: "{spec} is the folder name of the one spec a pull request belongs to, for example 002-walking-skeleton"
+spec_variable: "{spec} is the folder name of the one spec a pull request belongs to, for example 002-sign-in"
 
 pull_requests:
   spec:
@@ -12,6 +12,11 @@ pull_requests:
   delivery:
     roles: [implementer, verifier]
     gate: scorecard-and-review-packet
+  maintenance:
+    tier: 0
+    roles: [maintainer]
+    gate: checks-pass-and-maintainer-reads-the-outcome
+    spec: none
 
 protected_paths:
   - AGENTS.md
@@ -80,8 +85,24 @@ roles:
       - specs/{spec}/verification.md
       - tests/verifier/{spec}/**
 
+  maintainer:
+    reads:
+      - "**"
+    writes:
+      - "**"
+    never_writes:
+      - specs/*/spec.md
+      - specs/*/acceptance.lock
+      - specs/*/verification.md
+      - tests/acceptance/**
+      - tests/verifier/**
+      - openapi/**
+      - proto/**
+    only_when: the change alters nothing a scenario asserts
+
 commit_trailers:
   required: [Spec, Role, Session, Agent, Model]
+  maintenance_required: [Role]
 
 session_rules:
   - id: one-spec-per-pull-request

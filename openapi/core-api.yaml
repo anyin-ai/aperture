@@ -20,6 +20,7 @@ tags:
   - name: identity
   - name: organizations
   - name: workspaces
+  - name: invitations
 paths:
   /api/v1/health:
     get:
@@ -63,7 +64,7 @@ paths:
       operationId: listWorkspaces
       tags: [workspaces]
       summary: The workspaces the caller is a member of, with the role in each
-      x-spec: "002"
+      x-spec: "003"
       x-required-role: identity
       responses:
         "200":
@@ -84,8 +85,8 @@ paths:
     post:
       operationId: createOrganization
       tags: [organizations]
-      summary: Create an organization. The caller becomes its owner.
-      x-spec: "002"
+      summary: Create an organization and its first workspace in one step. The caller owns both.
+      x-spec: "003"
       x-required-role: identity
       parameters:
         - $ref: "#/components/parameters/WriteHeader"
@@ -97,46 +98,17 @@ paths:
               $ref: "#/components/schemas/CreateOrganization"
       responses:
         "201":
-          description: The organization
+          description: The organization and its first workspace. Either both exist or neither.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Organization"
+                $ref: "#/components/schemas/OrganizationWithWorkspace"
         "400":
           $ref: "#/components/responses/Invalid"
         "401":
           $ref: "#/components/responses/Unauthenticated"
-        "409":
-          $ref: "#/components/responses/Conflict"
-  /api/v1/organizations/{organizationId}/workspaces:
-    post:
-      operationId: createWorkspace
-      tags: [workspaces]
-      summary: Create a workspace in an organization. The caller becomes its owner.
-      x-spec: "002"
-      x-required-role: organization:owner,admin
-      parameters:
-        - $ref: "#/components/parameters/OrganizationId"
-        - $ref: "#/components/parameters/WriteHeader"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CreateWorkspace"
-      responses:
-        "201":
-          description: The workspace, with the caller's role
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WorkspaceWithRole"
-        "400":
-          $ref: "#/components/responses/Invalid"
-        "401":
-          $ref: "#/components/responses/Unauthenticated"
-        "404":
-          $ref: "#/components/responses/NotFound"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
   /api/v1/workspaces/{workspaceId}:
@@ -144,7 +116,7 @@ paths:
       operationId: getWorkspace
       tags: [workspaces]
       summary: One workspace and the caller's role in it
-      x-spec: "002"
+      x-spec: "003"
       x-required-role: workspace:owner,admin,member,viewer
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
@@ -162,8 +134,8 @@ paths:
     patch:
       operationId: renameWorkspace
       tags: [workspaces]
-      summary: Rename a workspace
-      x-spec: "002"
+      summary: Rename a workspace. Its slug and address do not change.
+      x-spec: "003"
       x-required-role: workspace:owner,admin
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
@@ -193,36 +165,43 @@ paths:
     get:
       operationId: listMembers
       tags: [workspaces]
-      summary: The members of a workspace
-      x-spec: "002"
+      summary: The members of a workspace and its pending invitations
+      x-spec: "004"
       x-required-role: workspace:owner,admin
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
       responses:
         "200":
-          description: The members, ordered by email
+          description: The members, ordered by email, and the pending invitations
           content:
             application/json:
               schema:
                 type: object
-                required: [items]
+                required: [items, invitations]
                 properties:
                   items:
                     type: array
                     items:
                       $ref: "#/components/schemas/Member"
+                  invitations:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Invitation"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-  /api/v1/workspaces/{workspaceId}/memberships:
+  /api/v1/workspaces/{workspaceId}/invitations:
     post:
-      operationId: addMembership
-      tags: [workspaces]
-      summary: Give an existing identity a role in a workspace
-      x-spec: "002"
+      operationId: createInvitation
+      tags: [invitations]
+      summary: Invite a person by email to a workspace with a role
+      description: >-
+        Nobody is added to the workspace until the invited person accepts.
+        The answer is the same whether or not the email has an account.
+      x-spec: "004"
       x-required-role: workspace:owner
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
@@ -232,14 +211,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/AddMembership"
+              $ref: "#/components/schemas/CreateInvitation"
       responses:
         "201":
-          description: The membership
+          description: The pending invitation
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Member"
+                $ref: "#/components/schemas/Invitation"
         "400":
           $ref: "#/components/responses/Invalid"
         "401":
@@ -250,6 +229,60 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+  /api/v1/invitations:
+    get:
+      operationId: listMyInvitations
+      tags: [invitations]
+      summary: The pending invitations for the caller's verified email
+      x-spec: "004"
+      x-required-role: identity
+      responses:
+        "200":
+          description: The caller's pending invitations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/InvitationForMe"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+  /api/v1/invitations/{invitationId}/accept:
+    post:
+      operationId: acceptInvitation
+      tags: [invitations]
+      summary: Accept an invitation. The caller becomes a member with the invited role.
+      x-spec: "004"
+      x-required-role: invited-identity
+      parameters:
+        - name: invitationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/WriteHeader"
+      responses:
+        "200":
+          description: The workspace, with the caller's new role
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceWithRole"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: No pending invitation with this id is addressed to the caller
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
 components:
   securitySchemes:
     session:
@@ -273,13 +306,6 @@ components:
       schema:
         type: string
         minLength: 1
-    OrganizationId:
-      name: organizationId
-      in: path
-      required: true
-      schema:
-        type: string
-        format: uuid
     WorkspaceId:
       name: workspaceId
       in: path
@@ -313,7 +339,7 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
     Conflict:
-      description: The slug is taken, or the membership exists
+      description: The organization's slug is taken, or a pending invitation for this email exists
       content:
         application/problem+json:
           schema:
@@ -371,7 +397,7 @@ components:
               $ref: "#/components/schemas/OrganizationRole"
     Workspace:
       type: object
-      required: [id, organization_id, slug, name, default_locale]
+      required: [id, organization_id, organization_slug, slug, name, default_locale]
       properties:
         id:
           type: string
@@ -379,8 +405,11 @@ components:
         organization_id:
           type: string
           format: uuid
+        organization_slug:
+          type: string
         slug:
           type: string
+          description: Unique within its organization
         name:
           type: string
         default_locale:
@@ -406,9 +435,51 @@ components:
           format: email
         role:
           $ref: "#/components/schemas/WorkspaceRole"
+    OrganizationWithWorkspace:
+      type: object
+      required: [organization, workspace]
+      properties:
+        organization:
+          $ref: "#/components/schemas/Organization"
+        workspace:
+          $ref: "#/components/schemas/WorkspaceWithRole"
+    Invitation:
+      type: object
+      required: [id, email, role, status, expires_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        role:
+          $ref: "#/components/schemas/WorkspaceRole"
+        status:
+          type: string
+          enum: [pending, accepted]
+        expires_at:
+          type: string
+          format: date-time
+    InvitationForMe:
+      type: object
+      required: [id, workspace_name, organization_name, role, expires_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        workspace_name:
+          type: string
+        organization_name:
+          type: string
+        role:
+          $ref: "#/components/schemas/WorkspaceRole"
+        expires_at:
+          type: string
+          format: date-time
     CreateOrganization:
       type: object
-      required: [name]
+      required: [name, workspace]
       additionalProperties: false
       properties:
         name:
@@ -420,7 +491,9 @@ components:
           type: string
           pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
           maxLength: 40
-          description: Derived from the name when omitted. The request is refused with 400 when the name yields no slug.
+          description: Unique across the install. Derived from the name when omitted. The request is refused with 400 when the name yields no slug.
+        workspace:
+          $ref: "#/components/schemas/CreateWorkspace"
     CreateWorkspace:
       type: object
       required: [name]
@@ -435,10 +508,20 @@ components:
           type: string
           pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
           maxLength: 40
-          description: Derived from the name when omitted. The request is refused with 400 when the name yields no slug.
+          description: Unique within the organization. Derived from the name when omitted. The request is refused with 400 when the name yields no slug.
         default_locale:
           type: string
           default: en-US
+    CreateInvitation:
+      type: object
+      required: [email, role]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+        role:
+          $ref: "#/components/schemas/WorkspaceRole"
     RenameWorkspace:
       type: object
       required: [name]
@@ -449,16 +532,6 @@ components:
           minLength: 1
           maxLength: 80
           pattern: "\\S"
-    AddMembership:
-      type: object
-      required: [identity_id, role]
-      additionalProperties: false
-      properties:
-        identity_id:
-          type: string
-          format: uuid
-        role:
-          $ref: "#/components/schemas/WorkspaceRole"
     Problem:
       type: object
       description: RFC 9457 problem details

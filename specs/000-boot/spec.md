@@ -26,7 +26,7 @@ This spec is under the bootstrap exemption in [ADR 0009](../../docs/adr/0009-del
 
 ## Non-goals
 
-- Sign-in, personas, organizations, workspaces. They arrive with spec 002.
+- Sign-in, personas, organizations, workspaces. They arrive with specs 002 to 005.
 - `aperture dev spec`, `verify`, `role` and `doctor`. They arrive with spec 001.
 - `aperture dev run` for a native fast loop. It arrives with the first spec that needs it.
 - Redpanda, ClickHouse, Temporal, S3, Ory, the Grafana stack, Python, Go, `proto/`.

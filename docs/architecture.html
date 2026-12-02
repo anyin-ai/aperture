@@ -232,10 +232,11 @@ li{margin:4px 0}
 <h3>Postgres</h3>
 <div class="tw nw"><table>
 <tr><th>Schema</th><th>Table</th><th>What matters</th><th>From</th></tr>
-<tr><td>tenancy</td><td>organizations</td><td><code>slug</code> unique, <code>name</code></td><td>M0</td></tr>
+<tr><td>tenancy</td><td>organizations</td><td><code>slug</code> unique across the install, <code>name</code></td><td>M0</td></tr>
 <tr><td></td><td>organization_memberships <span class="tag">revised</span></td><td><code>organization_id</code>, <code>identity_id</code>, role <code>owner|admin</code></td><td>M0</td></tr>
 <tr><td></td><td>identities <span class="tag">revised</span></td><td><code>id</code>, <code>email</code>, written from the token. Lets the member list show people.</td><td>M0</td></tr>
-<tr><td></td><td>workspaces</td><td><code>organization_id</code>, <code>slug</code> unique across the install, <code>name</code>, <code>default_locale</code></td><td>M0</td></tr>
+<tr><td></td><td>workspaces</td><td><code>organization_id</code>, <code>slug</code> unique within the organization <span class="tag">revised</span>, <code>name</code>, <code>default_locale</code></td><td>M0</td></tr>
+<tr><td></td><td>invitations <span class="tag">revised</span></td><td><code>workspace_id</code>, <code>email</code>, role, status, <code>expires_at</code>. A person joins a workspace only by accepting one.</td><td>M0</td></tr>
 <tr><td></td><td>memberships</td><td><code>workspace_id</code>, <code>identity_id</code>, role <code>owner|admin|member|viewer</code>. The authority for access.</td><td>M0</td></tr>
 <tr><td></td><td>api_keys</td><td><code>workspace_id</code>, <code>hydra_client_id</code>, <code>name</code>, <code>scopes</code>, <code>revoked_at</code></td><td>M1</td></tr>
 <tr><td></td><td>provider_credentials</td><td><code>workspace_id</code>, <code>provider</code>, Tink ciphertext bound to workspace, credential and provider so it cannot be moved to another row <span class="tag">revised</span>, <code>base_url</code>, <code>use_for_judging</code></td><td>M1</td></tr>
@@ -358,7 +359,6 @@ li{margin:4px 0}
 <h3>Still open</h3>
 <div class="tw"><table>
 <tr><th>Question</th><th>Lean</th><th>Decide by</th></tr>
-<tr><td>First owner on a fresh install</td><td>Open registration plus onboarding; an <code>aperture admin</code> command if operators ask</td><td>M0c spec</td></tr>
 <tr><td>Which surfaces M1 offers</td><td>Only those reachable through a provider API with search grounding; Google AI Overviews waits for an adopted provider</td><td>M1 spec</td></tr>
 <tr><td>Key decryption path</td><td>The worker fetches ciphertext and decrypts in process, so plaintext never crosses the network</td><td>M1 spec</td></tr>
 <tr><td>External agent harnesses</td><td>Not adopted. Reopen with an ADR when a named step fails on Pydantic AI, with the sandbox, approval path and adoption evidence.</td><td>After M4</td></tr>
@@ -376,7 +376,7 @@ li{margin:4px 0}
 <li><b>Answer the open questions</b> at the end of each of the three specs.</li>
 <li><b>Run the checks in <i>Verify first</i></b> that block spec 000. Each is a short spike with a yes or no answer, recorded in the ADR it affects.</li>
 <li><b>Deliver spec 000, then spec 001.</b> Conventionally, with a full code read: they create the tooling the pipeline needs.</li>
-<li><b>Deliver spec 002 through the pipeline.</b> A test pull request, then a delivery pull request, each role in its own session.</li>
+<li><b>Deliver specs 002 to 005 through the pipeline,</b> one at a time. Each is a test pull request, then a delivery pull request, with every role in its own session.</li>
 <li><b>Before the M1 spec:</b> decide the surfaces M1 offers and the key decryption path, and measure the M0 stack's memory.</li>
 </ol>
 </section>
@@ -384,7 +384,7 @@ li{margin:4px 0}
 <section class="panel" id="milestones">
 <h2>Milestones</h2>
 <div class="track">
-<div class="ms m0"><b>M0a</b>Boot</div><div class="ms m0"><b>M0b</b>Delivery tooling</div><div class="ms m0"><b>M0c</b>Walking skeleton</div>
+<div class="ms m0"><b>M0a</b>Boot</div><div class="ms m0"><b>M0b</b>Delivery tooling</div><div class="ms m0"><b>M0c</b>Sign-in and workspaces</div>
 <div class="ms"><b>M1</b>First probe</div><div class="ms"><b>M2</b>Facts to charts</div><div class="ms"><b>M3</b>Site ingestion</div><div class="ms"><b>M4</b>Copilot and MCP</div><div class="ms"><b>M5</b>Crawl, content, alerts</div><div class="ms"><b>M6</b>Cluster shape</div>
 </div>
 <p>Each milestone is one vertical slice. The "Enters" column is the whole list of what is new: nothing starts earlier.</p>
@@ -392,7 +392,7 @@ li{margin:4px 0}
 <tr><th>Milestone</th><th>What a person can do</th><th>Enters</th><th>Exit check</th></tr>
 <tr><td>M0a Boot</td><td>Run one command and get a stack with a health page.</td><td>Bazel with Java, Rust and TypeScript. Postgres, Traefik. core-api and web app shells. CI.</td><td><code>aperture dev up</code> exits 0 on a clean checkout and every M0a container is healthy.</td></tr>
 <tr><td>M0b Delivery tooling</td><td>Write a spec, lock its tests, get a scorecard and a review packet.</td><td><code>aperture dev spec</code> and <code>verify</code>, scenario trace, acceptance lock, anti-cheat scan, thresholds file, Playwright project.</td><td>CLI tests pass against fixture specs: a good one, one with a missing test, one with a changed lock.</td></tr>
-<tr><td>M0c Walking skeleton</td><td>Sign in as each of seven personas and land where the membership allows.</td><td>Oathkeeper, test issuer, persona switcher container. Kratos and Mailpit in the <code>ory</code> profile. Keto. Tenancy module. First spec through the full pipeline.</td><td>Spec 002 scenarios pass in test mode and with real Kratos; an independent verifier wrote the packet.</td></tr>
+<tr><td>M0c Sign-in and workspaces</td><td>Sign in as each of seven personas; create an organization and workspace; invite people, who join by accepting; each role sees what it may.</td><td>Four specs. 002: Oathkeeper, test issuer, persona switcher. 003: tenancy tables, Keto. 004: invitations. 005: Kratos and Mailpit with <code>--auth ory</code>.</td><td>The scenarios of specs 002 to 005 pass, in test mode and with real sign-in; an independent verifier wrote each packet.</td></tr>
 <tr><td>M1 First probe</td><td>Create a brand, prompts and a provider credential, run a probe, read mentions and citations per answer.</td><td>Temporal, Redpanda, S3, WireMock, Hydra. Python. <code>proto/</code>. Catalog and probe modules, probe-worker. API keys and CLI sign-in. Budgets.</td><td>10 prompts x 2 surfaces complete against the fake surface; answers readable through core-api; a run over budget is refused.</td></tr>
 <tr><td>M2 Facts to charts</td><td>See visibility score, share of voice and citation share over time; schedule runs.</td><td>ClickHouse, Redpanda Connect, the Grafana stack. analytics: query API and Kafka Streams deduplication. Temporal Schedules.</td><td>Overview numbers equal a direct ClickHouse query; delivering every event twice changes nothing; the stack fits the memory target.</td></tr>
 <tr><td>M3 Site ingestion</td><td>Install the snippet and see AI referral traffic and AI crawler coverage per URL.</td><td>collector. Sites, the <code>catalog.site</code> topic, raw topics.</td><td>Sustained synthetic load meets the budget on the named reference runner; classification accuracy on fixture logs.</td></tr>
@@ -404,7 +404,7 @@ li{margin:4px 0}
 <h3>Closed before each spec is written</h3>
 <div class="tw"><table>
 <tr><th>Before</th><th>Must be decided</th></tr>
-<tr><td>M0c</td><td>ADR 0005 and 0006 accepted. How the first owner appears on a fresh install.</td></tr>
+<tr><td>M0c</td><td>ADR 0005 and 0006 accepted. The spikes each spec's plan lists.</td></tr>
 <tr><td>M1</td><td>ADR 0007 accepted. Surfaces offered. Key decryption path. Retry policy defaults. API key format. How deleting a workspace reaches every store: Postgres, ClickHouse, S3, Temporal histories and topics.</td></tr>
 <tr><td>M2</td><td>Footprint number confirmed from M1 measurements. Rollup definitions for visibility score and share of voice in the glossary. Whether a day is a UTC day or the workspace's local day. Where mirrored catalog dimensions live.</td></tr>
 <tr><td>M4</td><td>An ADR for the MCP server: token audience, how the workspace is chosen, what <code>aperture mcp</code> does.</td></tr>
@@ -418,34 +418,38 @@ li{margin:4px 0}
 <ul><li>Toolchains: Java, Rust, TypeScript only.</li><li>Compose: Postgres, Traefik, core-api, web app.</li><li>core-api and the web app each serve a health page.</li><li>CLI: <code>dev up</code>, <code>down</code>, <code>status</code>, <code>logs</code>. Java builds through Bazel; there is no second build.</li><li>CI runs affected targets; forks get no secrets.</li><li>Exempt from the RED gate: nothing boots on an empty <code>main</code>. Recorded in ADR 0009 so it is not copied.</li></ul></div>
 <div class="card"><b>M0b &mdash; Delivery tooling (<a href="../specs/001-delivery-tooling/spec.md">spec 001</a>, Tier 2)</b>
 <ul><li>CLI: <code>dev spec new|check|lock</code>, <code>dev role start|check</code>, <code>dev verify</code> with <code>--json</code> and <code>--packet</code>, <code>dev doctor</code>.</li><li>CI jobs: scenario trace, acceptance integrity, RED proof, role separation, anti-cheat scan.</li><li><code>quality/thresholds.yaml</code>, <code>dependencies.yaml</code>, <code>review-rules.yaml</code>.</li><li>Role prompts in <code>docs/agents/</code>.</li><li><span class="tag">revised</span> CODEOWNERS on the protected paths: <code>quality/</code>, <code>.github/</code>, <code>tests/acceptance/</code>, the locks, the lint and policy rules, and the verify code itself. CI builds the tooling from the merge base.</li><li>Verified by CLI tests against fixture specs, since the tooling cannot grade itself.</li></ul></div>
-<div class="card"><b>M0c &mdash; Walking skeleton (<a href="../specs/002-walking-skeleton/spec.md">spec 002</a>, Tier 2)</b>
-<ul><li>Edge: Oathkeeper, the test issuer, the persona switcher container; Kratos and Mailpit in the <code>ory</code> profile.</li><li>core-api tenancy module with row-level security, and Keto as its projection.</li><li>Web app: sign-in screens, onboarding, overview, workspace switcher.</li><li>CLI: <code>dev seed personas</code>, <code>dev login --as</code>, <code>auth whoami|status|logout</code>, <code>admin doctor</code>. <span class="tag">revised</span> Development credentials go to a private file and <code>APERTURE_TOKEN</code> is accepted, because CI and cloud machines have no keyring.</li><li><code>dev up</code> seeds personas by default.</li><li>The first spec through the full pipeline.</li></ul></div>
+<div class="card"><b>M0c &mdash; Sign-in and workspaces (specs 002 to 005, Tier 2)</b>
+<ul><li><a href="../specs/002-sign-in/spec.md">002 Sign-in</a>: the edge with Oathkeeper, the test issuer and the persona switcher; <code>dev login --as</code>, <code>auth whoami</code>.</li><li><a href="../specs/003-workspaces/spec.md">003 Organizations and workspaces</a>: onboarding in one step, row-level security, Keto as a projection, seeding and reset.</li><li><a href="../specs/004-invitations-and-roles/spec.md">004 Invitations and roles</a>: joining by accepting an invitation, the four roles, the workspace switcher.</li><li><a href="../specs/005-real-sign-in/spec.md">005 Real sign-in</a>: Kratos and Mailpit, sign-up with an emailed code.</li><li>The first specs through the full pipeline. Development credentials go to a private file and <code>APERTURE_TOKEN</code> is accepted.</li></ul></div>
 </div>
 <h3>Not in M0</h3>
-<p>Redpanda, ClickHouse, Temporal, S3, Hydra, WireMock, the Grafana stack, Python, Go, <code>proto/</code>, API keys, <code>workspace list</code>, invitations, billing. Each enters with the milestone that calls it.</p>
+<p>Redpanda, ClickHouse, Temporal, S3, Hydra, WireMock, the Grafana stack, Python, Go, <code>proto/</code>, API keys, invitations by email, billing. Each enters with the milestone that calls it.</p>
 <h3>M0c API</h3>
-<p>The contract is <a href="../openapi/core-api.yaml">openapi/core-api.yaml</a>.</p>
+<p>The contract is <a href="../openapi/core-api.yaml">openapi/core-api.yaml</a>. Every write needs the <code>X-Aperture-Client</code> header.</p>
 <div class="tw nw"><table>
-<tr><th>Operation</th><th>Who may call it</th><th>Used by</th></tr>
-<tr><td>GET /api/v1/me</td><td>Any signed-in identity</td><td>Web app shell, <code>auth whoami</code></td></tr>
-<tr><td>GET /api/v1/workspaces</td><td>Any signed-in identity; returns the caller's workspaces with the role on each</td><td>Workspace switcher</td></tr>
-<tr><td>POST /api/v1/organizations</td><td>Any signed-in identity; the caller becomes its owner</td><td>Onboarding, seeding</td></tr>
-<tr><td>POST /api/v1/organizations/{id}/workspaces</td><td>Organization owner or admin</td><td>Onboarding, seeding</td></tr>
-<tr><td>POST /api/v1/workspaces/{id}/memberships</td><td>Workspace owner</td><td>Seeding</td></tr>
-<tr><td>GET /api/v1/workspaces/{id}/members</td><td>Workspace owner or admin</td><td>Overview</td></tr>
-<tr><td>GET /api/v1/workspaces/{id}</td><td>Any member of the workspace; a non-member gets 404</td><td>Overview, the isolation scenario</td></tr>
-<tr><td>PATCH /api/v1/workspaces/{id}</td><td>Workspace owner or admin; renames the workspace</td><td>The one real write a viewer is refused</td></tr>
+<tr><th>Operation</th><th>Who may call it</th><th>Spec</th></tr>
+<tr><td>GET /api/v1/me</td><td>Any signed-in identity</td><td>002</td></tr>
+<tr><td>POST /api/v1/organizations</td><td>Any signed-in identity; creates the organization and its first workspace together, and the caller owns both</td><td>003</td></tr>
+<tr><td>GET /api/v1/workspaces</td><td>Any signed-in identity; the caller's workspaces with the role on each</td><td>003</td></tr>
+<tr><td>GET /api/v1/workspaces/{id}</td><td>Any member; a non-member gets 404</td><td>003</td></tr>
+<tr><td>PATCH /api/v1/workspaces/{id}</td><td>Owner or admin; renames the workspace</td><td>003</td></tr>
+<tr><td>POST /api/v1/workspaces/{id}/invitations</td><td>Owner; invites an email with a role</td><td>004</td></tr>
+<tr><td>GET /api/v1/invitations</td><td>Any signed-in identity; the pending invitations for the caller's verified email</td><td>004</td></tr>
+<tr><td>POST /api/v1/invitations/{id}/accept</td><td>The invited identity only</td><td>004</td></tr>
+<tr><td>GET /api/v1/workspaces/{id}/members</td><td>Owner or admin</td><td>004</td></tr>
 </table></div>
-<p>Seeding calls these operations as the personas. It never writes SQL.</p>
+<p>Seeding calls these operations as the personas, from the manifest <code>seeds/personas.yaml</code>. It never writes SQL. <code>aperture dev seed reset</code> returns to the seeded state; the test harness runs it only after a scenario tagged <code>@changes-seed</code>.</p>
 <h3>Scenarios</h3>
 <p>The scenarios are the specs. They are not repeated here.</p>
 <div class="tw"><table>
 <tr><th>Spec</th><th>Scenarios</th><th>Delivered</th></tr>
 <tr><td><a href="../specs/000-boot/spec.md">000 Boot</a></td><td>8: start, stop, status, logs, health through the edge, a taken port</td><td>Exempt from RED; full code read; separate verifier</td></tr>
-<tr><td><a href="../specs/001-delivery-tooling/spec.md">001 Delivery tooling</a></td><td>31: spec check, lock and RED proof, superseding and repair, role directory and role check, scorecard, packet</td><td>Conventionally, full code read</td></tr>
-<tr><td><a href="../specs/002-walking-skeleton/spec.md">002 Walking skeleton</a></td><td>18: seven personas, onboarding, rename, isolation, membership, sign-out, the command line, real sign-in</td><td>The full pipeline</td></tr>
+<tr><td><a href="../specs/001-delivery-tooling/spec.md">001 Delivery tooling</a></td><td>33: spec check, lock and RED proof, superseding and repair, role directory and role check, maintenance pull requests, scorecard, packet</td><td>Exempt from RED; full code read; separate verifier</td></tr>
+<tr><td><a href="../specs/002-sign-in/spec.md">002 Sign-in</a></td><td>11: each persona signs in, the API refuses a visitor, sign-out, the command line, the status page</td><td>The full pipeline</td></tr>
+<tr><td><a href="../specs/003-workspaces/spec.md">003 Organizations and workspaces</a></td><td>12: onboarding in one step, landing, rename, isolation, slugs per organization, seeding and reset</td><td>The full pipeline</td></tr>
+<tr><td><a href="../specs/004-invitations-and-roles/spec.md">004 Invitations and roles</a></td><td>14: invite and accept, the four roles, the member list, the workspace switcher</td><td>The full pipeline</td></tr>
+<tr><td><a href="../specs/005-real-sign-in/spec.md">005 Real sign-in</a></td><td>6: email and password, registration with an emailed code, the stack with Kratos</td><td>The full pipeline</td></tr>
 </table></div>
-<p>Spec 002 replaces the earlier walking-skeleton spec. For M0c only, the whole suite runs in both sign-in modes; later specs run the sign-in subset with real Kratos.</p>
+<p>After spec 005, the scenarios of specs 002 to 004 run in test mode on every pull request and with real sign-in nightly.</p>
 </section>
 
 <section class="panel" id="delivery">
@@ -465,6 +469,7 @@ li{margin:4px 0}
 <tr><td>Implementer</td><td>Everything; acceptance tests read-only</td><td>Product code and its own tests</td></tr>
 <tr><td>Verifier</td><td>A clean clone and a clean stack; not the implementer's transcript</td><td><code>verification.md</code>, held-out tests, the review packet</td></tr>
 </table></div>
+<p>A change that alters nothing a scenario asserts is Tier 0: one pull request, no spec, no roles.</p>
 <p>Any coding agent and any model can take any role, chosen per step. A session starts with one line: read <code>AGENTS.md</code> and the role's prompt, then work on spec NNN. Every commit records its role, session, agent and model in trailers.</p>
 <h3>Enforced, and recorded</h3>
 <div class="tw"><table>
@@ -549,7 +554,7 @@ li{margin:4px 0}
 <tr><td>Secrets only in the environment</td><td>Excludes Docker and Kubernetes secret files.</td><td>Also allow <code>*_FILE</code> references.</td></tr>
 <tr><td>One deployable, one schema</td><td>core-api owns several.</td><td>One role per service; core-api owns a schema per module.</td></tr>
 <tr><td>Workspace column on every table</td><td>Fails on <code>organizations</code> and <code>workspaces</code>.</td><td>The named exemption list and row-level security from the data model.</td></tr>
-<tr><td>Glossary "do not say"</td><td>Bans words with legitimate technical senses: property test, OAuth client, crawl job.</td><td>Scope each entry to its meaning. Rename the command to <code>seed personas</code>. Add the words spec 002 needs.</td></tr>
+<tr><td>Glossary "do not say"</td><td>Bans words with legitimate technical senses: property test, OAuth client, crawl job.</td><td>Scope each entry to its meaning. Rename the command to <code>seed personas</code>. Add the words the first specs need.</td></tr>
 <tr><td>Role "mirrored into the token"</td><td>The token no longer carries it.</td><td>Glossary: "returned by <code>GET /api/v1/me</code>".</td></tr>
 <tr><td><code>doctor</code> resolves every deployable</td><td>Only each process knows where its config came from.</td><td>Each deployable reports its own resolved config; <code>doctor</code> collects and merges.</td></tr>
 <tr><td><code>verify --packet</code> maps the diff to scenarios</td><td>That mapping is a judgment, not a rendering step.</td><td>The verifier writes it in <code>verification.md</code>; the command only renders. <code>verify</code> reads each tool's native report through a small adapter.</td></tr>
@@ -562,9 +567,8 @@ li{margin:4px 0}
 <div class="tw"><table>
 <tr><th>Check</th><th>If the answer is no</th><th>Blocks</th></tr>
 <tr><td>mock-oauth2-server can issue tokens under a fixed, reserved issuer name that Oathkeeper can fetch keys from.</td><td>Pick another test issuer.</td><td>M0c, ADR 0006</td></tr>
-<tr><td>Kratos lets the seed choose an identity's id, so it can equal the test issuer's <code>sub</code>.</td><td>Key memberships on a persona id that both map to.</td><td>M0c, ADR 0006</td></tr>
 <tr><td>Oathkeeper's <code>jwt</code> authenticator reads the token from a cookie.</td><td>The switcher sets a bearer token through the web app's middleware instead.</td><td>M0c, ADR 0006</td></tr>
-<tr><td>Ory Elements and the Next.js middleware work against self-hosted Kratos.</td><td>Use Kratos's own self-service UI for M0c.</td><td>M0c</td></tr>
+<tr><td>Ory Elements and the Next.js middleware work against self-hosted Kratos.</td><td>Use the separate reference self-service UI: one more container.</td><td>M0c</td></tr>
 <tr><td>Kratos accepts persona emails on a reserved domain without a verification step blocking sign-in.</td><td>Seed identities as already verified.</td><td>M0c</td></tr>
 <tr><td>The Rust client generator accepts the OpenAPI version we write.</td><td>Write the contract in the version it accepts.</td><td>M0c</td></tr>
 <tr><td>A maintained Rust config crate (config or confique) layers under clap and reads YAML without the banned YAML library.</td><td>Record the exception in an ADR or change the ban.</td><td>M0b</td></tr>

@@ -14,9 +14,9 @@ Each is written in its own session and in one role. [docs/agents](docs/agents/RE
 
 Specs 000 and 001 create the tooling that enforces this, so they are exempt from one gate, the proof that tests fail first, and are read in full. They still get a separate verifier.
 
-## Small changes
+## Small changes: Tier 0
 
-A fix to documentation, a typo or a dependency update that changes no behavior is one pull request with no spec. If it changes what a person can observe, it needs a scenario.
+A change that alters nothing a scenario asserts is Tier 0: documentation, a configuration value, wording, a dependency update. It is one pull request with no spec, and its commits end with `Role: maintainer`. It merges when the checks pass and the maintainer has read the outcome. If it changes what a person can observe, it needs a scenario.
 
 ## Protected paths
 
