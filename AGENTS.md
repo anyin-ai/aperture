@@ -82,7 +82,7 @@ Agents copy whatever is in the repository, including the expedient workaround. S
 
 ## Configuration
 
-One order in every language, highest first: flag, then environment variable, then YAML file, then the default compiled into the binary. Each deployable owns one typed schema; `libs/<lang>/platform` only loads it. A key has one name in every source (`database.url`, `APERTURE_DATABASE__URL`, `--database-url`); nesting in an environment variable is two underscores. An unknown key in a file or under `APERTURE_` fails. Secrets come from the environment or a mounted file named by a `*_FILE` variable, never from YAML, and the schema marks them secret. The browser receives only fields the schema marks public.
+One order in every language, highest first: flag, then environment variable, then YAML file, then the default compiled into the binary. Each deployable owns one typed schema; `libs/<lang>/platform` only loads it. A key has one name in every source (`database.url`, `APERTURE_DATABASE_URL`, `--database-url`); nesting in an environment variable is one underscore, the schema derives each env name from its key path, and a collision between two keys in one schema is refused at load. An unknown key in a file or under `APERTURE_` fails. Secrets come from the environment or a mounted file named by a `*_FILE` variable, never from YAML, and the schema marks them secret. The browser receives only fields the schema marks public.
 
 ## Where Code Goes
 
