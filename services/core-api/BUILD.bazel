@@ -1,0 +1,120 @@
+load("@tar.bzl", "tar")
+load("@contrib_rules_jvm//java:defs.bzl", "java_junit5_test")
+load("@rules_java//java:defs.bzl", "java_library")
+load("@rules_oci//oci:defs.bzl", "oci_image", "oci_load")
+load("//:java.bzl", "JAVACOPTS", "JAVA_PLUGINS", "JUNIT5_RUNTIME")
+load("//tools/spring-boot:defs.bzl", "spring_boot_jar")
+
+java_library(
+    name = "core_api",
+    srcs = glob(["src/main/java/**/*.java"]),
+    javacopts = JAVACOPTS,
+    plugins = JAVA_PLUGINS,
+    resources = glob(["src/main/resources/**"]),
+    deps = [
+        "//libs/java/platform",
+        "@maven//:org_springframework_boot_spring_boot",
+        "@maven//:org_springframework_boot_spring_boot_autoconfigure",
+        "@maven//:org_springframework_spring_context",
+        "@maven//:org_springframework_spring_core",
+        "@maven//:org_springframework_spring_jdbc",
+        "@maven//:org_springframework_spring_tx",
+        "@maven//:org_springframework_spring_web",
+    ],
+)
+
+java_library(
+    name = "runtime",
+    runtime_deps = [
+        ":core_api",
+        "@maven//:org_flywaydb_flyway_database_postgresql",
+        "@maven//:org_postgresql_postgresql",
+        "@maven//:org_springframework_boot_spring_boot_starter_actuator",
+        "@maven//:org_springframework_boot_spring_boot_starter_flyway",
+        "@maven//:org_springframework_boot_spring_boot_starter_jdbc",
+        "@maven//:org_springframework_boot_spring_boot_starter_webmvc",
+        "@maven//:org_springframework_modulith_spring_modulith_starter_core",
+    ],
+)
+
+spring_boot_jar(
+    name = "core_api_boot",
+    application = ":core_api",
+    main_class = "ai.anyin.aperture.core.CoreApiApplication",
+    runtime = ":runtime",
+)
+
+TEST_DEPS = [
+    ":core_api",
+    "//libs/java/platform",
+    "@maven//:org_junit_jupiter_junit_jupiter_api",
+]
+
+java_junit5_test(
+    name = "core_api_config_test",
+    size = "small",
+    srcs = ["src/test/java/ai/anyin/aperture/core/CoreApiConfigTest.java"],
+    javacopts = JAVACOPTS,
+    test_class = "ai.anyin.aperture.core.CoreApiConfigTest",
+    runtime_deps = JUNIT5_RUNTIME,
+    deps = TEST_DEPS,
+)
+
+java_junit5_test(
+    name = "architecture_test",
+    size = "small",
+    srcs = ["src/test/java/ai/anyin/aperture/core/ArchitectureTest.java"],
+    javacopts = JAVACOPTS,
+    test_class = "ai.anyin.aperture.core.ArchitectureTest",
+    runtime_deps = JUNIT5_RUNTIME + [":runtime"],
+    deps = TEST_DEPS + [
+        "@maven//:com_tngtech_archunit_archunit",
+        "@maven//:org_springframework_modulith_spring_modulith_core",
+    ],
+)
+
+java_junit5_test(
+    name = "health_test",
+    size = "medium",
+    srcs = ["src/test/java/ai/anyin/aperture/core/HealthTest.java"],
+    javacopts = JAVACOPTS,
+    test_class = "ai.anyin.aperture.core.HealthTest",
+    runtime_deps = JUNIT5_RUNTIME + [":runtime"],
+    deps = TEST_DEPS + [
+        "@maven//:org_springframework_boot_spring_boot_test",
+        "@maven//:org_springframework_boot_spring_boot_testcontainers",
+        "@maven//:org_springframework_boot_spring_boot_web_server",
+        "@maven//:org_springframework_spring_test",
+        "@maven//:org_testcontainers_testcontainers",
+        "@maven//:org_testcontainers_testcontainers_junit_jupiter",
+        "@maven//:org_testcontainers_testcontainers_postgresql",
+    ],
+)
+
+tar(
+    name = "app_layer",
+    srcs = [":core_api_boot"],
+    mtree = [
+        "./app type=dir uid=0 gid=0 mode=0755 time=0",
+        "./app/core-api.jar type=file uid=0 gid=0 mode=0644 time=0 content=$(execpath :core_api_boot)",
+    ],
+)
+
+oci_image(
+    name = "image",
+    base = "@temurin_jre",
+    entrypoint = [
+        "java",
+        "-jar",
+        "/app/core-api.jar",
+    ],
+    tars = [":app_layer"],
+    user = "1000:1000",
+    workdir = "/app",
+)
+
+oci_load(
+    name = "image_load",
+    image = ":image",
+    repo_tags = ["aperture/core-api:dev"],
+)
