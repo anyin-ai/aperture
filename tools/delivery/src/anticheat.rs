@@ -181,10 +181,11 @@ mod tests {
                     "suppression-without-reason",
                     Scope::Any,
                     LineKind::Added,
-                    r"eslint-disable",
-                    Some(
-                        r"eslint-disable(?:-next-line|-line)?\s+[@\w/-]+(?:\s*,\s*[@\w/-]+)*\s+--\s+\S",
-                    ),
+                    concat!("eslint-", "disable"),
+                    Some(concat!(
+                        "eslint-",
+                        r"disable(?:-next-line|-line)?\s+[@\w/-]+(?:\s*,\s*[@\w/-]+)*\s+--\s+\S"
+                    )),
                 ),
             ],
         }
@@ -228,7 +229,7 @@ mod tests {
 
     #[test]
     fn test_detection_counts_only_in_product_code() {
-        let text = "if (process.env.PLAYWRIGHT) return ok;";
+        let text = concat!("if (process.env.", "PLAYWRIGHT) return ok;");
         let hits = scan(
             &config(),
             &[
