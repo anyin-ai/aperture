@@ -77,6 +77,7 @@ public final class ConfigLoader {
 
   private static Map<String, String> fromEnv(ConfigSchema schema, Map<String, String> env) {
     Map<String, ConfigKey> known = schema.byEnvName();
+    Map<String, ConfigKey> knownFiles = schema.byFileEnvName();
     Map<String, String> out = new TreeMap<>();
     new TreeMap<>(env)
         .forEach((name, value) -> {
@@ -84,12 +85,30 @@ public final class ConfigLoader {
             return;
           }
           ConfigKey key = known.get(name);
-          if (key == null) {
+          if (key != null) {
+            out.put(key.name(), value);
+            return;
+          }
+          ConfigKey fileKey = knownFiles.get(name);
+          if (fileKey == null) {
             throw new ConfigException("unknown configuration variable " + name);
           }
-          out.put(key.name(), value);
+          if (env.containsKey(fileKey.envName())) {
+            throw new ConfigException("set " + fileKey.envName() + " or " + name + ", not both");
+          }
+          out.put(fileKey.name(), readSecretFile(name, value));
         });
     return out;
+  }
+
+  private static String readSecretFile(String envName, String path) {
+    String content;
+    try {
+      content = Files.readString(Path.of(path), StandardCharsets.UTF_8);
+    } catch (IOException | RuntimeException e) {
+      throw new ConfigException("cannot read the file " + path + " named by " + envName, e);
+    }
+    return content.replaceFirst("[\\r\\n]+$", "");
   }
 
   private static Map<String, String> fromArgs(ConfigSchema schema, List<String> args) {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { z } from "zod";
-import { ConfigError, defineSchema, envName, flagName, loadConfig } from "./config.ts";
+import { ConfigError, defineSchema, envName, fileEnvName, flagName, loadConfig } from "./config.ts";
 
 const schema = defineSchema({
   keys: [
@@ -73,6 +73,69 @@ test("flag beats env", () => {
 test("flag with an equals sign", () => {
   const { config } = loadConfig(schema, { env: db, argv: ["--log-level=debug"] });
   assert.equal(config.log.level, "debug");
+});
+
+function secretFile(body: string): string {
+  const file = join(mkdtempSync(join(tmpdir(), "secret-")), "db-url");
+  writeFileSync(file, body);
+  return file;
+}
+
+test("secret file names are the env name with _FILE", () => {
+  assert.equal(fileEnvName({ name: "database.url", secret: true }), "APERTURE_DATABASE_URL_FILE");
+  assert.equal(fileEnvName({ name: "edge.port" }), undefined);
+});
+
+test("a secret comes from the file its _FILE variable names", () => {
+  const { config } = loadConfig(schema, {
+    env: { APERTURE_DATABASE_URL_FILE: secretFile("postgres://db/aperture\n") },
+  });
+  assert.equal(config.database.url, "postgres://db/aperture");
+});
+
+test("a secret file keeps inner whitespace", () => {
+  const { config } = loadConfig(schema, {
+    env: { APERTURE_DATABASE_URL_FILE: secretFile(" a b\r\n\n") },
+  });
+  assert.equal(config.database.url, " a b");
+});
+
+test("a secret set both directly and by file fails", () => {
+  assert.throws(
+    () =>
+      loadConfig(schema, {
+        env: { ...db, APERTURE_DATABASE_URL_FILE: secretFile("postgres://db/aperture") },
+      }),
+    new ConfigError("set APERTURE_DATABASE_URL or APERTURE_DATABASE_URL_FILE, not both"),
+  );
+});
+
+test("an unreadable secret file fails and names the variable", () => {
+  assert.throws(
+    () => loadConfig(schema, { env: { APERTURE_DATABASE_URL_FILE: "/nonexistent/db-url" } }),
+    new ConfigError("cannot read the file /nonexistent/db-url named by APERTURE_DATABASE_URL_FILE"),
+  );
+});
+
+test("a plain key has no _FILE variable", () => {
+  assert.throws(
+    () => loadConfig(schema, { env: { ...db, APERTURE_EDGE_PORT_FILE: "/run/secrets/port" } }),
+    new ConfigError("unknown configuration variable APERTURE_EDGE_PORT_FILE"),
+  );
+});
+
+test("a key sharing an env name with a secret _FILE variable is refused", () => {
+  assert.throws(
+    () =>
+      defineSchema({
+        keys: [{ name: "database.url", secret: true }, { name: "database.url_file" }],
+        defaults: {},
+        shape: z.object({}),
+      }),
+    new ConfigError(
+      "keys database.url, database.url_file share the environment name APERTURE_DATABASE_URL_FILE",
+    ),
+  );
 });
 
 test("unrelated env is ignored", () => {

@@ -6,6 +6,7 @@ use config::{Config, File, FileFormat, Map, Value, ValueKind};
 use serde::de::DeserializeOwned;
 
 pub const ENV_PREFIX: &str = "APERTURE_";
+pub const FILE_SUFFIX: &str = "_FILE";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Key {
@@ -27,6 +28,10 @@ impl Key {
 
     pub fn env_name(&self) -> String {
         env_name(self.name)
+    }
+
+    pub fn file_env_name(&self) -> Option<String> {
+        self.secret.then(|| self.env_name() + FILE_SUFFIX)
     }
 
     pub fn flag_name(&self) -> String {
@@ -53,11 +58,26 @@ pub struct Sources<'a> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ConfigError {
-    AmbiguousEnvName { env: String, keys: Vec<String> },
+    AmbiguousEnvName {
+        env: String,
+        keys: Vec<String>,
+    },
     UnknownEnv(String),
+    EnvAndFileEnv {
+        env: String,
+        file_env: String,
+    },
+    UnreadableSecretFile {
+        env: String,
+        path: String,
+        reason: String,
+    },
     UnknownFileKey(String),
     UnknownFlag(String),
-    SecretOutsideEnv { key: String, source: &'static str },
+    SecretOutsideEnv {
+        key: String,
+        source: &'static str,
+    },
     Invalid(String),
 }
 
@@ -72,6 +92,12 @@ impl fmt::Display for ConfigError {
                 )
             }
             Self::UnknownEnv(name) => write!(f, "unknown configuration variable {name}"),
+            Self::EnvAndFileEnv { env, file_env } => {
+                write!(f, "set {env} or {file_env}, not both")
+            }
+            Self::UnreadableSecretFile { env, path, reason } => {
+                write!(f, "cannot read the file {path} named by {env}: {reason}")
+            }
             Self::UnknownFileKey(key) => write!(f, "unknown configuration key {key} in file"),
             Self::UnknownFlag(key) => write!(f, "unknown configuration flag for key {key}"),
             Self::SecretOutsideEnv { key, source } => write!(
@@ -89,10 +115,9 @@ impl Schema {
     pub fn check(&self) -> Result<(), ConfigError> {
         let mut by_env: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for key in self.keys {
-            by_env
-                .entry(key.env_name())
-                .or_default()
-                .push(key.name.to_owned());
+            for env in std::iter::once(key.env_name()).chain(key.file_env_name()) {
+                by_env.entry(env).or_default().push(key.name.to_owned());
+            }
         }
         match by_env.into_iter().find(|(_, keys)| keys.len() > 1) {
             Some((env, keys)) => Err(ConfigError::AmbiguousEnvName { env, keys }),
@@ -135,12 +160,8 @@ impl Schema {
             .filter(|(name, _)| name.starts_with(ENV_PREFIX))
             .collect();
         env.sort();
-        for (name, value) in env {
-            let key = self
-                .keys
-                .iter()
-                .find(|k| k.env_name() == name)
-                .ok_or_else(|| ConfigError::UnknownEnv(name.clone()))?;
+        for (name, value) in &env {
+            let (key, value) = self.resolve_env(name, value, &env)?;
             builder = builder.set_override(key.name, value).map_err(invalid)?;
         }
 
@@ -161,6 +182,36 @@ impl Schema {
             .build()
             .and_then(Config::try_deserialize)
             .map_err(invalid)
+    }
+
+    fn resolve_env(
+        &self,
+        name: &str,
+        value: &str,
+        env: &[(String, String)],
+    ) -> Result<(&Key, String), ConfigError> {
+        if let Some(key) = self.keys.iter().find(|k| k.env_name() == name) {
+            return Ok((key, value.to_owned()));
+        }
+        let key = self
+            .keys
+            .iter()
+            .find(|k| k.file_env_name().as_deref() == Some(name))
+            .ok_or_else(|| ConfigError::UnknownEnv(name.to_owned()))?;
+        let direct = key.env_name();
+        if env.iter().any(|(other, _)| *other == direct) {
+            return Err(ConfigError::EnvAndFileEnv {
+                env: direct,
+                file_env: name.to_owned(),
+            });
+        }
+        let content =
+            std::fs::read_to_string(value).map_err(|error| ConfigError::UnreadableSecretFile {
+                env: name.to_owned(),
+                path: value.to_owned(),
+                reason: error.to_string(),
+            })?;
+        Ok((key, content.trim_end_matches(['\r', '\n']).to_owned()))
     }
 }
 
@@ -314,6 +365,114 @@ mod tests {
         })
         .unwrap();
         assert_eq!(loaded.database.url, "postgres://db/aperture");
+    }
+
+    fn secret_file(body: &str) -> tempfile::NamedTempFile {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(body.as_bytes()).unwrap();
+        file
+    }
+
+    #[test]
+    fn secret_file_names_are_the_env_name_with_file() {
+        assert_eq!(
+            Key::secret("database.url").file_env_name(),
+            Some("APERTURE_DATABASE_URL_FILE".to_owned())
+        );
+        assert_eq!(Key::plain("edge.port").file_env_name(), None);
+    }
+
+    #[test]
+    fn secret_comes_from_the_file_its_file_variable_names() {
+        let secret = secret_file("postgres://db/aperture\n");
+        let path = secret.path().to_str().unwrap();
+        let loaded = load(Sources {
+            env: env(&[("APERTURE_DATABASE_URL_FILE", path)]),
+            ..Sources::default()
+        })
+        .unwrap();
+        assert_eq!(loaded.database.url, "postgres://db/aperture");
+    }
+
+    #[test]
+    fn secret_file_keeps_inner_whitespace() {
+        let secret = secret_file(" a b\r\n\n");
+        let path = secret.path().to_str().unwrap();
+        let loaded = load(Sources {
+            env: env(&[("APERTURE_DATABASE_URL_FILE", path)]),
+            ..Sources::default()
+        })
+        .unwrap();
+        assert_eq!(loaded.database.url, " a b");
+    }
+
+    #[test]
+    fn secret_set_both_directly_and_by_file_fails() {
+        let secret = secret_file("postgres://db/aperture");
+        let path = secret.path().to_str().unwrap();
+        let error = load(Sources {
+            env: env(&[
+                ("APERTURE_DATABASE_URL", "postgres://other"),
+                ("APERTURE_DATABASE_URL_FILE", path),
+            ]),
+            ..Sources::default()
+        })
+        .unwrap_err();
+        assert_eq!(
+            error,
+            ConfigError::EnvAndFileEnv {
+                env: "APERTURE_DATABASE_URL".into(),
+                file_env: "APERTURE_DATABASE_URL_FILE".into(),
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "set APERTURE_DATABASE_URL or APERTURE_DATABASE_URL_FILE, not both"
+        );
+    }
+
+    #[test]
+    fn unreadable_secret_file_fails_and_names_the_variable() {
+        let error = load(Sources {
+            env: env(&[("APERTURE_DATABASE_URL_FILE", "/nonexistent/db-url")]),
+            ..Sources::default()
+        })
+        .unwrap_err();
+        match error {
+            ConfigError::UnreadableSecretFile { env, path, .. } => {
+                assert_eq!(env, "APERTURE_DATABASE_URL_FILE");
+                assert_eq!(path, "/nonexistent/db-url");
+            }
+            other => panic!("unexpected error {other:?}"),
+        }
+    }
+
+    #[test]
+    fn plain_key_has_no_file_variable() {
+        let error = load(Sources {
+            env: env(&[("APERTURE_EDGE_PORT_FILE", "/run/secrets/port")]),
+            ..Sources::default()
+        })
+        .unwrap_err();
+        assert_eq!(
+            error,
+            ConfigError::UnknownEnv("APERTURE_EDGE_PORT_FILE".into())
+        );
+    }
+
+    #[test]
+    fn key_sharing_an_env_name_with_a_secret_file_variable_is_refused() {
+        const CLASH: Schema = Schema {
+            keys: &[Key::secret("database.url"), Key::plain("database.url_file")],
+            defaults: "",
+        };
+        assert_eq!(
+            CLASH.check(),
+            Err(ConfigError::AmbiguousEnvName {
+                env: "APERTURE_DATABASE_URL_FILE".into(),
+                keys: vec!["database.url".into(), "database.url_file".into()],
+            })
+        );
     }
 
     #[test]

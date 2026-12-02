@@ -3,6 +3,7 @@ import { parse } from "yaml";
 import type { z } from "zod";
 
 export const ENV_PREFIX = "APERTURE_";
+export const FILE_SUFFIX = "_FILE";
 
 export interface ConfigKey {
   readonly name: string;
@@ -35,6 +36,10 @@ export function envName(key: string): string {
   return ENV_PREFIX + key.replaceAll(".", "_").toUpperCase();
 }
 
+export function fileEnvName(key: ConfigKey): string | undefined {
+  return key.secret ? envName(key.name) + FILE_SUFFIX : undefined;
+}
+
 export function flagName(key: string): string {
   return "--" + key.replaceAll(/[._]/g, "-");
 }
@@ -45,7 +50,11 @@ export function defineSchema<T>(schema: ConfigSchema<T>): ConfigSchema<T> {
     if (key.secret && key.public) {
       throw new ConfigError(`${key.name} is marked both secret and public`);
     }
-    byEnv.set(envName(key.name), [...(byEnv.get(envName(key.name)) ?? []), key.name]);
+    for (const env of [envName(key.name), fileEnvName(key)]) {
+      if (env !== undefined) {
+        byEnv.set(env, [...(byEnv.get(env) ?? []), key.name]);
+      }
+    }
   }
   for (const [env, names] of byEnv) {
     if (names.length > 1) {
@@ -82,16 +91,26 @@ export function loadConfig<T>(
     }
   }
 
+  const env = sources.env ?? {};
   const byEnv = new Map(schema.keys.map((key) => [envName(key.name), key]));
-  for (const [name, value] of Object.entries(sources.env ?? {})) {
+  const byFileEnv = new Map(schema.keys.map((key) => [fileEnvName(key), key]));
+  for (const [name, value] of Object.entries(env)) {
     if (!name.startsWith(ENV_PREFIX) || value === undefined) {
       continue;
     }
     const key = byEnv.get(name);
-    if (key === undefined) {
+    if (key !== undefined) {
+      values[key.name] = value;
+      continue;
+    }
+    const fileKey = byFileEnv.get(name);
+    if (fileKey === undefined) {
       throw new ConfigError(`unknown configuration variable ${name}`);
     }
-    values[key.name] = value;
+    if (env[envName(fileKey.name)] !== undefined) {
+      throw new ConfigError(`set ${envName(fileKey.name)} or ${name}, not both`);
+    }
+    values[fileKey.name] = readSecretFile(name, value);
   }
 
   const byFlag = new Map(schema.keys.map((key) => [flagName(key.name), key]));
@@ -134,6 +153,16 @@ export function loadConfig<T>(
     }
   }
   return { config: parsed.data, publicValues };
+}
+
+function readSecretFile(name: string, path: string): string {
+  let content: string;
+  try {
+    content = readFileSync(path, "utf8");
+  } catch (error) {
+    throw new ConfigError(`cannot read the file ${path} named by ${name}`, { cause: error });
+  }
+  return content.replace(/[\r\n]+$/, "");
 }
 
 function readFile(path: string): Record<string, string> {
