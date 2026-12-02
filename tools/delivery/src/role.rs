@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 use crate::finding::Finding;
 use crate::git::{self, Commit};
 use crate::repo::{Repo, SpecDir};
-use crate::rules::{Globs, Roles};
+use crate::rules::{Globs, ReviewRules, Roles};
 use crate::spec::SpecDoc;
 
 pub const SEPARATION: &str = "role-separation";
@@ -229,7 +229,8 @@ pub fn check(repo: &Repo, base: Option<&str>) -> Result<RoleReport> {
             },
         }
     }
-    let kind = match kinds.keys().copied().collect::<Vec<_>>().as_slice() {
+    let mixed = kinds.len() > 1;
+    let claimed = match kinds.keys().copied().collect::<Vec<_>>().as_slice() {
         [] => None,
         [kind] => Some(*kind),
         many => {
@@ -246,15 +247,50 @@ pub fn check(repo: &Repo, base: Option<&str>) -> Result<RoleReport> {
             None
         }
     };
-    let spec = if kind == Some(Kind::Maintenance) {
-        maintenance(repo, &roles, &commits, &mut findings)?;
+    let code = ReviewRules::load(&repo.tooling)?.anti_cheat.code_extensions;
+    let paths = git::diff_paths(&repo.root, &merge_base)?;
+    let named_spec = commits
+        .iter()
+        .filter(|commit| {
+            commit
+                .trailer("Role")
+                .is_some_and(|role| role != "maintainer")
+        })
+        .find_map(|commit| commit.trailer("Spec"))
+        .map(|name| {
+            repo.resolve(name)
+                .map_or_else(|_| name.to_owned(), |dir| dir.name)
+        });
+    let classified = classify(&roles, &code, named_spec.as_deref().unwrap_or("*"), &paths)?;
+    let kind = match claimed {
+        Some(kind) if classified.allows(kind) => Some(kind),
+        Some(kind) => {
+            if let Some((path, kinds)) = classified.excluding(kind) {
+                findings.push(
+                    Finding::new(
+                        SEPARATION,
+                        format!(
+                            "this pull request changes {path}, which needs {}, not a {kind} pull request",
+                            describe(kinds)
+                        ),
+                    )
+                    .at(path),
+                );
+            }
+            classified.only()
+        }
+        None if mixed => None,
+        None => classified.only(),
+    };
+    let spec = if claimed == Some(Kind::Maintenance) {
+        maintenance(repo, &roles, &code, &commits, &mut findings)?;
         None
     } else {
         spec_commits(repo, &roles, &commits, &mut findings)?
     };
     if let Some(spec) = &spec {
         sessions(repo, spec, &merge_base, &commits, &mut findings)?;
-        if kind == Some(Kind::Delivery) {
+        if claimed == Some(Kind::Delivery) {
             delivery(repo, &roles, spec, &commits, &mut findings)?;
         }
     }
@@ -266,9 +302,106 @@ pub fn check(repo: &Repo, base: Option<&str>) -> Result<RoleReport> {
     })
 }
 
+const KINDS: [Kind; 4] = [Kind::Spec, Kind::Test, Kind::Delivery, Kind::Maintenance];
+
+pub fn product_code(roles: &Roles, code: &[String], path: &str) -> Result<bool> {
+    let extension = Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default();
+    Ok(code.iter().any(|candidate| candidate == extension)
+        && !Globs::new(&roles.protected_paths)?.matches(path))
+}
+
+pub fn path_kinds(
+    roles: &Roles,
+    code: &[String],
+    spec: &str,
+    path: &str,
+) -> Result<BTreeSet<Kind>> {
+    let may = |role: &str| -> Result<bool> {
+        roles.role(role).map_or(Ok(false), |definition| {
+            roles.may_write(definition, spec, path)
+        })
+    };
+    let mut kinds = BTreeSet::new();
+    if may("spec-author")? {
+        kinds.insert(Kind::Spec);
+    }
+    if may("test-author")? {
+        kinds.insert(Kind::Test);
+    }
+    if may("implementer")?
+        || may("verifier")?
+        || bootstrap_paths("implementer", spec)?.matches(path)
+    {
+        kinds.insert(Kind::Delivery);
+    }
+    if may("maintainer")? && !product_code(roles, code, path)? {
+        kinds.insert(Kind::Maintenance);
+    }
+    Ok(kinds)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Classified {
+    allowed: BTreeSet<Kind>,
+    excluded_by: BTreeMap<Kind, (String, BTreeSet<Kind>)>,
+}
+
+impl Classified {
+    pub fn allows(&self, kind: Kind) -> bool {
+        self.allowed.contains(&kind)
+    }
+
+    pub fn only(&self) -> Option<Kind> {
+        match self.allowed.iter().collect::<Vec<_>>().as_slice() {
+            [kind] => Some(**kind),
+            _ => None,
+        }
+    }
+
+    pub fn excluding(&self, kind: Kind) -> Option<(&str, &BTreeSet<Kind>)> {
+        self.excluded_by
+            .get(&kind)
+            .map(|(path, kinds)| (path.as_str(), kinds))
+    }
+}
+
+pub fn classify(
+    roles: &Roles,
+    code: &[String],
+    spec: &str,
+    paths: &[String],
+) -> Result<Classified> {
+    let mut allowed: BTreeSet<Kind> = KINDS.into_iter().collect();
+    let mut excluded_by = BTreeMap::new();
+    for path in paths {
+        let kinds = path_kinds(roles, code, spec, path)?;
+        for kind in KINDS {
+            if !kinds.contains(&kind) && allowed.remove(&kind) {
+                excluded_by.insert(kind, (path.clone(), kinds.clone()));
+            }
+        }
+    }
+    Ok(Classified {
+        allowed,
+        excluded_by,
+    })
+}
+
+fn describe(kinds: &BTreeSet<Kind>) -> String {
+    if kinds.is_empty() {
+        return "a change no role may make".to_owned();
+    }
+    let names: Vec<String> = kinds.iter().map(ToString::to_string).collect();
+    format!("a {} pull request", names.join(" or "))
+}
+
 fn maintenance(
     repo: &Repo,
     roles: &Roles,
+    code: &[String],
     commits: &[Commit],
     findings: &mut Vec<Finding>,
 ) -> Result<()> {
@@ -286,10 +419,13 @@ fn maintenance(
             ));
         }
         for path in git::changed_paths(&repo.root, &commit.sha)? {
-            if roles.may_write(maintainer, "*", &path)? {
+            let product = product_code(roles, code, &path)?;
+            if roles.may_write(maintainer, "*", &path)? && !product {
                 continue;
             }
-            let needs = if path.ends_with("/spec.md") || path.ends_with("/plan.md") {
+            let needs = if product {
+                "a spec pull request and a delivery pull request, because product code can change what a scenario asserts"
+            } else if path.ends_with("/spec.md") || path.ends_with("/plan.md") {
                 "a spec pull request"
             } else if path.starts_with("tests/acceptance/") || path.ends_with("/acceptance.lock") {
                 "a test pull request"
@@ -602,6 +738,108 @@ mod tests {
                 "{role} {spec}"
             );
         }
+    }
+
+    const ROLES_YAML: &str = r"
+protected_paths: [AGENTS.md, .github/**, quality/**, tools/delivery/**, tests/acceptance/**, specs/*/acceptance.lock]
+roles:
+  spec-author:
+    reads: ['**']
+    writes: ['specs/{spec}/spec.md', 'specs/{spec}/plan.md', docs/glossary.md, openapi/**]
+  test-author:
+    reads: ['**']
+    writes: ['tests/acceptance/{spec}/**', 'specs/{spec}/acceptance.lock']
+  implementer:
+    reads: ['**']
+    writes: ['**']
+    never_writes: [protected_paths, specs/*/spec.md, specs/*/plan.md, specs/*/verification.md, openapi/**]
+  verifier:
+    reads: ['**']
+    writes: ['specs/{spec}/verification.md', 'tests/verifier/{spec}/**']
+  maintainer:
+    reads: ['**']
+    writes: ['**']
+    never_writes: [specs/*/spec.md, specs/*/acceptance.lock, specs/*/verification.md, tests/acceptance/**, openapi/**]
+commit_trailers:
+  required: [Spec, Role, Session, Agent, Model]
+  maintenance_required: [Role]
+";
+
+    fn roles() -> Roles {
+        crate::yaml::parse(ROLES_YAML).unwrap()
+    }
+
+    fn code() -> Vec<String> {
+        vec!["rs".into(), "ts".into()]
+    }
+
+    fn kinds(spec: &str, path: &str) -> Vec<Kind> {
+        path_kinds(&roles(), &code(), spec, path)
+            .unwrap()
+            .into_iter()
+            .collect()
+    }
+
+    #[test]
+    fn product_code_is_code_outside_the_protected_paths() {
+        let roles = roles();
+        assert!(product_code(&roles, &code(), "services/greeter/src/domain/greeting.rs").unwrap());
+        assert!(product_code(&roles, &code(), "apps/web/src/page.ts").unwrap());
+        assert!(!product_code(&roles, &code(), "tools/delivery/src/role.rs").unwrap());
+        assert!(!product_code(&roles, &code(), "README.md").unwrap());
+        assert!(!product_code(&roles, &code(), "deploy/compose/compose.yaml").unwrap());
+    }
+
+    #[test]
+    fn each_path_admits_the_kinds_whose_roles_may_write_it() {
+        assert_eq!(kinds("*", "README.md"), [Kind::Delivery, Kind::Maintenance]);
+        assert_eq!(
+            kinds("001-good", "services/greeter/src/domain/greeting.rs"),
+            [Kind::Delivery]
+        );
+        assert_eq!(kinds("*", "specs/001-good/spec.md"), [Kind::Spec]);
+        assert_eq!(
+            kinds("001-good", "tests/acceptance/001-good/ac-1.spec.ts"),
+            [Kind::Test]
+        );
+        assert_eq!(kinds("*", "quality/thresholds.yaml"), [Kind::Maintenance]);
+        assert_eq!(
+            kinds("001-good", "specs/001-good/verification.md"),
+            [Kind::Delivery]
+        );
+    }
+
+    #[test]
+    fn product_code_makes_a_pull_request_a_delivery_whatever_its_trailers_say() {
+        let paths = vec![
+            "README.md".to_owned(),
+            "services/greeter/src/domain/greeting.rs".to_owned(),
+        ];
+        let classified = classify(&roles(), &code(), "*", &paths).unwrap();
+        assert!(!classified.allows(Kind::Maintenance));
+        assert_eq!(classified.only(), Some(Kind::Delivery));
+        let (path, admitted) = classified.excluding(Kind::Maintenance).unwrap();
+        assert_eq!(path, "services/greeter/src/domain/greeting.rs");
+        assert_eq!(describe(admitted), "a delivery pull request");
+    }
+
+    #[test]
+    fn a_readme_alone_leaves_the_kind_to_the_trailers() {
+        let classified = classify(&roles(), &code(), "*", &["README.md".to_owned()]).unwrap();
+        assert!(classified.allows(Kind::Maintenance));
+        assert!(classified.allows(Kind::Delivery));
+        assert_eq!(classified.only(), None);
+    }
+
+    #[test]
+    fn paths_of_two_kinds_admit_no_kind() {
+        let paths = vec![
+            "specs/001-good/spec.md".to_owned(),
+            "services/greeter/src/domain/greeting.rs".to_owned(),
+        ];
+        let classified = classify(&roles(), &code(), "001-good", &paths).unwrap();
+        assert_eq!(classified.only(), None);
+        assert!(KINDS.iter().all(|kind| !classified.allows(*kind)));
     }
 
     #[test]
