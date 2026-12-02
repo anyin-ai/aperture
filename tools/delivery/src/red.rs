@@ -1,13 +1,16 @@
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::acceptance;
 use crate::check::{self, Checker};
 use crate::error::{Error, Result};
 use crate::finding::Finding;
+use crate::git;
 use crate::lock::{self, Lock, LockedTest, Retired};
 use crate::markdown;
 use crate::repo::{self, Repo, SpecDir};
@@ -167,7 +170,62 @@ fn verdict(result: &Value, what_enters: &[String]) -> Verdict {
     }
 }
 
-pub fn run(repo: &Repo, spec: &SpecDir) -> Result<Value> {
+pub const LAUNCHER: &str = "aperture";
+
+pub struct Product {
+    root: PathBuf,
+    worktree: PathBuf,
+}
+
+impl Product {
+    pub fn at(repo: &Repo, base: &str) -> Result<Self> {
+        let digest = lock::hex(&Sha256::digest(repo.root.to_string_lossy().as_bytes()));
+        let worktree = std::env::temp_dir()
+            .join("aperture-red")
+            .join(&digest[..16]);
+        let product = Self {
+            root: repo.root.clone(),
+            worktree,
+        };
+        product.remove();
+        if let Some(parent) = product.worktree.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| Error::io(parent, &error))?;
+        }
+        let path = product.worktree.to_string_lossy().into_owned();
+        git::run(
+            &product.root,
+            &["worktree", "add", "--force", "--detach", &path, base],
+        )?;
+        Ok(product)
+    }
+
+    pub fn binary(&self) -> PathBuf {
+        self.worktree.join(LAUNCHER)
+    }
+
+    pub fn description(&self, base: &str) -> String {
+        if self.binary().is_file() {
+            format!("the product is built from {base} by its ./{LAUNCHER}")
+        } else {
+            format!("{base} has no ./{LAUNCHER}, so the tests ran with no product")
+        }
+    }
+
+    fn remove(&self) {
+        let path = self.worktree.to_string_lossy().into_owned();
+        let _ = git::run(&self.root, &["worktree", "remove", "--force", &path]);
+        let _ = std::fs::remove_dir_all(&self.worktree);
+        let _ = git::run(&self.root, &["worktree", "prune"]);
+    }
+}
+
+impl Drop for Product {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+pub fn run(repo: &Repo, spec: &SpecDir, product: &Path) -> Result<Value> {
     let acceptance = repo.path(repo::ACCEPTANCE);
     let playwright = acceptance.join("node_modules/.bin/playwright");
     if !playwright.is_file() {
@@ -191,6 +249,7 @@ pub fn run(repo: &Repo, spec: &SpecDir) -> Result<Value> {
         .current_dir(&acceptance)
         .env("PLAYWRIGHT_JSON_OUTPUT_FILE", &output)
         .env("ACCEPTANCE_SPEC", &spec.name)
+        .env("ACCEPTANCE_APERTURE", product)
         .env_remove("CI")
         .status()
         .map_err(|error| Error::new(format!("cannot run {}: {error}", playwright.display())))?;
@@ -209,6 +268,57 @@ pub struct LockResult {
     pub findings: Vec<Finding>,
     pub lock: Option<Lock>,
     pub outcomes: Vec<Outcome>,
+    pub product: Option<String>,
+}
+
+pub fn differences(committed: &Lock, proven: &Lock) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut compare = |name: &str, same: bool, detail: String| {
+        if !same {
+            fields.push(format!("{name} ({detail})"));
+        }
+    };
+    compare(
+        "version",
+        committed.version == proven.version,
+        format!("lock {}, proven {}", committed.version, proven.version),
+    );
+    compare(
+        "spec",
+        committed.spec == proven.spec,
+        format!("lock {:?}, proven {:?}", committed.spec, proven.spec),
+    );
+    compare(
+        "base",
+        committed.base == proven.base,
+        format!("lock {}, proven at {}", committed.base, proven.base),
+    );
+    compare(
+        "runner",
+        committed.runner == proven.runner,
+        format!("lock {:?}, installed {:?}", committed.runner, proven.runner),
+    );
+    compare(
+        "harness",
+        committed.harness == proven.harness,
+        "the harness files or their hashes differ".to_owned(),
+    );
+    compare(
+        "tests",
+        committed.tests == proven.tests,
+        "the test files or their hashes differ".to_owned(),
+    );
+    compare(
+        "retires",
+        committed.retires == proven.retires,
+        "the retired tests differ".to_owned(),
+    );
+    compare(
+        "support",
+        committed.support == proven.support,
+        "the support files or their hashes differ".to_owned(),
+    );
+    fields
 }
 
 pub fn lock(
@@ -228,9 +338,14 @@ pub fn lock(
             findings,
             lock: None,
             outcomes: Vec::new(),
+            product: None,
         });
     }
-    let report = run(repo, spec)?;
+    let base = git::merge_base(&repo.root, base)?;
+    let product = Product::at(repo, &base)?;
+    let described = Some(product.description(&base));
+    let report = run(repo, spec, &product.binary())?;
+    drop(product);
     for error in report
         .get("errors")
         .and_then(Value::as_array)
@@ -266,6 +381,7 @@ pub fn lock(
             findings,
             lock: None,
             outcomes,
+            product: described,
         });
     }
     let built = build(repo, &doc, &cases, base)?;
@@ -279,14 +395,17 @@ pub fn lock(
                 .at(spec.lock()),
             ),
             Some(committed) => {
-                if committed.tests != built.tests
-                    || committed.retires != built.retires
-                    || committed.harness != built.harness
-                    || committed.support != built.support
-                {
+                let differences = differences(&committed, &built);
+                if !differences.is_empty() {
                     findings.push(
-                        Finding::new(RED, "acceptance.lock does not match the tests; run `aperture dev spec lock` again")
-                            .at(spec.lock()),
+                        Finding::new(
+                            RED,
+                            format!(
+                                "acceptance.lock does not match the RED proof in {}; prove RED at the lock's base or run `aperture dev spec lock` again",
+                                differences.join(", ")
+                            ),
+                        )
+                        .at(spec.lock()),
                     );
                 }
             }
@@ -298,15 +417,11 @@ pub fn lock(
         findings,
         lock: Some(built),
         outcomes,
+        product: described,
     })
 }
 
-fn build(
-    repo: &Repo,
-    doc: &SpecDoc,
-    cases: &[acceptance::TestCase],
-    base: Option<&str>,
-) -> Result<Lock> {
+fn build(repo: &Repo, doc: &SpecDoc, cases: &[acceptance::TestCase], base: String) -> Result<Lock> {
     let mut tests = Vec::new();
     for case in cases {
         tests.push(LockedTest {
@@ -340,8 +455,6 @@ fn build(
             }),
         });
     }
-    let base = crate::git::merge_base(&repo.root, base)
-        .or_else(|_| crate::git::resolve(&repo.root, "HEAD"))?;
     Ok(Lock {
         version: 1,
         spec: doc.dir.name.clone(),
@@ -435,6 +548,124 @@ mod tests {
         assert!(!is_assertion(
             "Error: page.goto: net::ERR_CONNECTION_REFUSED"
         ));
+    }
+
+    fn locked() -> Lock {
+        Lock {
+            version: 1,
+            spec: "007-red".into(),
+            base: "a".repeat(40),
+            runner: "@playwright/test 1.65.2".into(),
+            harness: [("tests/acceptance/_harness/steps.ts".into(), "1".into())].into(),
+            tests: vec![LockedTest {
+                file: "tests/acceptance/007-red/ac-1.spec.ts".into(),
+                scenario: "@AC-1".into(),
+                sha256: "2".into(),
+            }],
+            retires: Vec::new(),
+            support: std::collections::BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn an_identical_lock_has_no_differences() {
+        assert!(differences(&locked(), &locked()).is_empty());
+    }
+
+    #[test]
+    fn every_provenance_field_is_compared() {
+        let committed = locked();
+        let mut proven = locked();
+        proven.version = 2;
+        proven.spec = "008-other".into();
+        proven.base = "b".repeat(40);
+        proven.runner = "@playwright/test 1.66.0".into();
+        let named: Vec<String> = differences(&committed, &proven)
+            .into_iter()
+            .map(|field| field.split(' ').next().unwrap().to_owned())
+            .collect();
+        assert_eq!(named, ["version", "spec", "base", "runner"]);
+        let base = &differences(&committed, &proven)[2];
+        assert!(
+            base.contains(&"a".repeat(40)) && base.contains(&"b".repeat(40)),
+            "{base}"
+        );
+    }
+
+    #[test]
+    fn content_fields_are_compared() {
+        let committed = locked();
+        let mut proven = locked();
+        proven.tests[0].sha256 = "3".into();
+        proven
+            .harness
+            .insert("tests/acceptance/_harness/cli.ts".into(), "4".into());
+        proven
+            .support
+            .insert("tests/acceptance/007-red/checkout.ts".into(), "5".into());
+        proven.retires.push(Retired {
+            scenario: "good @AC-1".into(),
+            file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
+            sha256: "6".into(),
+            replacement: None,
+        });
+        let named: Vec<String> = differences(&committed, &proven)
+            .into_iter()
+            .map(|field| field.split(' ').next().unwrap().to_owned())
+            .collect();
+        assert_eq!(named, ["harness", "tests", "retires", "support"]);
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let mut all = vec![
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@localhost",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        all.extend_from_slice(args);
+        git::run(dir, &all).unwrap().trim().to_owned()
+    }
+
+    #[test]
+    fn the_product_is_the_base_commits_launcher_and_is_removed_afterwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(root.join(LAUNCHER), "#!/bin/sh\necho base\n").unwrap();
+        git(root, &["add", "--all"]);
+        git(root, &["commit", "--quiet", "-m", "base"]);
+        let base = git(root, &["rev-parse", "HEAD"]);
+        std::fs::write(root.join(LAUNCHER), "#!/bin/sh\necho head\n").unwrap();
+        git(root, &["commit", "--quiet", "-am", "head"]);
+        let repo = Repo::new(root.to_path_buf(), None);
+        let product = Product::at(&repo, &base).unwrap();
+        let binary = product.binary();
+        assert!(!binary.starts_with(root));
+        assert_eq!(
+            std::fs::read_to_string(&binary).unwrap(),
+            "#!/bin/sh\necho base\n"
+        );
+        assert!(product.description(&base).contains("built from"));
+        drop(product);
+        assert!(!binary.exists());
+        assert!(!git(root, &["worktree", "list"]).contains("aperture-red"));
+    }
+
+    #[test]
+    fn a_base_without_a_launcher_runs_the_tests_with_no_product() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(root.join("README.md"), "x\n").unwrap();
+        git(root, &["add", "--all"]);
+        git(root, &["commit", "--quiet", "-m", "base"]);
+        let repo = Repo::new(root.to_path_buf(), None);
+        let product = Product::at(&repo, "HEAD").unwrap();
+        assert!(!product.binary().exists());
+        assert!(product.description("HEAD").contains("no product"));
     }
 
     #[test]

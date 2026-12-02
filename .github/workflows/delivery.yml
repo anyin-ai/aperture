@@ -81,6 +81,12 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.22.1
+      - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
+        if: matrix.check == 'red-proof'
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}
+          repository-cache: true
       - name: Prepare the grader's checkout
         run: |
           chmod +x "$RUNNER_TEMP/bin/grader" "$RUNNER_TEMP/bin/product"
@@ -115,8 +121,7 @@ jobs:
               pnpm --dir tests/acceptance exec playwright install --with-deps chromium
               failed=0
               for spec in $specs; do
-                if ACCEPTANCE_APERTURE="$RUNNER_TEMP/bin/product" \
-                  "${grader[@]}" dev spec lock "$spec" --base "$MERGE_BASE" --check; then
+                if "${grader[@]}" dev spec lock "$spec" --base "$MERGE_BASE" --check; then
                   continue
                 fi
                 case "$spec" in

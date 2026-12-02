@@ -33,7 +33,7 @@ pub enum Spec {
         #[arg(
             long,
             value_name = "REF",
-            help = "The base the tests are RED against [default: the merge base with main]"
+            help = "The base whose product the tests run against, built by its ./aperture [default: the merge base with main]"
         )]
         base: Option<String>,
         #[arg(
@@ -186,6 +186,9 @@ fn spec(repo: &Repo, command: Spec) -> Outcome {
         Spec::Lock { spec, base, check } => {
             let dir = repo.resolve(&spec)?;
             let result = red::lock(repo, &dir, base.as_deref(), check)?;
+            if let Some(product) = &result.product {
+                println!("{product}");
+            }
             for outcome in &result.outcomes {
                 let label = match &outcome.verdict {
                     Verdict::Red => "RED",
