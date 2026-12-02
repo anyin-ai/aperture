@@ -25,7 +25,7 @@ ADR 0003 and ADR 0004 describe a delivery pipeline: scenarios, locked acceptance
 - A pull request that touches a protected path is routed to a human, whatever its tier.
 - A required check is switched on only after its implementation is on `main`.
 
-**Bootstrap exemption.** Specs 000 (boot) and 001 (delivery tooling) are exempt from the RED gate and are read in full by a human, because the pipeline cannot grade the code that creates it. Nothing else is exempt: each still gets acceptance tests, a separate verifier session and a `verification.md`. No later spec may claim this exemption.
+**Bootstrap exemption.** Specs 000 (boot) and 001 (delivery tooling) are exempt from the RED gate and are read in full by a human, because the pipeline cannot grade the code that creates it. Nothing else is exempt: each still gets acceptance tests, a separate verifier session and a `verification.md`. In these two specs the implementer also writes the acceptance tests and creates the protected files their plans name (the CI workflow, the files in `quality/`, `tools/delivery/`, the test harness), because no test author can run anything yet and nothing protected exists. The maintainer reads every one of those files. No later spec may claim this exemption.
 
 **RED, made mechanical.** A new acceptance test is proven RED when all three hold:
 
