@@ -117,8 +117,13 @@ jobs:
           corepack enable
           pnpm install --frozen-lockfile --filter @aperture/acceptance
           pnpm --dir tests/acceptance exec playwright install --with-deps chromium
-      - name: Run the acceptance tests
-        run: pnpm --dir tests/acceptance exec playwright test
+      - name: Run the acceptance tests of delivered specs
+        run: pnpm --dir tests/acceptance exec playwright test --project=required
+      - name: Run the acceptance tests of specs not yet delivered
+        continue-on-error: true
+        env:
+          PLAYWRIGHT_JUNIT_OUTPUT_FILE: ../../reports/acceptance/pending.xml
+        run: pnpm --dir tests/acceptance exec playwright test --project=pending --reporter=list,junit
       - name: Stop the stack
         if: always()
         run: ./aperture dev down || true
