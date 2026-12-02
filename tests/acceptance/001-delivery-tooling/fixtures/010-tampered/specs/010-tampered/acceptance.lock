@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "spec": "010-tampered",
+  "base": "fixture",
+  "runner": "<computed>",
+  "harness": "<computed>",
+  "tests": [
+    {
+      "file": "tests/acceptance/010-tampered/ac-1-greeting-prints-hello.spec.ts",
+      "scenario": "@AC-1",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "retires": []
+}

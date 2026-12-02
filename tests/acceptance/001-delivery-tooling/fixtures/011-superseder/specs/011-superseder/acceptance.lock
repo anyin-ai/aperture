@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "spec": "011-superseder",
+  "base": "fixture",
+  "runner": "<computed>",
+  "harness": "<computed>",
+  "tests": [
+    {
+      "file": "tests/acceptance/011-superseder/ac-1-greeting-prints-hello-and-the-date.spec.ts",
+      "scenario": "@AC-1",
+      "sha256": "<computed>"
+    }
+  ],
+  "retires": [
+    {
+      "scenario": "good @AC-1",
+      "file": "tests/acceptance/001-good/ac-1-greeting-prints-hello.spec.ts",
+      "sha256": "<computed>",
+      "replacement": "tests/acceptance/011-superseder/ac-1-greeting-prints-hello-and-the-date.spec.ts"
+    }
+  ]
+}
