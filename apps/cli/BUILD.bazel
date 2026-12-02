@@ -4,10 +4,14 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 rust_binary(
     name = "aperture",
     srcs = glob(["src/**/*.rs"]),
+    crate_features = ["development"],
     crate_root = "src/main.rs",
     edition = "2024",
     visibility = ["//visibility:public"],
-    deps = ["//libs/rust/platform"] + all_crate_deps(normal = True),
+    deps = [
+        "//libs/rust/platform",
+        "//tools/delivery",
+    ] + all_crate_deps(normal = True),
 )
 
 rust_test(

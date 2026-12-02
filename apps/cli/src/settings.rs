@@ -3,6 +3,17 @@ use std::path::{Path, PathBuf};
 use aperture_platform::config::{ConfigError, Key, Schema, Sources};
 use serde::Deserialize;
 
+#[cfg(feature = "development")]
+pub const SCHEMA: Schema = Schema {
+    keys: &[
+        Key::plain("edge.port"),
+        Key::plain("log.level"),
+        Key::plain("delivery.tooling"),
+    ],
+    defaults: "edge:\n  port: 8080\nlog:\n  level: info\ndelivery:\n  tooling: \"\"\n",
+};
+
+#[cfg(not(feature = "development"))]
 pub const SCHEMA: Schema = Schema {
     keys: &[Key::plain("edge.port"), Key::plain("log.level")],
     defaults: "edge:\n  port: 8080\nlog:\n  level: info\n",
@@ -13,6 +24,8 @@ pub const SCHEMA: Schema = Schema {
 pub struct Settings {
     pub edge: Edge,
     pub log: Log,
+    #[cfg(feature = "development")]
+    pub delivery: Delivery,
 }
 
 #[derive(Debug, Deserialize)]
@@ -25,6 +38,13 @@ pub struct Edge {
 #[serde(deny_unknown_fields)]
 pub struct Log {
     pub level: LogLevel,
+}
+
+#[cfg(feature = "development")]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Delivery {
+    pub tooling: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]

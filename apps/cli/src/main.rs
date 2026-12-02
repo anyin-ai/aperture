@@ -1,3 +1,5 @@
+#[cfg(feature = "development")]
+mod development;
 mod settings;
 mod stack;
 
@@ -27,18 +29,51 @@ struct Cli {
     )]
     log_level: Option<String>,
 
+    #[cfg(feature = "development")]
+    #[arg(
+        long,
+        global = true,
+        value_name = "DIR",
+        help = "Checkout whose parser and rules the delivery checks use [config: delivery.tooling, env: APERTURE_DELIVERY_TOOLING]"
+    )]
+    delivery_tooling: Option<String>,
+
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    #[command(subcommand, about = "Run the local stack")]
+    #[command(subcommand, about = "Run the local stack and the delivery tools")]
     Dev(Dev),
 }
 
 #[derive(Debug, Subcommand)]
 enum Dev {
+    #[command(flatten)]
+    Stack(StackCommand),
+    #[cfg(feature = "development")]
+    #[command(subcommand, about = "Create, check and lock specs")]
+    Spec(development::Spec),
+    #[cfg(feature = "development")]
+    #[command(
+        subcommand,
+        about = "Start a role's session and check commits against the roles"
+    )]
+    Role(development::Role),
+    #[cfg(feature = "development")]
+    #[command(
+        subcommand,
+        about = "Merge the check reports into a scorecard and a review packet"
+    )]
+    Verify(development::Verify),
+    #[cfg(feature = "development")]
+    #[command(about = "Check that the tools the delivery checks need are installed and running")]
+    Doctor,
+}
+
+#[derive(Debug, Subcommand)]
+enum StackCommand {
     #[command(about = "Build the images and start every container, waiting until all are healthy")]
     Up,
     #[command(about = "Stop the local stack and remove its containers")]
@@ -85,6 +120,10 @@ fn main() -> ExitCode {
     if let Some(level) = cli.log_level {
         flags.push(("log.level", level));
     }
+    #[cfg(feature = "development")]
+    if let Some(tooling) = cli.delivery_tooling {
+        flags.push(("delivery.tooling", tooling));
+    }
     let settings = match settings::load(flags, env, file.as_deref()) {
         Ok(settings) => settings,
         Err(error) => {
@@ -93,6 +132,30 @@ fn main() -> ExitCode {
         }
     };
 
+    let Command::Dev(command) = cli.command;
+    match command {
+        Dev::Stack(command) => stack_command(command, &settings),
+        #[cfg(feature = "development")]
+        Dev::Spec(command) => development::run(
+            development::Command::Spec(command),
+            &settings.delivery.tooling,
+        ),
+        #[cfg(feature = "development")]
+        Dev::Role(command) => development::run(
+            development::Command::Role(command),
+            &settings.delivery.tooling,
+        ),
+        #[cfg(feature = "development")]
+        Dev::Verify(command) => development::run(
+            development::Command::Verify(command),
+            &settings.delivery.tooling,
+        ),
+        #[cfg(feature = "development")]
+        Dev::Doctor => development::run(development::Command::Doctor, &settings.delivery.tooling),
+    }
+}
+
+fn stack_command(command: StackCommand, settings: &settings::Settings) -> ExitCode {
     let result = std::env::current_dir()
         .map_err(|error| stack::StackError(format!("cannot read the current directory: {error}")))
         .and_then(|cwd| stack::find_root(&cwd))
@@ -102,7 +165,7 @@ fn main() -> ExitCode {
                 settings.edge.port,
                 settings.log.level >= LogLevel::Debug,
             );
-            run(&stack, cli.command)
+            run(&stack, command)
         });
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -113,12 +176,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(stack: &Stack, command: Command) -> Result<(), stack::StackError> {
+fn run(stack: &Stack, command: StackCommand) -> Result<(), stack::StackError> {
     match command {
-        Command::Dev(Dev::Up) => stack.up(),
-        Command::Dev(Dev::Down) => stack.down(),
-        Command::Dev(Dev::Logs { service, follow }) => stack.logs(service.name(), follow),
-        Command::Dev(Dev::Status) => {
+        StackCommand::Up => stack.up(),
+        StackCommand::Down => stack.down(),
+        StackCommand::Logs { service, follow } => stack.logs(service.name(), follow),
+        StackCommand::Status => {
             let statuses = stack.status()?;
             let width = statuses
                 .iter()

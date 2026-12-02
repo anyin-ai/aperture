@@ -10,7 +10,12 @@ rust-version.workspace = true
 name = "aperture"
 path = "src/main.rs"
 
+[features]
+default = ["development"]
+development = ["dep:aperture-delivery"]
+
 [dependencies]
+aperture-delivery = { workspace = true, optional = true }
 aperture-platform = { workspace = true }
 clap = { workspace = true }
 getrandom = { workspace = true }
