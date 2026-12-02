@@ -25,7 +25,7 @@ Route: **IMPL**. The failure is in product configuration code and its unit tests
 
 ## Scenario verdicts
 
-Evidence is CI run [46841476571](https://github.com/anyin-ai/aperture/actions/runs/46841476571), acceptance job [143323754972](https://github.com/anyin-ai/aperture/actions/runs/46841476571/job/143323754972), on the verified implementer commit merged with the stated base.
+Evidence is CI run [46841476571](https://github.com/anyin-ai/aperture/actions/runs/46841476571), acceptance job [143323754972](https://github.com/anyin-ai/aperture/actions/runs/46841476571/job/143323754972), on the verified implementer commit merged with the stated base. The flake repeat in CI run [46843827815](https://github.com/anyin-ai/aperture/actions/runs/46843827815), acceptance job [143330931431](https://github.com/anyin-ai/aperture/actions/runs/46843827815/job/143330931431), passed all eight scenarios again after the verifier report was added.
 
 - **@AC-1 — pass.** The command exited with status 0 and every reported Aperture container was healthy. Acceptance test passed in 3.5 minutes.
 - **@AC-2 — pass.** The page showed `Aperture` and `core-api: ok`. Acceptance test passed in 5.7 seconds.
@@ -39,6 +39,7 @@ Evidence is CI run [46841476571](https://github.com/anyin-ai/aperture/actions/ru
 ## Checks
 
 - CI: all five jobs passed: build-and-test, acceptance, compose, secret-scan and vulnerability-scan.
+- Acceptance flake repeat: 8 of 8 scenarios passed again on a fresh CI runner.
 - CI build-and-test: 14 of 14 tests passed, including Testcontainers health, architecture, lint and type checks.
 - CI secret scan: 0 verified and 0 unverified secrets in 822,729 bytes.
 - CI vulnerability scan: no issues found.
@@ -62,6 +63,5 @@ None, in the verifier's judgment. The changed hunks map to the plan's toolchains
 ## Not verified
 
 - A local clean-stack run and local Docker-based held-out probes: this verifier environment has no Docker executable or daemon.
-- A repeated acceptance flake run: pending the CI run triggered by this verification commit.
 - macOS behavior.
 - `verification.json`, mutation score and the generated scorecard, which start with spec 001.
