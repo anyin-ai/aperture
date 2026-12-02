@@ -51,6 +51,16 @@ fn output(program: &str, args: &[&str]) -> std::result::Result<String, String> {
     }
 }
 
+fn docker_server(
+    version: std::result::Result<String, String>,
+) -> std::result::Result<String, String> {
+    match version {
+        Ok(version) if !version.is_empty() => Ok(format!("server {version}")),
+        Ok(_) => Err("not running: the Docker daemon did not answer".to_owned()),
+        Err(problem) => Err(format!("not running: {problem}")),
+    }
+}
+
 fn probe(
     name: &'static str,
     result: std::result::Result<String, String>,
@@ -75,9 +85,10 @@ fn probe(
 pub fn run(repo: &Repo) -> Vec<Probe> {
     let docker = match output("docker", &["--version"]) {
         Err(problem) => Err(problem),
-        Ok(_) => output("docker", &["info", "--format", "{{.ServerVersion}}"])
-            .map(|version| format!("server {version}"))
-            .map_err(|problem| format!("not running: {problem}")),
+        Ok(_) => docker_server(output(
+            "docker",
+            &["version", "--format", "{{.Server.Version}}"],
+        )),
     };
     let bazel = output("bazel", &["--version"]).or_else(|_| output("bazelisk", &["--version"]));
     let modules = repo.tooling.join(repo::ACCEPTANCE).join("node_modules");
@@ -152,6 +163,19 @@ mod tests {
             "fail  Docker: not running: no socket\n      Fix: start Docker"
         );
         assert!(!failed.ok());
+    }
+
+    #[test]
+    fn a_docker_daemon_that_gives_no_version_is_not_running() {
+        assert_eq!(docker_server(Ok("29.1.0".into())).unwrap(), "server 29.1.0");
+        assert_eq!(
+            docker_server(Ok(String::new())).unwrap_err(),
+            "not running: the Docker daemon did not answer"
+        );
+        assert_eq!(
+            docker_server(Err("no socket".into())).unwrap_err(),
+            "not running: no socket"
+        );
     }
 
     #[test]
