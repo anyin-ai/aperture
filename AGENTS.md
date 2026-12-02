@@ -33,11 +33,11 @@ Features are delivered by separate agent sessions that hand off through files in
 | Implementer | `spec.md`, `plan.md`, acceptance tests (read-only) | Product code and its own unit/integration tests | Edit `tests/acceptance/**`, the lock, the contracts or a protected path |
 | Verifier | `spec.md` and the PR diff; not the implementer's transcript | `specs/NNN-slug/verification.md` with a verdict and evidence per `AC-n`, plus its own held-out tests | Edit product code |
 
-- **A role is a pull request.** A feature is three pull requests, merged in order: the spec, the tests, the delivery (implementer, then verifier). Each role works in its own session, in a worktree that holds only what it may read, and ends every commit with `Role`, `Session`, `Agent` and `Model` trailers. Any coding agent and any model can take any role. `quality/roles.yaml` holds the paths per role; `docs/agents/` says how to start a session.
-- **Gates:** a human approves the scenarios by merging the spec pull request. `scenario-trace` requires exactly one acceptance test per scenario and the other way around. An acceptance test is proven RED on `main` only when every Given passed and the failure is inside a Then; then it is locked. Afterwards it stays byte-identical to the lock, unless a later spec lists its scenario under Supersedes. The verifier works from a clean clone and a clean stack. It runs CI, mutation testing on changed files, the flake run and the anti-cheat scan (skip markers, test-specific branches in product code, weakened assertions) before giving its own judgment. A human merges after reading the review packet.
-- **The grader is protected.** CI builds the verification tooling from the merge base, never from the pull request. Protected paths (this file, `quality/`, `.github/`, `docs/agents/`, `docs/adr/`, `docs/glossary.md`, `tests/acceptance/`, the locks) need the maintainer's approval.
+- **A role is a pull request.** A feature is three pull requests, merged in order: the spec, the tests, the delivery (implementer, then verifier). Each role works in its own session, in a directory that holds only what it may read, and ends every commit with `Spec`, `Role`, `Session`, `Agent` and `Model` trailers. Any coding agent and any model can take any role. `quality/roles.yaml` holds the paths per role; `docs/agents/` says how to start a session.
+- **Gates:** a human approves the scenarios by merging the spec pull request. `scenario-trace` requires exactly one acceptance test per scenario and the other way around. An acceptance test is proven RED when it fails on an assertion, at the first step that needs something its spec adds, with every earlier step passing; then it is locked. Afterwards it stays byte-identical to the lock. It changes only when a later spec supersedes its scenario with a replacement test, or through a repair the maintainer accepted in `disputes.md`. Every spec, including the first two, ends with a `verification.md` from a separate verifier session. The verifier works from a clean clone and a clean stack. It runs CI, mutation testing on changed files, the flake run and the anti-cheat scan (skip markers, test-specific branches in product code, weakened assertions) before giving its own judgment. A human merges after reading the review packet.
+- **The grader is protected.** CI builds the verification tooling from the merge base, never from the pull request. Protected paths (this file, `quality/`, `.github/`, `docs/agents/`, `docs/adr/`, `docs/glossary.md`, `tools/delivery/`, `tests/acceptance/`, the locks) need the maintainer's approval.
 - **Human review, outcome first:** the verifier writes the PR description as a review packet in this order:
-  1. Outcome: what a user can do now, and for which personas.
+  1. Outcome: what a person can do now, and for which personas.
   2. Evidence per scenario: the Then line, then video, screenshots, command output or journal entries, with before and after for UI changes.
   3. Try it: commands to reach the feature as a persona.
   4. Unrequested changes: diff hunks that map to no AC.
@@ -74,6 +74,8 @@ Code carries no comment that explains, warns or justifies. Comments go stale, an
 
 Agents copy whatever is in the repository, including the expedient workaround. So rules are written to leave nothing bad to copy.
 
+- **Tests and code win over documents.** For delivered behavior, the acceptance tests, the contracts and the code are the truth. A plan, the architecture page and a delivered spec's prose record intent at the time they were written.
+
 - **A new lint rule lands with zero violations.** The same pull request fixes or deletes every existing case. No baseline or allowlist file keeps the old pattern visible.
 - **Lint messages teach.** A custom rule's message names the root cause, the fix and the ADR, and a test asserts that message. The diagnostic does the teaching a comment would have tried to do.
 - **A strict ban beats a judgment call.** Where a rule needs nuance, ban the thing and allow one visible escape hatch. The bans live in lint config, not in this file.
@@ -84,11 +86,11 @@ One order in every language, highest first: flag, then environment variable, the
 
 ## Where Code Goes
 
-- `services/` is the system. A service never imports another service. `core-api` is the only writer of Postgres, with one schema per module (ADR 0007); the other services hold no durable rows.
+- `services/` is the system. A service never imports another service. `core-api` is the only writer of Postgres, with one schema per module (ADR 0007); the other services hold no durable rows, except `notifier`'s private delivery ledger.
 - `apps/` is a product a person runs (web app, `aperture` CLI, workbench, later the macOS app). Apps depend on generated clients and `libs/`, never on a service.
 - `libs/<lang>/platform` configures adopted libraries (auth, telemetry, config, Kafka). It holds no domain code.
 - `proto/` (events) and `openapi/` (the public API) are contracts. Nothing in them depends on anything else.
-- `tools/` stays empty until there is a real internal helper.
+- `tools/delivery/` holds the delivery checks (ADR 0009). Nothing else lives in `tools/` until there is another real internal helper.
 
 Domain-driven design here is the short set: bounded contexts, `docs/glossary.md`, ports and adapters, and a domain model only in the core domain (Workspace, Brand, ProbeRun, ContentDraft). Everything else is a transaction script.
 

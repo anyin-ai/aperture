@@ -12,7 +12,7 @@ Tier 1. No sign-in, no tenancy, no data.
 
 ## Delivery
 
-This spec is under the bootstrap exemption in [ADR 0009](../../docs/adr/0009-delivery-tooling.md). It is delivered conventionally with a full human code read, because the pipeline that would grade it does not exist. Its acceptance tests are still written, one per scenario, and they stay as the regression suite. The RED gate does not apply: on an empty `main` every test fails with a setup error.
+This spec is under the bootstrap exemption in [ADR 0009](../../docs/adr/0009-delivery-tooling.md): the RED gate does not apply, because on an empty `main` every test fails with a setup error, and a human reads all of the code. Everything else applies. Its acceptance tests are written, one per scenario, and stay as the regression suite. A separate verifier session writes `verification.md`.
 
 ## Scope
 
@@ -20,7 +20,8 @@ This spec is under the bootstrap exemption in [ADR 0009](../../docs/adr/0009-del
 - Docker Compose runs Postgres, Traefik, `core-api` and the web app.
 - `core-api` answers `GET /api/v1/health`. It reports `ok` only when it can reach Postgres.
 - The web app serves one page that shows the product name and the health of `core-api`.
-- The `aperture` CLI has `dev up`, `dev down`, `dev status` and `dev logs`.
+- The `aperture` CLI has `dev up`, `dev down`, `dev status` and `dev logs`. A launcher at the repository root, `./aperture`, builds and runs it, so a clean checkout needs only Docker and the Bazel launcher. The scenarios write `aperture` for that launcher.
+- The health check of the `core-api` container does not depend on Postgres, so the edge keeps routing to it when Postgres is down.
 - CI builds and tests what a pull request affects. A pull request from a fork gets no secrets.
 
 ## Non-goals
@@ -106,6 +107,7 @@ Scenario: The health check fails when Postgres is down
   And the "postgres" container has been stopped
   When the developer requests "GET http://localhost:8080/api/v1/health"
   Then the response status is 503
+  And the response body has "status" equal to "unavailable"
 ```
 
 ## Open questions

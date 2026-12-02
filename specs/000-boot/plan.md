@@ -30,7 +30,7 @@ The config loader for each of the three languages lands here, with the rules in 
 - Format, lint and types for Java, Rust and TypeScript.
 - Secret scan and dependency vulnerability scan.
 - Dependency direction: `core-api` domain code imports no adapter; no service imports another; the web app imports no service.
-- `docker compose config` validates, and every container has a health check and a memory limit.
+- `docker compose config` validates, and every container has a health check and a memory limit. The container health check is liveness; `GET /api/v1/health` is readiness.
 - The acceptance tests in `tests/acceptance/000-boot/`.
 
 Mutation testing, the scorecard and the review packet start with spec 001.
@@ -55,5 +55,5 @@ Record each answer in the pull request description.
 4. `core-api` with the health endpoint and the Flyway baseline.
 5. The web app page.
 6. Compose and Traefik files.
-7. The CLI commands.
+7. The CLI commands and the `./aperture` launcher.
 8. The acceptance tests, one per scenario.

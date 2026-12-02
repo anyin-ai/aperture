@@ -12,7 +12,7 @@ Tier 2. This is the tooling that grades every later change.
 
 ## Delivery
 
-Under the bootstrap exemption in [ADR 0009](../../docs/adr/0009-delivery-tooling.md): delivered conventionally with a full human code read. The tooling cannot grade itself, so it is verified by tests that run it against fixture specs: a good one and one broken in each way a scenario below names.
+Under the bootstrap exemption in [ADR 0009](../../docs/adr/0009-delivery-tooling.md): the RED gate does not apply and a human reads all of the code. A separate verifier session still writes `verification.md`. The tooling cannot grade itself, so it is verified by tests that run it against fixture specs: a good one and one broken in each way a scenario below names.
 
 ## Scope
 
@@ -21,6 +21,7 @@ Under the bootstrap exemption in [ADR 0009](../../docs/adr/0009-delivery-tooling
 - `aperture dev verify spec <NNN>` with `--json` and `--packet`
 - `aperture dev doctor`
 - CI checks: `scenario-trace`, `acceptance-integrity`, the RED proof, the anti-cheat scan, `role-separation`. Each is built and run from the merge base.
+- The checks live in `tools/delivery/`, apart from product code. The shared acceptance-test harness lives in `tests/acceptance/_harness/`.
 - `quality/thresholds.yaml`, `quality/dependencies.yaml`, `quality/review-rules.yaml`, and the pull request template with the eight review-packet sections.
 - The Playwright project in `tests/acceptance/` with the Given, When, Then step markers.
 
@@ -103,11 +104,12 @@ Scenario: A test with no scenario is reported
 
 ```gherkin
 @AC-8 @persona-developer
-Scenario: Tests that fail in a Then are locked
-  Given the fixture spec "red", where every test fails inside a Then step
+Scenario: Tests that are proven RED are locked
+  Given the fixture spec "red", where every test fails on an assertion at the first step that needs something the spec adds
   When the developer runs "aperture dev spec lock red"
   Then the command exits with status 0
   And "acceptance.lock" lists each test file with its hash
+  And it records the base commit, the harness hash and the test runner version
 ```
 
 ```gherkin
@@ -122,8 +124,8 @@ Scenario: A test that already passes is not locked
 
 ```gherkin
 @AC-10 @persona-developer
-Scenario: A test that fails in a Given is not locked
-  Given the fixture spec "setup-error", where one test fails inside a Given step
+Scenario: A test that fails before reaching the spec's own behavior is not locked
+  Given the fixture spec "setup-error", where one test fails at a step that needs nothing the spec adds
   When the developer runs "aperture dev spec lock setup-error"
   Then the command exits with a non-zero status
   And the output names the test and the step that failed
@@ -140,20 +142,20 @@ Scenario: A changed locked test is reported
 
 ```gherkin
 @AC-12 @persona-developer
-Scenario: A superseding spec may change an earlier test
+Scenario: A superseding spec replaces an earlier test
   Given the fixture spec "superseder", which lists "good @AC-1" under "Supersedes"
-  And the test for "good @AC-1" has changed and both locks are rewritten
+  And it adds a replacement test and its lock records that the test for "good @AC-1" is retired
   When the developer runs "aperture dev spec check superseder"
   Then the command exits with status 0
 ```
 
 ```gherkin
 @AC-13 @persona-developer
-Scenario: A role worktree holds only what the role may read
+Scenario: A test author's directory holds only what the role may read
   Given the checkout contains "services/", "apps/" and "specs/"
   When the developer runs "aperture dev role start test-author good"
-  Then a new worktree exists that contains "specs/" and "tests/acceptance/"
-  And it contains no "services/" and no "apps/"
+  Then a new directory exists that contains "specs/" and "tests/acceptance/"
+  And it contains no "services/", no "apps/" and no git history of them
   And the output prints the line to start an agent with
 ```
 
@@ -247,8 +249,82 @@ Scenario: Doctor names what is missing
   And the output names Docker and how to fix it
 ```
 
+```gherkin
+@AC-24 @persona-developer
+Scenario: A harness error inside a Then is not RED
+  Given the fixture spec "harness-error", where one test throws inside a Then step before any assertion runs
+  When the developer runs "aperture dev spec lock harness-error"
+  Then the command exits with a non-zero status
+  And the output names the test and says the failure is not an assertion
+```
+
+```gherkin
+@AC-25 @persona-developer
+Scenario: A spec without tests passes while it is only approved
+  Given the fixture spec "approved-only", which has scenarios, no tests and no lock
+  When the developer runs "aperture dev spec check approved-only"
+  Then the command exits with status 0
+  And the output shows the state "approved"
+```
+
+```gherkin
+@AC-26 @persona-developer
+Scenario: An edited superseded test is refused
+  Given the fixture spec "superseder", which lists "good @AC-1" under "Supersedes"
+  And the earlier test for "good @AC-1" has been edited
+  When the developer runs "aperture dev spec check superseder"
+  Then the command exits with a non-zero status
+  And the output says a superseded test is replaced, not edited
+```
+
+```gherkin
+@AC-27 @persona-developer
+Scenario: A retired test stops running when its replacement is delivered
+  Given the fixture spec "superseder" is delivered and retires the test for "good @AC-1"
+  When the developer runs "aperture dev verify spec good --json"
+  Then the entry for the acceptance tests lists "good @AC-1" as retired by "superseder"
+  And the replacement test is listed as run
+```
+
+```gherkin
+@AC-28 @persona-developer
+Scenario: A repair with an accepted dispute is allowed
+  Given the fixture spec "repaired", where one locked test changed
+  And "disputes.md" has an entry for that test marked accepted
+  When the developer runs "aperture dev spec check repaired"
+  Then the command exits with status 0
+```
+
+```gherkin
+@AC-29 @persona-developer
+Scenario: A repair without an accepted dispute is refused
+  Given the fixture spec "tampered", where one locked test changed
+  And "disputes.md" has an entry for that test that is not marked accepted
+  When the developer runs "aperture dev spec check tampered"
+  Then the command exits with a non-zero status
+  And the output names the changed file and the missing acceptance
+```
+
+```gherkin
+@AC-30 @persona-developer
+Scenario: A delivery without a verification of its last commit is refused
+  Given a delivery branch whose "verification.md" names a commit before the last implementer commit
+  When the developer runs "aperture dev role check"
+  Then the command exits with a non-zero status
+  And the output names the last implementer commit as unverified
+```
+
+```gherkin
+@AC-31 @persona-developer
+Scenario: A commit for another spec is refused
+  Given a branch for the spec "good" where one commit carries "Spec: other"
+  When the developer runs "aperture dev role check"
+  Then the command exits with a non-zero status
+  And the output names the commit and both specs
+```
+
 ## Open questions
 
 1. **Where the Gherkin parser runs.** Recommendation: decide by the check in the plan. Use the Rust crate if it meets the adoption bar; otherwise the Cucumber project's parser inside the Playwright project, called by the CLI.
-2. **How a model family is known.** `role check` must map a model id to a family. Recommendation: a small table in `quality/roles.yaml` that the maintainer extends; an unknown model id fails with a message that says to add it.
+2. **How a model family is known.** `role check` must map a model id to a family. Recommendation: the `model_families` table in `quality/roles.yaml`, which the maintainer extends; an unknown model id fails with a message that says to add it.
 3. **Whether the test pull request needs a human.** Recommendation: yes, a glance and a merge, until the RED proof has been right for ten specs in a row.

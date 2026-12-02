@@ -4,5 +4,7 @@
 /docs/agents/ @astrowq
 /docs/adr/ @astrowq
 /docs/glossary.md @astrowq
+/tools/delivery/ @astrowq
 /tests/acceptance/ @astrowq
 /specs/*/acceptance.lock @astrowq
+/specs/*/disputes.md @astrowq

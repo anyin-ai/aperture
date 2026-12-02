@@ -33,7 +33,7 @@ Never change product code, acceptance tests or the spec.
 - For each failure, a route: SPEC (the scenario is wrong or unclear), TEST (the test is wrong or flaky), IMPL (the code is wrong).
 - Unrequested changes, labelled as your judgment.
 - What you could not verify. Write "none" if everything ran.
-- The commit you verified.
+- The commit you verified. It must be the last implementer commit; the check refuses a delivery without it.
 
 ## The review packet
 

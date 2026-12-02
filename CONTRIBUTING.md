@@ -12,7 +12,7 @@ Every change, from people or agents, follows the rules in [AGENTS.md](AGENTS.md)
 
 Each is written in its own session and in one role. [docs/agents](docs/agents/README.md) says how to start one and which commit trailers to add. The reasons are in [ADR 0010](docs/adr/0010-role-separation.md).
 
-Specs 000 and 001 are the exception: they create the tooling that enforces this, so they are delivered conventionally and read in full.
+Specs 000 and 001 create the tooling that enforces this, so they are exempt from one gate, the proof that tests fail first, and are read in full. They still get a separate verifier.
 
 ## Small changes
 
@@ -20,7 +20,7 @@ A fix to documentation, a typo or a dependency update that changes no behavior i
 
 ## Protected paths
 
-The files that define the rules need the maintainer's approval: `AGENTS.md`, `quality/`, `.github/`, `docs/agents/`, `docs/adr/`, `docs/glossary.md`, `tests/acceptance/` and the locks. They are listed in `.github/CODEOWNERS`.
+The files that define the rules need the maintainer's approval: `AGENTS.md`, `quality/`, `.github/`, `docs/agents/`, `docs/adr/`, `docs/glossary.md`, `tools/delivery/`, `tests/acceptance/` and the locks. They are listed in `.github/CODEOWNERS`.
 
 ## Pull requests from outside
 

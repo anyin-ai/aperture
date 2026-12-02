@@ -227,7 +227,7 @@ li{margin:4px 0}
 
 <section class="panel" id="data">
 <h2>Data model</h2>
-<p>Postgres holds entities people edit. ClickHouse holds facts. S3 holds large text. One Postgres instance; core-api connects with one role and owns one schema per module, with module boundaries enforced by Spring Modulith. No foreign key and no query crosses a schema, so a module can later move to its own service and database. Ory and Temporal each keep their own database on the same instance.</p>
+<p>Postgres holds entities people edit. ClickHouse holds facts. S3 holds large text. One Postgres instance; core-api owns one schema per module, with module boundaries enforced by Spring Modulith. A migration role owns the tables and core-api runs as a second role that cannot bypass row-level security. No foreign key and no query crosses a schema, so a module can later move to its own service and database. Ory and Temporal each keep their own database on the same instance.</p>
 <div class="note"><b>The workspace rule, precisely.</b> Every table has <code>workspace_id NOT NULL</code>, including child tables, except a named list: <code>organizations</code>, <code>organization_memberships</code>, <code>workspaces</code>, <code>identities</code>, global reference tables (<code>surfaces</code>) and framework tables. Postgres row-level security enforces it from a per-transaction setting, and a schema test asserts every non-exempt table has the policy. Queries scoped to the caller's identity (<code>/me</code>, the workspace list) are the second named exemption.</div>
 <h3>Postgres</h3>
 <div class="tw nw"><table>
@@ -441,8 +441,8 @@ li{margin:4px 0}
 <p>The scenarios are the specs. They are not repeated here.</p>
 <div class="tw"><table>
 <tr><th>Spec</th><th>Scenarios</th><th>Delivered</th></tr>
-<tr><td><a href="../specs/000-boot/spec.md">000 Boot</a></td><td>8: start, stop, status, logs, health through the edge, a taken port</td><td>Conventionally, full code read</td></tr>
-<tr><td><a href="../specs/001-delivery-tooling/spec.md">001 Delivery tooling</a></td><td>23: spec check, lock and RED proof, role worktree and role check, scorecard, packet</td><td>Conventionally, full code read</td></tr>
+<tr><td><a href="../specs/000-boot/spec.md">000 Boot</a></td><td>8: start, stop, status, logs, health through the edge, a taken port</td><td>Exempt from RED; full code read; separate verifier</td></tr>
+<tr><td><a href="../specs/001-delivery-tooling/spec.md">001 Delivery tooling</a></td><td>31: spec check, lock and RED proof, superseding and repair, role directory and role check, scorecard, packet</td><td>Conventionally, full code read</td></tr>
 <tr><td><a href="../specs/002-walking-skeleton/spec.md">002 Walking skeleton</a></td><td>18: seven personas, onboarding, rename, isolation, membership, sign-out, the command line, real sign-in</td><td>The full pipeline</td></tr>
 </table></div>
 <p>Spec 002 replaces the earlier walking-skeleton spec. For M0c only, the whole suite runs in both sign-in modes; later specs run the sign-in subset with real Kratos.</p>
@@ -461,7 +461,7 @@ li{margin:4px 0}
 <div class="tw"><table>
 <tr><th>Role</th><th>Sees</th><th>May change</th></tr>
 <tr><td>Spec author</td><td>Everything</td><td>The spec, the plan, contracts, the glossary, ADRs</td></tr>
-<tr><td>Test author</td><td>Specs, contracts, seeds, existing acceptance tests. Its worktree has no <code>services/</code>, <code>apps/</code> or <code>libs/</code>.</td><td>Acceptance tests of this spec, and the lock</td></tr>
+<tr><td>Test author</td><td>Specs, contracts, seeds, existing acceptance tests, and a running stack. Its directory is an export with no product source.</td><td>Acceptance tests of this spec, and the lock</td></tr>
 <tr><td>Implementer</td><td>Everything; acceptance tests read-only</td><td>Product code and its own tests</td></tr>
 <tr><td>Verifier</td><td>A clean clone and a clean stack; not the implementer's transcript</td><td><code>verification.md</code>, held-out tests, the review packet</td></tr>
 </table></div>
@@ -473,7 +473,9 @@ li{margin:4px 0}
 <tr><td>Tests exist and fail before the code</td><td>Enforced: the test pull request merges first</td></tr>
 <tr><td>The implementer cannot weaken a test</td><td>Enforced: any difference from <code>main</code> fails</td></tr>
 <tr><td>The implementer cannot edit the checks</td><td>Enforced: CI runs the tooling from the merge base; protected paths need the maintainer</td></tr>
-<tr><td>The test author cannot open the implementation</td><td>Enforced on the file system by a sparse worktree</td></tr>
+<tr><td>The test author cannot open the implementation</td><td>Enforced by an export: the files are not in its directory. The session's network access is the remaining gap.</td></tr>
+<tr><td>A delivery has a verification of its last commit</td><td>Enforced: the check requires it</td></tr>
+<tr><td>Protected paths need the maintainer</td><td>Enforced against other people; not against an agent using the maintainer's credentials</td></tr>
 <tr><td>Implementer and verifier are different sessions, agents or models</td><td>Recorded in trailers and checked for consistency. One git identity cannot prove it; a GitHub identity per role would, and is deferred.</td></tr>
 </table></div>
 </section>
@@ -510,6 +512,7 @@ li{margin:4px 0}
   libs/ts/ui/                     002  shadcn components
   tests/
     acceptance/NNN-slug/          one black-box test per scenario; locked
+    acceptance/_harness/          001  shared step markers; protected
     verifier/NNN-slug/            the verifier's held-out tests
     db/  deps/  load/             schema, dependency-direction and load tests
   seeds/                          002  personas.yaml; demo data from M1
@@ -519,7 +522,7 @@ li{margin:4px 0}
     ory/                          002
     connect/                      M2   Redpanda Connect pipelines
     helm/                         M6
-  tools/                          empty until there is a real internal helper</pre>
+  tools/delivery/                 001  the delivery checks; protected</pre>
 </section>
 
 <section class="panel" id="rules">
@@ -529,7 +532,7 @@ li{margin:4px 0}
 <tr><th>Rule</th><th>Problem</th><th>Fix</th></tr>
 <tr><td>Contracts first</td><td>With springdoc alone, the contract exists only after the implementer writes the controller.</td><td>The spec author writes the OpenAPI change by hand, with the required role per operation. springdoc becomes the drift check.</td></tr>
 <tr><td>RED before implementation</td><td>On an empty <code>main</code>, tests fail with a setup error.</td><td>Spec 000 is exempt, in writing.</td></tr>
-<tr><td>RED is an assertion failure</td><td>In a browser test a timeout inside an assertion looks like a setup error.</td><td>Tests mark their Given, When and Then steps. RED counts only when every Given passed and the failure is inside a Then.</td></tr>
+<tr><td>RED is an assertion failure</td><td>In a browser test a timeout inside an assertion looks like a setup error.</td><td>RED means: the test fails on an assertion, at the first step that needs something its spec adds, with every earlier step passing. A scenario about an absence carries a positive control.</td></tr>
 <tr><td>Acceptance tests are read-only</td><td>It is a CI check, not a permission: the implementer can edit the check, the thresholds or the workflow in the same pull request.</td><td>CI builds and runs the verification tooling from the merge base. Protected paths need the maintainer's approval through CODEOWNERS, and a change to them routes the pull request to a human.</td></tr>
 <tr><td>Tests stay identical to the lock</td><td>A later spec will legitimately change behavior an earlier test asserts, and there is no way to do it.</td><td>The new spec lists the scenarios it supersedes. The human approves them with the new scenarios, the test author edits the old tests and re-locks.</td></tr>
 <tr><td>New tests run 20 times before the lock</td><td>Before the lock the tests fail by design.</td><td>The flake run happens at GREEN, by the verifier.</td></tr>
@@ -565,10 +568,15 @@ li{margin:4px 0}
 <tr><td>Kratos accepts persona emails on a reserved domain without a verification step blocking sign-in.</td><td>Seed identities as already verified.</td><td>M0c</td></tr>
 <tr><td>The Rust client generator accepts the OpenAPI version we write.</td><td>Write the contract in the version it accepts.</td><td>M0c</td></tr>
 <tr><td>A maintained Rust config crate (config or confique) layers under clap and reads YAML without the banned YAML library.</td><td>Record the exception in an ADR or change the ban.</td><td>M0b</td></tr>
-<tr><td>A maintained Gherkin parser meets the adoption bar (the Rust crate, or the Cucumber project's parser inside the Playwright project).</td><td>Use the one that does; no exception ADR.</td><td>M0b</td></tr>
+<tr><td>A maintained Gherkin parser meets the adoption bar (the Rust crate, or the Cucumber project's parser inside the Playwright project).</td><td>Use the one that does. If neither does, record the exception in ADR 0009.</td><td>M0b</td></tr>
 <tr><td>The current Spring Boot and Spring Modulith releases are supported by springdoc, NullAway and PIT.</td><td>Start one minor version back.</td><td>M0a</td></tr>
 <tr><td>A Spring Boot jar built by Bazel keeps its auto-configuration, Testcontainers runs inside <code>bazel test</code>, and PIT runs from a Bazel classpath.</td><td>Record the glue we write in ADR 0009, or build Java natively and accept two dependency lists.</td><td>M0a, ADR 0001</td></tr>
 <tr><td>The CLI's snapshot and binary tests run under both Bazel and Cargo.</td><td>Run them under Cargo only and say so.</td><td>M0b</td></tr>
+<tr><td>One Oathkeeper template reads a verified email from both the Kratos session and the test issuer's token.</td><td>The template takes the claim path as a second variable.</td><td>M0c, ADR 0006</td></tr>
+<tr><td>A Rust mutation-testing tool runs on the delivery checks.</td><td>Gate that library on its tests alone.</td><td>M0b</td></tr>
+<tr><td>Pydantic AI agents run inside Temporal's Python workflow sandbox.</td><td>Run model and tool calls only in activities, with plain workflow code around them.</td><td>M1, ADR 0002</td></tr>
+<tr><td>Temporal's Protobuf converter and an encrypting payload codec work the same in the Java, Python and Go SDKs.</td><td>JSON payloads with generated types, and the codec per SDK.</td><td>M1</td></tr>
+<tr><td>Every container image we run carries a licence that ADR 0008 allows.</td><td>Replace the image or add it to the ADR's table.</td><td>Each milestone</td></tr>
 <tr><td>Spring Modulith's Kafka externalization can emit registry-framed Protobuf with CloudEvents headers.</td><td>A thin publisher behind the same registry, with an ADR.</td><td>M1, ADR 0002</td></tr>
 <tr><td>Hydra supports the device flow and the token audience an MCP client asks for.</td><td>Revisit the authorization server choice for machines.</td><td>M1 and M4</td></tr>
 <tr><td>Temporal can bound concurrency per credential and keep workspaces fair within one task queue.</td><td>A task queue per provider plus a limiter in the activity.</td><td>M1</td></tr>

@@ -1,6 +1,6 @@
 # Delivery roles
 
-A feature is delivered by four roles in separate agent sessions. The reasons are in [ADR 0003](../adr/0003-agent-delivery.md) and [ADR 0010](../adr/0010-role-separation.md). This page is how to run one.
+A feature is delivered by four roles in separate agent sessions. The reasons are in [ADR 0003](../adr/0003-agent-delivery.md), [ADR 0009](../adr/0009-delivery-tooling.md) and [ADR 0010](../adr/0010-role-separation.md). This page is how to run one.
 
 Any coding agent and any model can take any role. Nothing here depends on one agent's features.
 
@@ -23,7 +23,7 @@ Once spec 001 is delivered:
 aperture dev role start <role> <NNN>
 ```
 
-It creates a worktree that holds only what the role may read, and prints the start line. Until then, do the same by hand.
+It prepares the session's directory and prints the start line. Until then, do the same by hand.
 
 **Spec author, implementer:** a normal worktree from `main`.
 
@@ -32,14 +32,15 @@ git fetch origin
 git worktree add ../aperture-<role>-<NNN> -b <spec|impl>/<NNN-slug> origin/main
 ```
 
-**Test author:** a worktree without the implementation.
+**Test author:** a directory that holds only what the role may read, with no history of anything else. The human prepares it, starts the stack from `main` in a normal checkout, and puts a binary built from `main` on the path.
 
 ```
 git fetch origin
-git worktree add ../aperture-test-<NNN> -b test/<NNN-slug> origin/main
-cd ../aperture-test-<NNN>
-git sparse-checkout set --no-cone '/*' '!/services/' '!/apps/' '!/libs/'
+mkdir ../aperture-test-<NNN>
+git archive origin/main AGENTS.md README.md docs specs openapi quality tests/acceptance | tar -x -C ../aperture-test-<NNN>
 ```
+
+Add `proto` and `seeds` to the list once they exist. When the session ends, the human copies `tests/acceptance/<NNN-slug>/` and `specs/<NNN-slug>/acceptance.lock` from that directory into a `test/<NNN-slug>` branch and commits them with the session's trailers. Nothing else is copied.
 
 **Verifier:** a clean clone of the delivery branch, in a directory no other session has used, with a stack started from nothing.
 
@@ -58,6 +59,7 @@ Start every role in a new session. Do not paste one session's transcript into an
 Every commit made in a role ends with:
 
 ```
+Spec: <NNN>
 Role: <spec-author|test-author|implementer|verifier>
 Session: <an id unique to this agent session>
 Agent: <the coding agent>
@@ -79,7 +81,8 @@ A sensible default is the most capable model for the spec, where a mistake costs
 
 | Situation | What the role does |
 |---|---|
-| The spec is ambiguous or contradicts itself | Stops and writes the question under "Open questions" through a new spec pull request |
-| An acceptance test contradicts the spec | The implementer records it in `specs/NNN-slug/disputes.md` and stops |
+| The spec is ambiguous or contradicts itself | Stops and says so. The fix is a new spec pull request. |
+| An acceptance test contradicts its scenario | The implementer records it in `specs/NNN-slug/disputes.md` and stops. If the maintainer accepts it, the test author repairs that one test in a repair pull request. |
+| A later spec changes behavior an earlier test asserts | The spec lists the scenario under Supersedes. The test author adds a replacement; nobody edits the earlier test. |
 | A failure is not the implementer's | The verifier routes it: SPEC, TEST or IMPL |
-| A check or a threshold looks wrong | Stops and tells the human. Protected paths are changed only by the maintainer |
+| A check or a threshold looks wrong | Stops and tells the human. Protected paths are changed only by the maintainer. |

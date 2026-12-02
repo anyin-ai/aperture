@@ -14,6 +14,7 @@ servers:
     description: Local stack
 security:
   - session: []
+  - token: []
 tags:
   - name: system
   - name: identity
@@ -86,6 +87,8 @@ paths:
       summary: Create an organization. The caller becomes its owner.
       x-spec: "002"
       x-required-role: identity
+      parameters:
+        - $ref: "#/components/parameters/WriteHeader"
       requestBody:
         required: true
         content:
@@ -114,6 +117,7 @@ paths:
       x-required-role: organization:owner,admin
       parameters:
         - $ref: "#/components/parameters/OrganizationId"
+        - $ref: "#/components/parameters/WriteHeader"
       requestBody:
         required: true
         content:
@@ -122,17 +126,15 @@ paths:
               $ref: "#/components/schemas/CreateWorkspace"
       responses:
         "201":
-          description: The workspace
+          description: The workspace, with the caller's role
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Workspace"
+                $ref: "#/components/schemas/WorkspaceWithRole"
         "400":
           $ref: "#/components/responses/Invalid"
         "401":
           $ref: "#/components/responses/Unauthenticated"
-        "403":
-          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -165,6 +167,7 @@ paths:
       x-required-role: workspace:owner,admin
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
+        - $ref: "#/components/parameters/WriteHeader"
       requestBody:
         required: true
         content:
@@ -173,11 +176,11 @@ paths:
               $ref: "#/components/schemas/RenameWorkspace"
       responses:
         "200":
-          description: The renamed workspace
+          description: The renamed workspace, with the caller's role
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Workspace"
+                $ref: "#/components/schemas/WorkspaceWithRole"
         "400":
           $ref: "#/components/responses/Invalid"
         "401":
@@ -223,6 +226,7 @@ paths:
       x-required-role: workspace:owner
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
+        - $ref: "#/components/parameters/WriteHeader"
       requestBody:
         required: true
         content:
@@ -252,8 +256,23 @@ components:
       type: apiKey
       in: cookie
       name: aperture_session
-      description: The sign-in session. The edge exchanges it for a signed internal token.
+      description: The sign-in session, used by the web app. The edge exchanges it for a signed internal token.
+    token:
+      type: http
+      scheme: bearer
+      description: A bearer token, used by the command line and by API keys. The edge exchanges it for a signed internal token.
   parameters:
+    WriteHeader:
+      name: X-Aperture-Client
+      in: header
+      required: true
+      description: >-
+        Required on every operation that changes state, with any non-empty value.
+        A browser cannot add it to a cross-site form post. A request without it,
+        or with a body that is not JSON, is refused with 403.
+      schema:
+        type: string
+        minLength: 1
     OrganizationId:
       name: organizationId
       in: path
@@ -270,7 +289,7 @@ components:
         format: uuid
   responses:
     Invalid:
-      description: The request body is not valid
+      description: The request body is not valid, or no slug could be derived from the name
       content:
         application/problem+json:
           schema:
@@ -282,7 +301,7 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
     Forbidden:
-      description: The caller is a member and lacks the required role
+      description: The caller is a member and lacks the required role, or the write header is missing
       content:
         application/problem+json:
           schema:
@@ -396,11 +415,12 @@ components:
           type: string
           minLength: 1
           maxLength: 80
+          pattern: "\\S"
         slug:
           type: string
           pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
           maxLength: 40
-          description: Derived from the name when omitted
+          description: Derived from the name when omitted. The request is refused with 400 when the name yields no slug.
     CreateWorkspace:
       type: object
       required: [name]
@@ -410,11 +430,12 @@ components:
           type: string
           minLength: 1
           maxLength: 80
+          pattern: "\\S"
         slug:
           type: string
           pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
           maxLength: 40
-          description: Derived from the name when omitted
+          description: Derived from the name when omitted. The request is refused with 400 when the name yields no slug.
         default_locale:
           type: string
           default: en-US
@@ -427,6 +448,7 @@ components:
           type: string
           minLength: 1
           maxLength: 80
+          pattern: "\\S"
     AddMembership:
       type: object
       required: [identity_id, role]

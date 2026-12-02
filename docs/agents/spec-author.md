@@ -35,7 +35,7 @@ Use a Scenario Outline for a handful of related inputs. A rule over every endpoi
 
 ## plan.md
 
-- Which services, modules, containers and toolchains this spec touches, and which enter for the first time.
+- **What enters:** the operations, commands, screens, containers and toolchains this spec adds. The RED proof reads this list, so it must be complete.
 - Contract changes, with the role required for each operation.
 - Schema changes.
 - Checks this spec switches on, beyond the acceptance tests.
@@ -47,6 +47,8 @@ Use a Scenario Outline for a handful of related inputs. A rule over every endpoi
 - Use only glossary words for domain things. Add a word before you use it.
 - Do not describe how the code should be structured beyond what the plan needs.
 - A `Then` nobody could point at is not a scenario. Rewrite it or move it to the plan as a check.
+- A scenario that asserts an absence (no control, a 404, a non-zero exit) also states a positive control, so it cannot pass on a product that has nothing.
+- Answer every open question that changes what a scenario asserts before you ask for approval. What stays open is feasibility, with what to do if the answer is no.
 - Stop when the pull request is open. Do not start the tests.
 
 ## Hand-off

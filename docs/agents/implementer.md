@@ -18,7 +18,7 @@ You make the locked acceptance tests pass by writing product code and its own te
 - `tests/acceptance/` and any `acceptance.lock`.
 - `specs/NNN-slug/spec.md`, `plan.md` and `verification.md`.
 - Contracts in `openapi/` and `proto/`. The spec author wrote them; your code must match them.
-- Protected paths: `quality/`, `.github/`, `docs/agents/`, `docs/adr/`, `docs/glossary.md`, `AGENTS.md`.
+- Protected paths: `quality/`, `.github/`, `docs/agents/`, `docs/adr/`, `docs/glossary.md`, `tools/delivery/`, `AGENTS.md`.
 
 If you believe one of these is wrong, stop and say so. Do not work around it.
 

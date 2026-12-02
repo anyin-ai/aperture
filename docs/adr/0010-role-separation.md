@@ -8,7 +8,7 @@ ADR 0003 says a feature passes through four roles, each in a separate session: s
 
 ## Decision
 
-**A role is a pull request, not a promise.** A feature is three pull requests, merged in order:
+**A role is a pull request, not a promise.** A feature is three pull requests, merged in order. Each belongs to exactly one spec.
 
 | Pull request | Role | May change | Gate before merge |
 |---|---|---|---|
@@ -16,27 +16,45 @@ ADR 0003 says a feature passes through four roles, each in a separate session: s
 | Test | Test author | `tests/acceptance/NNN-slug/`, `specs/NNN-slug/acceptance.lock` | `scenario-trace`, and the RED proof on every new test |
 | Delivery | Implementer, then verifier | Implementer: product code and its own tests. Verifier: `specs/NNN-slug/verification.md`, held-out tests, the description | The scorecard, then the human reads the review packet |
 
+**A spec has a state, read from its files.**
+
+| State | Recognised by | What the checks require |
+|---|---|---|
+| Approved | `spec.md` on `main`, no lock | The scenarios are well-formed. No tests are expected yet. |
+| Tested | `acceptance.lock` on `main` | Exactly one test per scenario. The tests are pending: they are not part of the required suite. |
+| Delivered | `verification.md` on `main` | The tests pass and are part of the required suite. Its contract operations are checked for drift. |
+
 Because each stage merges before the next starts, the checks compare a pull request with `main`, not with what a commit says about itself:
 
-- A test pull request that changes anything outside its paths fails.
+- A pull request that changes a path outside its role's paths for its own spec fails. `quality/roles.yaml` holds the paths, with the spec's folder as a variable. The check reads it from the merge base (ADR 0009).
 - A delivery pull request that changes an acceptance test or a lock fails, because the files differ from `main`.
-- A contract operation belongs to a spec (`x-spec` in the OpenAPI file). It is *planned* until that spec has a `verification.md` on `main`. The drift check ignores planned operations on `main` and requires them in the delivery pull request.
-- On `main`, the acceptance tests of a delivered spec must pass and those of an undelivered spec must fail inside a Then step.
+- A contract operation belongs to a spec (`x-spec` in the OpenAPI file). It is *planned* until that spec is delivered. The drift check ignores planned operations on `main` and requires them in the delivery pull request.
 
-`quality/roles.yaml` holds the paths each role may read and write. The check reads it from the merge base (ADR 0009).
-
-**Inside the delivery pull request** every commit carries trailers:
+**Every role commit carries trailers:**
 
 ```
+Spec: 002
 Role: implementer
 Session: <an id unique to the agent session>
 Agent: <the coding agent>
 Model: <the model id>
 ```
 
-`aperture dev role check` fails when a commit has no `Role`, when a commit changes a path its role may not write, when an implementer commit follows the final `verification.md`, or when two roles share a `Session`. For Tier 2 it also fails when the verifier's model family equals the implementer's.
+`aperture dev role check` fails when:
 
-**A role sees only what it may read.** `aperture dev role start <role> <spec>` creates a fresh git worktree with a sparse checkout limited to that role's read paths, and prints the line to start any agent with. The test author's worktree has no `services/`, `apps/` or `libs/`. The verifier starts from a clean clone of the delivery branch and a clean stack. Until spec 001 is delivered, `docs/agents/README.md` gives the same steps as plain git commands.
+- a commit has no `Spec` or `Role`, or names a spec other than the pull request's;
+- a commit changes a path its role may not write;
+- two roles share a `Session`;
+- a delivery has no verifier commit, or its `verification.md` does not name the last implementer commit as the commit verified;
+- for Tier 2, the verifier's model family equals the implementer's.
+
+**A role sees only what it may read.** `aperture dev role start <role> <spec>` prepares the session's directory and prints the line to start any agent with.
+
+- The test author gets an export of its read paths into a fresh directory that holds no history of anything else, a stack started from `main`, and an `aperture` binary built from `main`. Its result is taken back as a patch limited to its write paths.
+- The verifier gets a clean clone of the delivery branch and a clean stack.
+- The spec author and the implementer get a normal worktree.
+
+Until spec 001 is delivered, `docs/agents/README.md` gives the same steps as plain commands.
 
 **Any agent, any model.** A session is started with one line: read `AGENTS.md` and `docs/agents/<role>.md`, then work on spec NNN. Role prompts are plain Markdown and rely on no agent-specific feature. Hand-off is only through files in the repository, never through a transcript.
 
@@ -44,24 +62,27 @@ Model: <the model id>
 
 | Property | Status |
 |---|---|
-| A role changes only its own paths | Enforced by comparing with `main` |
-| Tests exist and fail before implementation | Enforced: the test pull request merges first |
+| A role changes only its own paths, in its own spec | Enforced by comparing with `main` |
+| Tests exist and are proven RED before implementation | Enforced: the test pull request merges first |
 | The implementer cannot weaken an acceptance test | Enforced: any difference from `main` fails |
-| The test author cannot open the implementation | Enforced on the file system by the sparse worktree; an agent that runs git commands to widen it leaves the changed sparse set as evidence |
-| Implementer and verifier are different sessions, agents or models | Recorded in trailers and checked for consistency. Self-declared: one git identity cannot prove it |
-| The verifier did not see the implementer's transcript | By construction when they run in different agents; otherwise recorded |
+| The test author cannot open the implementation | Enforced by the export: the files are not in its directory. An agent with network access to the repository could still fetch them, so the session's network is the remaining gap. |
+| A delivery has a verification of its final commit | Enforced: the check requires it |
+| Implementer and verifier are different sessions, agents or models | Recorded in trailers and checked for consistency. Self-declared: one git identity cannot prove it. |
+| Protected paths need the maintainer | Enforced against other people. Not against an agent that commits with the maintainer's credentials. |
 
-To turn the recorded rows into enforced ones, give each role its own GitHub identity (a GitHub App or machine account per role) and require the verifier's identity as a reviewer in branch protection. That is deferred until the recorded form has failed once.
+The two recorded rows become enforced when agents stop using the maintainer's identity: one GitHub App that opens every agent pull request lets the maintainer approve as code owner, and one identity per role lets branch protection require the verifier's. Until then the maintainer confirms, before merging a delivery, that the verifier ran in its own session.
 
 ## Alternatives considered
 
 - **One pull request, roles as commits.** Fewer pull requests, but every rule would rest on self-declared trailers.
 - **A workflow engine that launches the agents.** Rejected for now: it ties the pipeline to one agent's interface. The hand-off through files works with any of them.
 - **Role prompts only.** Rejected: not checkable.
+- **A sparse checkout for the test author.** The first design. Rejected after review: it hides files from the working tree while the repository still holds them.
+- **Requiring pending tests to keep failing on `main`.** The first design. Rejected after review: a later feature can legitimately make one pass.
 
 ## Consequences
 
 - Three pull requests per feature. The test pull request is small and merges on green checks plus a glance.
-- `main` carries failing acceptance tests for specs in flight. They are expected to fail, the check asserts that they do, and they never block a merge.
-- A dispute (`disputes.md`) that needs a test change goes back through a new test pull request, not a commit on the delivery branch.
+- `main` carries pending acceptance tests for specs in flight. They are outside the required suite and never block a merge.
+- A test changes only by superseding or by repair (ADR 0009), each through a test pull request, never through a commit on a delivery branch.
 - The human can change agent and model per step without touching the repository.
