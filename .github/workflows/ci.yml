@@ -82,3 +82,19 @@ jobs:
             maven_install.json > "$RUNNER_TEMP/maven/gradle.lockfile"
           "$RUNNER_TEMP/osv-scanner" scan source \
             -L Cargo.lock -L pnpm-lock.yaml -L "$RUNNER_TEMP/maven/gradle.lockfile"
+
+  compose:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Validate the Compose file
+        run: |
+          docker compose -f deploy/compose/compose.yaml --env-file deploy/config/example.env \
+            config --format json > "$RUNNER_TEMP/compose.json"
+          missing=$(jq -r '.services | to_entries[]
+            | select(.value.healthcheck == null or .value.healthcheck.disable == true or .value.mem_limit == null)
+            | .key' "$RUNNER_TEMP/compose.json")
+          if [ -n "$missing" ]; then
+            echo "::error::Every container needs a health check and a memory limit. Missing on: $missing"
+            exit 1
+          fi
