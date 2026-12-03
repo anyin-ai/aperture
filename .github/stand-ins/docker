@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+log="${STAND_IN_LOG:?set STAND_IN_LOG to the file this stand-in records its calls in}"
+
+case "$(uname -m)" in
+  arm64 | aarch64) expected=linux/arm64 ;;
+  *) expected=linux/amd64 ;;
+esac
+
+if [ "${1:-}" = compose ]; then
+  echo "compose ${*:2}" >> "$log"
+  exit 0
+fi
+
+if [ "$*" != "load --input /dev/stdin" ]; then
+  echo "stand-in docker: unsupported command: $*" >&2
+  exit 2
+fi
+
+archive="$(mktemp)"
+trap 'rm -f "$archive"' EXIT
+cat > "$archive"
+manifest="$(tar -xOf "$archive" manifest.json)"
+tags="$(jq -r '.[0].RepoTags | join(" ")' <<< "$manifest")"
+platform="$(tar -xOf "$archive" "$(jq -r '.[0].Config' <<< "$manifest")" | jq -r '.os + "/" + .architecture')"
+if [ "$platform" != "$expected" ]; then
+  echo "stand-in docker: $tags is $platform, expected $expected" >&2
+  exit 1
+fi
+for layer in $(jq -r '.[0].Layers[]' <<< "$manifest"); do
+  host_files="$(tar -xOf "$archive" "$layer" | tar -tf - | grep -i -E 'darwin[-_](arm64|aarch64|amd64|x64|x86_64)' || true)"
+  if [ -n "$host_files" ]; then
+    echo "stand-in docker: $tags contains files built for macOS:" >&2
+    echo "$host_files" | head -5 >&2
+    exit 1
+  fi
+done
+echo "load $tags" >> "$log"
+echo "Loaded image: $tags ($platform)"
