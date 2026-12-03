@@ -86,6 +86,10 @@ Scenario: The command line signs in as a persona with real sign-in
   And the output shows the workspace "Acme Shop" with the role "viewer"
 ```
 
+## Decisions recorded here
+
+- **An unconfirmed email cannot sign in.** AC-4 asserts it. Invitations match on a verified email, so an unverified identity must not reach the API.
+
 ## Open questions
 
-1. **Whether an unconfirmed email may sign in at all.** AC-4 says no. Recommendation: keep it, because invitations match on a verified email.
+None.
