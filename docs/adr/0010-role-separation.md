@@ -71,9 +71,11 @@ Until spec 001 is delivered, `docs/agents/README.md` gives the same steps as pla
 | The test author cannot open the implementation | Enforced by the export: the files are not in its directory. An agent with network access to the repository could still fetch them, so the session's network is the remaining gap. |
 | A delivery has a verification of its final commit | Enforced: the check requires it |
 | Implementer and verifier are different sessions, agents or models | Recorded in trailers and checked for consistency. Self-declared: one git identity cannot prove it. |
-| Protected paths need the maintainer | Enforced against other people. Not against an agent that commits with the maintainer's credentials. |
+| Protected paths need the maintainer | Enforced: agents open pull requests as the GitHub App, so the maintainer approves as code owner and no agent can approve or merge its own change. This holds only while agent sessions do not hold the maintainer's login. |
 
-The two recorded rows become enforced when agents stop using the maintainer's identity: one GitHub App that opens every agent pull request lets the maintainer approve as code owner, and one identity per role lets branch protection require the verifier's. Until then the maintainer confirms, before merging a delivery, that the verifier ran in its own session.
+**Agents act as a GitHub App.** Every agent session pushes and opens pull requests as the organization's GitHub App `anyin-dev`, with a one-hour token limited to this repository. The App may write contents, pull requests and workflows, and nothing else. The maintainer's account approves and merges. GitHub refuses an approval from a pull request's author, so the code-owner review is a real second identity.
+
+One App serves every role, so the implementer and the verifier still share an identity. That row stays recorded: the maintainer confirms, before merging a delivery, that the verifier ran in its own session. It becomes enforced with one App per role, which is only worth doing once the two roles run in environments that each hold one key.
 
 ## Alternatives considered
 

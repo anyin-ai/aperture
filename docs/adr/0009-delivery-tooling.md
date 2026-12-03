@@ -63,4 +63,4 @@ No maintained tool was found that merges JUnit, SARIF and mutation reports again
 
 - The tooling is Tier 2 by definition: a change to it always gets a human code read.
 - Until spec 001 is delivered, the gates are followed by hand and checked by the maintainer.
-- Code-owner approval binds other people. It cannot bind an agent that commits with the maintainer's own credentials; ADR 0010 says what closes that.
+- Code-owner approval binds an agent only when the agent is not the maintainer. Agents therefore act as a GitHub App (ADR 0010).
