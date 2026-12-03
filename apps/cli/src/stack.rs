@@ -73,7 +73,7 @@ impl Stack {
         self.ensure_env_file()?;
         for target in IMAGES {
             let mut bazel = Command::new("bazel");
-            bazel.arg("run").args(platform_flags()).arg(target);
+            bazel.arg("run").arg(target);
             self.run(bazel, "bazel run")?;
         }
         let mut up = self.compose();
@@ -207,18 +207,6 @@ impl Stack {
             );
         }
     }
-}
-
-fn platform_flags() -> Vec<String> {
-    if cfg!(target_os = "linux") {
-        return Vec::new();
-    }
-    let arch = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "amd64"
-    };
-    vec![format!("--platforms=//platforms:linux_{arch}")]
 }
 
 fn parse_ps(output: &str) -> Result<Vec<PsEntry>> {
