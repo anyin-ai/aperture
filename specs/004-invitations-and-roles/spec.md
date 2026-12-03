@@ -179,7 +179,8 @@ Scenario: A member of one organization cannot see another's workspace
 
 - **Consent.** A person joins a workspace only by accepting an invitation, or by creating the workspace. No operation adds a member directly.
 - **Who an invitation is for.** The signed-in identity whose verified email equals the invited email. Creating an invitation answers the same way whether or not that email has an account.
+- **How long an invitation lasts.** Fourteen days. No scenario depends on it; an expired invitation is refused like one that does not exist.
 
 ## Open questions
 
-1. **How long an invitation lasts.** Recommendation: fourteen days. No scenario depends on it; an expired invitation is refused like one that does not exist.
+None.
