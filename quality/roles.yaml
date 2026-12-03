@@ -1,0 +1,117 @@
+version: 1
+
+spec_variable: "{spec} is the folder name of the one spec a pull request belongs to, for example 002-sign-in"
+
+pull_requests:
+  spec:
+    roles: [spec-author]
+    gate: human-approves-scenarios
+  test:
+    roles: [test-author]
+    gate: scenario-trace-and-red-proof
+  delivery:
+    roles: [implementer, verifier]
+    gate: scorecard-and-review-packet
+  maintenance:
+    tier: 0
+    roles: [maintainer]
+    gate: checks-pass-and-maintainer-reads-the-outcome
+    spec: none
+
+protected_paths:
+  - AGENTS.md
+  - .github/**
+  - quality/**
+  - docs/agents/**
+  - docs/adr/**
+  - docs/glossary.md
+  - tools/delivery/**
+  - tests/acceptance/**
+  - specs/*/acceptance.lock
+
+roles:
+  spec-author:
+    reads:
+      - "**"
+    writes:
+      - specs/{spec}/spec.md
+      - specs/{spec}/plan.md
+      - docs/glossary.md
+      - docs/adr/**
+      - openapi/**
+      - proto/**
+
+  test-author:
+    reads:
+      - AGENTS.md
+      - README.md
+      - docs/**
+      - specs/**
+      - openapi/**
+      - proto/**
+      - seeds/**
+      - quality/**
+      - tests/acceptance/**
+    writes:
+      - tests/acceptance/{spec}/**
+      - specs/{spec}/acceptance.lock
+    may_also_write:
+      - when: the spec lists a scenario under Supersedes
+        paths: the retiring entry in specs/{spec}/acceptance.lock only
+      - when: a disputes.md entry is marked accepted by the maintainer
+        paths: the one disputed test and its lock entry
+
+  implementer:
+    reads:
+      - "**"
+    writes:
+      - "**"
+    never_writes:
+      - protected_paths
+      - specs/*/spec.md
+      - specs/*/plan.md
+      - specs/*/verification.md
+      - tests/verifier/**
+      - openapi/**
+      - proto/**
+    may_also_write:
+      - when: an acceptance test contradicts its scenario
+        paths: specs/{spec}/disputes.md
+
+  verifier:
+    reads:
+      - "**"
+    writes:
+      - specs/{spec}/verification.md
+      - tests/verifier/{spec}/**
+
+  maintainer:
+    reads:
+      - "**"
+    writes:
+      - "**"
+    never_writes:
+      - specs/*/spec.md
+      - specs/*/acceptance.lock
+      - specs/*/verification.md
+      - tests/acceptance/**
+      - tests/verifier/**
+      - openapi/**
+      - proto/**
+    only_when: the change alters nothing a scenario asserts
+
+commit_trailers:
+  required: [Spec, Role, Session, Agent, Model]
+  maintenance_required: [Role]
+
+session_rules:
+  - id: one-spec-per-pull-request
+    rule: every role commit names the pull request's spec
+  - id: one-role-per-session
+    rule: no two roles in one feature share a Session trailer
+  - id: verification-of-the-final-commit
+    rule: a delivery has a verifier commit, and verification.md names the last implementer commit
+  - id: tier-2-model-family
+    rule: for a Tier 2 spec the verifier's model family differs from the implementer's
+
+model_families: {}

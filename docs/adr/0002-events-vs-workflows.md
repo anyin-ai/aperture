@@ -8,13 +8,14 @@ Aperture has two kinds of activity. High-volume facts (web beacons, crawler hits
 
 ## Decision
 
-- Facts stream through Redpanda as CloudEvents in the Protobuf format, are processed by Kafka Streams and loaded into ClickHouse by Redpanda Connect. No workflow per event.
+- Facts stream through Redpanda as CloudEvents in the Kafka binary mode: attributes travel as `ce_*` headers and the record value is the registry-framed Protobuf payload. Kafka Streams removes duplicates by event id, and Redpanda Connect loads ClickHouse. No workflow per event.
 - Goal-directed work is a Temporal workflow. Agents run inside workflows with Pydantic AI; model and tool calls are activities.
-- Services publish domain events at workflow boundaries: `core-api` through Spring Modulith's event publication registry and Kafka externalization, workers through an idempotent producer with a deterministic event id.
-- Every event and every domain row carries `workspace_id`.
+- `core-api` publishes domain events through Spring Modulith's event publication registry, which is the outbox. Workers publish nothing: they return results to `core-api` (ADR 0007). Each topic has one producer, and `core-api` consumes none, so the topic graph has no cycle. Domain events are kept for a period; state topics are compacted and keyed by entity id.
+- Every event carries the workspace as the attribute `workspaceid`. The rule for rows is in ADR 0005.
 
 ## Consequences
 
 - Retries, fan-in, schedules and human waits are adopted from Temporal instead of hand-built sagas.
 - Workflow code must stay deterministic; replay tests against checked-in histories run on every pull request.
-- Consumers must tolerate duplicate delivery; a double-delivery test runs against every consumer.
+- Consumers must tolerate duplicate and out-of-order delivery; a test delivers every event twice and out of order to every consumer. Each consumer has a dead-letter policy.
+- The first version used the CloudEvents structured Protobuf format, which gives the schema registry one envelope schema for every topic. Amended on 1 Dec 2026.
