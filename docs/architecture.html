@@ -480,7 +480,7 @@ li{margin:4px 0}
 <tr><td>The implementer cannot edit the checks</td><td>Enforced: CI runs the tooling from the merge base; protected paths need the maintainer</td></tr>
 <tr><td>The test author cannot open the implementation</td><td>Enforced by an export: the files are not in its directory. The session's network access is the remaining gap.</td></tr>
 <tr><td>A delivery has a verification of its last commit</td><td>Enforced: the check requires it</td></tr>
-<tr><td>Protected paths need the maintainer</td><td>Enforced against other people; not against an agent using the maintainer's credentials</td></tr>
+<tr><td>Protected paths need the maintainer</td><td>Enforced: agents open pull requests as a GitHub App, so the maintainer approves as code owner</td></tr>
 <tr><td>Implementer and verifier are different sessions, agents or models</td><td>Recorded in trailers and checked for consistency. One git identity cannot prove it; a GitHub identity per role would, and is deferred.</td></tr>
 </table></div>
 </section>
