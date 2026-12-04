@@ -28,6 +28,11 @@ test("@AC-7 a taken port is named", async () => {
     await test.step("And the output names port 8080", () => {
       expect(up.output).toMatch(/\bport 8080\b/);
     });
+
+    await test.step('And the output says another port can be chosen with "--edge-port" or "APERTURE_EDGE_PORT"', () => {
+      expect(up.output).toContain("--edge-port");
+      expect(up.output).toContain("APERTURE_EDGE_PORT");
+    });
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
