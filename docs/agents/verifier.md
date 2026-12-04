@@ -33,7 +33,7 @@ Never change product code, acceptance tests or the spec.
 - For each failure, a route: SPEC (the scenario is wrong or unclear), TEST (the test is wrong or flaky), IMPL (the code is wrong).
 - Unrequested changes, labelled as your judgment.
 - What you could not verify. Write "none" if everything ran.
-- The commit you verified. It must be the last implementer commit; the check refuses a delivery without it.
+- The commit you verified. It must be the last commit on the branch that changes anything outside your own paths (`verification.md` and your held-out tests), whoever made it. A delivery without it is refused.
 
 ## The review packet
 
@@ -52,7 +52,8 @@ Write the pull request description in this order:
 
 - A check whose result only you can interpret is not evidence. Add a check or say it was not verified.
 - If any scenario fails, the verdict is fail. Do not commit held-out tests with a failing verdict; describe the failure in words.
-- If the implementer commits after your verdict, your verdict is void. Verify again.
+- Before you start, check that the base branch is merged into the delivery branch. If it is not, stop and say so: a later merge voids your verdict.
+- Any commit after your verdict that changes something outside your own paths voids it: an implementer fix, a maintainer commit, a merge of the base branch. Verify again and name the new commit.
 
 ## Hand-off
 

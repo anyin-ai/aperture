@@ -77,6 +77,29 @@ The repository does not fix them. Two rules do:
 
 A sensible default is the most capable model for the spec, where a mistake costs the most, and a fast model for the implementation, where the tests catch mistakes.
 
+## Before merging a delivery
+
+The maintainer checks these by hand until a check does it. Spec 001's `role check` covers the first three for implementer commits only.
+
+1. `specs/<NNN-slug>/verification.md` exists and its verdict is pass for every scenario.
+2. The commit it names as verified is the last commit that changes anything outside the verifier's paths. This command must print nothing:
+
+   ```
+   git log --format='%h %s' <verified-commit>..HEAD -- . ':!specs/<NNN-slug>/verification.md' ':!tests/verifier/<NNN-slug>'
+   ```
+
+   A merge of the base branch counts. If it brought changes in, it is listed by:
+
+   ```
+   git log --merges --format='%h %s' <verified-commit>..HEAD
+   ```
+
+3. The verifier's commits carry a `Session` no other role of this spec uses, and for Tier 2 a model of another family than the implementer's.
+4. The pull request description is the review packet and names the same verified commit as `verification.md`.
+5. The spec on the branch equals the spec on `main`: every Then line of every scenario has a step in its test.
+
+If any of these fails, the delivery goes back: to the implementer for a missing step, to the verifier for a stale verdict.
+
 ## When a role is stuck
 
 | Situation | What the role does |
