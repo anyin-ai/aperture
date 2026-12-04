@@ -48,7 +48,7 @@ Model: <the model id>
 - a maintenance pull request touches a path Tier 0 may not;
 - a commit changes a path its role may not write;
 - two roles share a `Session`;
-- a delivery has no verifier commit, or its `verification.md` does not name the last implementer commit as the commit verified;
+- a delivery has no verifier commit, or its `verification.md` does not name, as the commit verified, the last commit that changes anything outside the verifier's own paths. Who made that commit and which role it carries do not matter: an implementer fix, a maintainer commit and a merge of the base branch all change what is delivered;
 - for Tier 2, the verifier's model family equals the implementer's.
 
 **A role sees only what it may read.** `aperture dev role start <role> <spec>` prepares the session's directory and prints the line to start any agent with.
@@ -91,3 +91,5 @@ One App serves every role, so the implementer and the verifier still share an id
 - `main` carries pending acceptance tests for specs in flight. They are outside the required suite and never block a merge.
 - A test changes only by superseding or by repair (ADR 0009), each through a test pull request, never through a commit on a delivery branch.
 - The human can change agent and model per step without touching the repository.
+- A verification is void as soon as the delivery changes, so the base branch is merged in before the verifier starts, not after.
+- The first delivery (spec 000) showed why the rule names every commit and not only the implementer's: after its verification, two implementer fixes, a maintainer commit to the CI workflow and a merge of the base branch all landed. Spec 001's `@AC-30` asserts the narrower rule, "the last implementer commit". Until a later spec supersedes that scenario, the maintainer checks the wider rule by hand with the list in `docs/agents/README.md`.
