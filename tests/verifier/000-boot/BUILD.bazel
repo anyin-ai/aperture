@@ -1,0 +1,8 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+sh_test(
+    name = "cli_boundaries_test",
+    srcs = ["cli-boundaries.sh"],
+    args = ["$(location //apps/cli:aperture)"],
+    data = ["//apps/cli:aperture"],
+)

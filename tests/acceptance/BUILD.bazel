@@ -1,0 +1,36 @@
+load("@npm//:defs.bzl", "npm_link_all_packages")
+load("@npm//tests/acceptance:eslint/package_json.bzl", eslint_bin = "bin")
+load("@npm//tests/acceptance:typescript/package_json.bzl", typescript_bin = "bin")
+
+npm_link_all_packages(name = "node_modules")
+
+SRCS = ["playwright.config.ts"] + glob(["*/**/*.ts"])
+
+eslint_bin.eslint_test(
+    name = "lint",
+    size = "small",
+    args = ["."],
+    chdir = package_name(),
+    data = SRCS + [
+        "//:eslintrc",
+        ":node_modules/@types/node",
+    ],
+)
+
+typescript_bin.tsc_test(
+    name = "typecheck",
+    size = "small",
+    args = [
+        "--noEmit",
+        "-p",
+        "tsconfig.json",
+    ],
+    chdir = package_name(),
+    data = SRCS + [
+        "package.json",
+        "tsconfig.json",
+        "//:tsconfig_base",
+        ":node_modules/@playwright/test",
+        ":node_modules/@types/node",
+    ],
+)

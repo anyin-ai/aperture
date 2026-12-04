@@ -1,0 +1,12 @@
+load("@rules_java//java:defs.bzl", "java_binary")
+load("//:java.bzl", "JAVACOPTS", "JAVA_PLUGINS")
+
+java_binary(
+    name = "repackage",
+    srcs = ["src/main/java/ai/anyin/aperture/tools/springboot/Repackage.java"],
+    javacopts = JAVACOPTS,
+    main_class = "ai.anyin.aperture.tools.springboot.Repackage",
+    plugins = JAVA_PLUGINS,
+    visibility = ["//visibility:public"],
+    deps = ["@maven//:org_springframework_boot_spring_boot_loader_tools"],
+)

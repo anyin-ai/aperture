@@ -1,0 +1,5 @@
+pnpm-lock.yaml
+maven_install.json
+Cargo.lock
+bazel-*
+docs/architecture.html
