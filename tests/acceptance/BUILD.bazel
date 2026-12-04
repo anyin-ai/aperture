@@ -4,7 +4,10 @@ load("@npm//tests/acceptance:typescript/package_json.bzl", typescript_bin = "bin
 
 npm_link_all_packages(name = "node_modules")
 
-SRCS = ["playwright.config.ts"] + glob(["*/**/*.ts"])
+SRCS = ["playwright.config.ts"] + glob(
+    ["*/**/*.ts"],
+    exclude = ["*/fixtures/**"],
+)
 
 eslint_bin.eslint_test(
     name = "lint",

@@ -1,0 +1,228 @@
+use std::fmt::Write as _;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::error::{Error, Result};
+use crate::git;
+use crate::markdown;
+use crate::repo::{Repo, SpecDir};
+use crate::rules::{Globs, ReviewRules};
+use crate::spec::SpecDoc;
+use crate::verify::{self, Scorecard, Status};
+
+static NUMBERED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(\d+)\.\s+([^:]+):").unwrap());
+
+pub fn sections(agents: &str) -> Result<Vec<String>> {
+    let lines: Vec<&str> = agents.lines().collect();
+    let titles = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.to_lowercase().contains("review packet"))
+        .map(|(start, _)| numbered_list(&lines[start + 1..]))
+        .find(|titles| !titles.is_empty())
+        .unwrap_or_default();
+    if titles.len() != 8 {
+        return Err(Error::new(format!(
+            "AGENTS.md lists {} review-packet sections after \"review packet\"; the packet needs eight",
+            titles.len()
+        )));
+    }
+    Ok(titles)
+}
+
+fn numbered_list(lines: &[&str]) -> Vec<String> {
+    let mut titles = Vec::new();
+    for line in lines {
+        match NUMBERED.captures(line) {
+            Some(captures) if captures[1].parse::<usize>().ok() == Some(titles.len() + 1) => {
+                titles.push(captures[2].trim().to_owned());
+            }
+            _ if titles.is_empty() && line.trim().is_empty() => {}
+            _ => break,
+        }
+    }
+    titles
+}
+
+fn is_none(text: &str) -> bool {
+    let trimmed = text.trim().trim_end_matches('.').trim().to_lowercase();
+    trimmed.is_empty() || trimmed == "none"
+}
+
+pub fn render(repo: &Repo, spec: &SpecDir, scorecard: &Scorecard, base: &str) -> Result<String> {
+    let titles = sections(&crate::error::read(&repo.path("AGENTS.md"))?)?;
+    let doc = SpecDoc::load(repo, spec)?;
+    let verification_path = repo.path(&spec.verification());
+    let verification = verification_path
+        .is_file()
+        .then(|| crate::error::read(&verification_path))
+        .transpose()?
+        .unwrap_or_default();
+    let written = |title: &str| {
+        markdown::section(&verification, title)
+            .map(|section| section.body.trim().to_owned())
+            .filter(|body| !body.is_empty())
+    };
+    let mut out = format!("# Review packet: spec {}\n", spec.name);
+    for (index, title) in titles.iter().enumerate() {
+        let _ = write!(out, "\n## {}. {title}\n\n", index + 1);
+        let body = match index {
+            0 => outcome(&doc, written(title)),
+            1 => evidence(&doc, scorecard, written(title)),
+            2 => written(title).unwrap_or_else(|| {
+                format!(
+                    "```bash\naperture dev spec check {name}\naperture dev verify spec {name} --packet\n```",
+                    name = spec.name
+                )
+            }),
+            3 | 4 => written(title).unwrap_or_else(|| "None recorded in verification.md.".to_owned()),
+            5 => not_verified(scorecard, written(title)),
+            6 => where_to_read(repo, base, written(title))?,
+            _ => scorecard_table(scorecard),
+        };
+        out.push_str(body.trim_end());
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+fn outcome(doc: &SpecDoc, written: Option<String>) -> String {
+    written.unwrap_or_else(|| doc.outcome())
+}
+
+fn evidence(doc: &SpecDoc, scorecard: &Scorecard, written: Option<String>) -> String {
+    let results = scorecard.entry(verify::ACCEPTANCE_TESTS);
+    let mut out = String::new();
+    for scenario in &doc.scenarios {
+        let tag = scenario.ac_tag().unwrap_or("untagged");
+        let _ = writeln!(out, "**{tag}** {}", scenario.title);
+        for step in scenario
+            .steps
+            .iter()
+            .filter(|step| step.kind == crate::scenarios::StepKind::Then)
+        {
+            let _ = writeln!(out, "> {} {}", step.keyword.trim(), step.text);
+        }
+        let key = format!("{} {tag}", doc.dir.slug);
+        let result = results.and_then(|entry| {
+            entry
+                .scenarios
+                .iter()
+                .find(|result| result.scenario == key)
+                .map(|result| result.result.clone())
+                .or_else(|| {
+                    entry
+                        .retired
+                        .iter()
+                        .find(|item| item.scenario == key)
+                        .map(|item| format!("retired by {}", item.retired_by))
+                })
+        });
+        let _ = writeln!(
+            out,
+            "\nAcceptance test: {}\n",
+            result.unwrap_or_else(|| "no result".to_owned())
+        );
+    }
+    if let Some(written) = written {
+        out.push_str(&written);
+        out.push('\n');
+    }
+    out
+}
+
+fn not_verified(scorecard: &Scorecard, written: Option<String>) -> String {
+    let mut items: Vec<String> = scorecard
+        .entries
+        .iter()
+        .filter(|entry| entry.status == Status::Skip)
+        .map(|entry| format!("- {}: {}", entry.check, entry.metric))
+        .collect();
+    if let Some(written) = written.filter(|text| !is_none(text)) {
+        items.push(written);
+    }
+    if items.is_empty() {
+        "none".to_owned()
+    } else {
+        items.join("\n")
+    }
+}
+
+fn where_to_read(repo: &Repo, base: &str, written: Option<String>) -> Result<String> {
+    let rules = ReviewRules::load(&repo.tooling)?;
+    let changed = git::diff_paths(&repo.root, base)?;
+    let mut lines = Vec::new();
+    for rule in &rules.risk_rules {
+        let globs = Globs::new(&rule.paths)?;
+        for path in changed.iter().filter(|path| globs.matches(path)) {
+            lines.push(format!("- `{path}`: {}", rule.reason));
+        }
+    }
+    if let Some(written) = written {
+        lines.push(written);
+    }
+    Ok(if lines.is_empty() {
+        "No changed file matches a risk rule in quality/review-rules.yaml.".to_owned()
+    } else {
+        lines.join("\n")
+    })
+}
+
+fn scorecard_table(scorecard: &Scorecard) -> String {
+    let mut out =
+        String::from("| Check | Status | Metric | Threshold | Route |\n|---|---|---|---|---|\n");
+    for entry in &scorecard.entries {
+        let _ = writeln!(
+            out,
+            "| `{}` | {} | {} | {} | {} |",
+            entry.check,
+            entry.status,
+            entry.metric.replace('|', "\\|"),
+            entry.threshold.replace('|', "\\|"),
+            entry.route
+        );
+    }
+    let _ = write!(
+        out,
+        "\nCommit `{}`, base `{}`, environment {}.\n",
+        scorecard.commit, scorecard.base, scorecard.environment
+    );
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sections_come_from_the_numbered_list_after_review_packet() {
+        let agents = "A human merges after reading the review packet.\n- **Human review:** the verifier writes the review packet in this order:\n 1. Outcome: what.\n 2. Evidence per scenario: x.\n 3. Try it: y.\n 4. Unrequested changes: z.\n 5. Changed expectations: a.\n 6. Not verified: b.\n 7. Where to read code: c.\n 8. Scorecard and provenance: d.\n\n Afterwards.\n";
+        assert_eq!(
+            sections(agents).unwrap(),
+            [
+                "Outcome",
+                "Evidence per scenario",
+                "Try it",
+                "Unrequested changes",
+                "Changed expectations",
+                "Not verified",
+                "Where to read code",
+                "Scorecard and provenance"
+            ]
+        );
+    }
+
+    #[test]
+    fn fewer_than_eight_sections_is_an_error() {
+        assert!(sections("review packet:\n 1. Outcome: x\n 2. Try it: y\n").is_err());
+    }
+
+    #[test]
+    fn none_is_recognised_in_its_usual_spellings() {
+        for text in ["None.", "none", "  ", "NONE"] {
+            assert!(is_none(text), "{text:?}");
+        }
+        assert!(!is_none("The mutation score, because no JSON was written."));
+    }
+}

@@ -1,0 +1,680 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::acceptance;
+use crate::check::{self, Checker};
+use crate::error::{Error, Result};
+use crate::finding::Finding;
+use crate::git;
+use crate::lock::{self, Lock, LockedTest, Retired};
+use crate::markdown;
+use crate::repo::{self, Repo, SpecDir};
+use crate::spec::SpecDoc;
+
+pub const RED: &str = "red-proof";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Red,
+    Passed,
+    Skipped,
+    NotAssertion { step: String, message: String },
+    OutsideSteps { message: String },
+    NeedsNothing { step: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    pub file: String,
+    pub title: String,
+    pub verdict: Verdict,
+}
+
+impl Outcome {
+    pub fn finding(&self) -> Option<Finding> {
+        let test = format!("{}: test {:?}", self.file, self.title);
+        let message = match &self.verdict {
+            Verdict::Red => return None,
+            Verdict::Passed => {
+                format!("{test} passes; a new test must fail until the spec is implemented")
+            }
+            Verdict::Skipped => format!("{test} is skipped; a new test must run and fail"),
+            Verdict::NotAssertion { step, message } => {
+                format!("{test} fails at step {step:?} with {message:?}, which is not an assertion")
+            }
+            Verdict::OutsideSteps { message } => format!(
+                "{test} fails outside a Given, When or Then step with {message:?}; that is not an assertion"
+            ),
+            Verdict::NeedsNothing { step } => format!(
+                "{test} first fails at step {step:?}, which needs nothing the plan lists under \"What enters\""
+            ),
+        };
+        Some(Finding::new(RED, message).at(&self.file))
+    }
+}
+
+static ANSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
+static ASSERTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:Error: )?(?:Timed out \d+ms waiting for )?expect(?:\.[A-Za-z]+)?\(").unwrap()
+});
+const KEYWORDS: [&str; 5] = ["Given ", "When ", "Then ", "And ", "But "];
+
+pub fn first_line(message: &str) -> String {
+    ANSI.replace_all(message, "")
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+pub fn is_assertion(message: &str) -> bool {
+    ANSI.replace_all(message, "")
+        .lines()
+        .take_while(|line| !line.trim_start().starts_with("at "))
+        .any(|line| ASSERTION.is_match(line.trim()))
+}
+
+pub fn evaluate(report: &Value, what_enters: &[String]) -> Vec<Outcome> {
+    let mut outcomes = Vec::new();
+    collect(report.get("suites"), what_enters, &mut outcomes);
+    outcomes
+}
+
+fn collect(suites: Option<&Value>, what_enters: &[String], outcomes: &mut Vec<Outcome>) {
+    for suite in suites.and_then(Value::as_array).into_iter().flatten() {
+        for spec in suite
+            .get("specs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let file = format!(
+                "{}/{}",
+                repo::ACCEPTANCE,
+                spec["file"].as_str().unwrap_or_default()
+            );
+            let title = spec["title"].as_str().unwrap_or_default().to_owned();
+            for test in spec
+                .get("tests")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let result = test
+                    .get("results")
+                    .and_then(Value::as_array)
+                    .and_then(|results| results.last());
+                outcomes.push(Outcome {
+                    file: file.clone(),
+                    title: title.clone(),
+                    verdict: result.map_or(Verdict::Skipped, |result| verdict(result, what_enters)),
+                });
+            }
+        }
+        collect(suite.get("suites"), what_enters, outcomes);
+    }
+}
+
+fn verdict(result: &Value, what_enters: &[String]) -> Verdict {
+    match result["status"].as_str().unwrap_or_default() {
+        "passed" => return Verdict::Passed,
+        "skipped" => return Verdict::Skipped,
+        _ => {}
+    }
+    let steps: Vec<&Value> = result
+        .get("steps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|step| {
+            let title = step["title"].as_str().unwrap_or_default();
+            KEYWORDS.iter().any(|keyword| title.starts_with(keyword))
+        })
+        .collect();
+    let Some((failing, step)) = steps
+        .iter()
+        .enumerate()
+        .find(|(_, step)| step.get("error").is_some_and(|error| !error.is_null()))
+    else {
+        let message = result
+            .get("errors")
+            .and_then(Value::as_array)
+            .and_then(|errors| errors.first())
+            .and_then(|error| error["message"].as_str())
+            .map_or_else(|| format!("status {}", result["status"]), first_line);
+        return Verdict::OutsideSteps { message };
+    };
+    let title = step["title"].as_str().unwrap_or_default().to_owned();
+    let message = step["error"]["message"].as_str().unwrap_or_default();
+    if !is_assertion(message) {
+        return Verdict::NotAssertion {
+            step: title,
+            message: first_line(message),
+        };
+    }
+    let needs = steps.iter().position(|step| {
+        let title = step["title"].as_str().unwrap_or_default();
+        what_enters
+            .iter()
+            .any(|item| markdown::contains_exact(title, item))
+    });
+    match needs {
+        Some(index) if index <= failing => Verdict::Red,
+        _ => Verdict::NeedsNothing { step: title },
+    }
+}
+
+pub const LAUNCHER: &str = "aperture";
+
+pub struct Product {
+    root: PathBuf,
+    worktree: PathBuf,
+}
+
+impl Product {
+    pub fn at(repo: &Repo, base: &str) -> Result<Self> {
+        let digest = lock::hex(&Sha256::digest(repo.root.to_string_lossy().as_bytes()));
+        let worktree = std::env::temp_dir()
+            .join("aperture-red")
+            .join(&digest[..16]);
+        let product = Self {
+            root: repo.root.clone(),
+            worktree,
+        };
+        product.remove();
+        if let Some(parent) = product.worktree.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| Error::io(parent, &error))?;
+        }
+        let path = product.worktree.to_string_lossy().into_owned();
+        git::run(
+            &product.root,
+            &["worktree", "add", "--force", "--detach", &path, base],
+        )?;
+        Ok(product)
+    }
+
+    pub fn binary(&self) -> PathBuf {
+        self.worktree.join(LAUNCHER)
+    }
+
+    pub fn description(&self, base: &str) -> String {
+        if self.binary().is_file() {
+            format!("the product is built from {base} by its ./{LAUNCHER}")
+        } else {
+            format!("{base} has no ./{LAUNCHER}, so the tests ran with no product")
+        }
+    }
+
+    fn remove(&self) {
+        let path = self.worktree.to_string_lossy().into_owned();
+        let _ = git::run(&self.root, &["worktree", "remove", "--force", &path]);
+        let _ = std::fs::remove_dir_all(&self.worktree);
+        let _ = git::run(&self.root, &["worktree", "prune"]);
+    }
+}
+
+impl Drop for Product {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+pub fn run(repo: &Repo, spec: &SpecDir, product: &Path) -> Result<Value> {
+    let acceptance = repo.path(repo::ACCEPTANCE);
+    let playwright = acceptance.join("node_modules/.bin/playwright");
+    if !playwright.is_file() {
+        return Err(Error::new(format!(
+            "the test runner is not installed: run `pnpm install --dir {}`",
+            repo::ACCEPTANCE
+        )));
+    }
+    let output = std::env::temp_dir().join(format!(
+        "aperture-red-{}-{}.json",
+        spec.name,
+        std::process::id()
+    ));
+    let status = Command::new(&playwright)
+        .args([
+            "test",
+            "--reporter=json",
+            "--pass-with-no-tests",
+            &format!("{}/", spec.name),
+        ])
+        .current_dir(&acceptance)
+        .env("PLAYWRIGHT_JSON_OUTPUT_FILE", &output)
+        .env("ACCEPTANCE_SPEC", &spec.name)
+        .env("ACCEPTANCE_APERTURE", product)
+        .env_remove("CI")
+        .status()
+        .map_err(|error| Error::new(format!("cannot run {}: {error}", playwright.display())))?;
+    let text = std::fs::read_to_string(&output).map_err(|error| {
+        Error::new(format!(
+            "the test runner wrote no report (exit {status}): {error}"
+        ))
+    })?;
+    let _ = std::fs::remove_file(&output);
+    serde_json::from_str(&text)
+        .map_err(|error| Error::new(format!("bad test runner report: {error}")))
+}
+
+#[derive(Debug)]
+pub struct LockResult {
+    pub findings: Vec<Finding>,
+    pub lock: Option<Lock>,
+    pub outcomes: Vec<Outcome>,
+    pub product: Option<String>,
+}
+
+pub fn differences(committed: &Lock, proven: &Lock) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut compare = |name: &str, same: bool, detail: String| {
+        if !same {
+            fields.push(format!("{name} ({detail})"));
+        }
+    };
+    compare(
+        "version",
+        committed.version == proven.version,
+        format!("lock {}, proven {}", committed.version, proven.version),
+    );
+    compare(
+        "spec",
+        committed.spec == proven.spec,
+        format!("lock {:?}, proven {:?}", committed.spec, proven.spec),
+    );
+    compare(
+        "base",
+        committed.base == proven.base,
+        format!("lock {}, proven at {}", committed.base, proven.base),
+    );
+    compare(
+        "runner",
+        committed.runner == proven.runner,
+        format!("lock {:?}, installed {:?}", committed.runner, proven.runner),
+    );
+    compare(
+        "harness",
+        committed.harness == proven.harness,
+        "the harness files or their hashes differ".to_owned(),
+    );
+    compare(
+        "tests",
+        committed.tests == proven.tests,
+        "the test files or their hashes differ".to_owned(),
+    );
+    compare(
+        "retires",
+        committed.retires == proven.retires,
+        "the retired tests differ".to_owned(),
+    );
+    compare(
+        "support",
+        committed.support == proven.support,
+        "the support files or their hashes differ".to_owned(),
+    );
+    fields
+}
+
+pub fn lock(
+    repo: &Repo,
+    spec: &SpecDir,
+    base: Option<&str>,
+    check_only: bool,
+) -> Result<LockResult> {
+    let checker = Checker::new(repo)?;
+    let doc = SpecDoc::load(repo, spec)?;
+    let cases = acceptance::cases(repo, spec)?;
+    let mut findings = checker.structure(&doc)?;
+    findings.extend(checker.glossary(&doc));
+    findings.extend(check::trace(&doc, &cases));
+    if !findings.is_empty() {
+        return Ok(LockResult {
+            findings,
+            lock: None,
+            outcomes: Vec::new(),
+            product: None,
+        });
+    }
+    let base = git::merge_base(&repo.root, base)?;
+    let product = Product::at(repo, &base)?;
+    let described = Some(product.description(&base));
+    let report = run(repo, spec, &product.binary())?;
+    drop(product);
+    for error in report
+        .get("errors")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        findings.push(Finding::new(
+            RED,
+            format!(
+                "the test runner failed: {}",
+                first_line(error["message"].as_str().unwrap_or_default())
+            ),
+        ));
+    }
+    let outcomes = evaluate(&report, &doc.what_enters());
+    findings.extend(outcomes.iter().filter_map(Outcome::finding));
+    for case in &cases {
+        if !outcomes
+            .iter()
+            .any(|outcome| outcome.file == case.file && outcome.title == case.title)
+        {
+            findings.push(
+                Finding::new(
+                    RED,
+                    format!("{}: test {:?} did not run", case.file, case.title),
+                )
+                .at(&case.file),
+            );
+        }
+    }
+    if !findings.is_empty() {
+        return Ok(LockResult {
+            findings,
+            lock: None,
+            outcomes,
+            product: described,
+        });
+    }
+    let built = build(repo, &doc, &cases, base)?;
+    if check_only {
+        match Lock::load(repo, spec)? {
+            None => findings.push(
+                Finding::new(
+                    RED,
+                    "the tests are RED, but no acceptance.lock is committed",
+                )
+                .at(spec.lock()),
+            ),
+            Some(committed) => {
+                let differences = differences(&committed, &built);
+                if !differences.is_empty() {
+                    findings.push(
+                        Finding::new(
+                            RED,
+                            format!(
+                                "acceptance.lock does not match the RED proof in {}; prove RED at the lock's base or run `aperture dev spec lock` again",
+                                differences.join(", ")
+                            ),
+                        )
+                        .at(spec.lock()),
+                    );
+                }
+            }
+        }
+    } else {
+        built.write(repo, spec)?;
+    }
+    Ok(LockResult {
+        findings,
+        lock: Some(built),
+        outcomes,
+        product: described,
+    })
+}
+
+fn build(repo: &Repo, doc: &SpecDoc, cases: &[acceptance::TestCase], base: String) -> Result<Lock> {
+    let mut tests = Vec::new();
+    for case in cases {
+        tests.push(LockedTest {
+            file: case.file.clone(),
+            scenario: case.tags.first().cloned().unwrap_or_default(),
+            sha256: lock::sha256(&repo.path(&case.file))?,
+        });
+    }
+    let mut retires = Vec::new();
+    for entry in &doc.supersedes {
+        let target = repo.resolve(&entry.spec)?;
+        let target_cases = acceptance::cases(repo, &target)?;
+        let retired = target_cases
+            .iter()
+            .find(|case| case.tags.contains(&entry.tag))
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "Supersedes names {}, which has no test to retire",
+                    entry.key()
+                ))
+            })?;
+        retires.push(Retired {
+            scenario: format!("{} {}", target.slug, entry.tag),
+            file: retired.file.clone(),
+            sha256: lock::sha256(&repo.path(&retired.file))?,
+            replacement: entry.replaced_by.as_ref().and_then(|tag| {
+                cases
+                    .iter()
+                    .find(|case| case.tags.contains(tag))
+                    .map(|case| case.file.clone())
+            }),
+        });
+    }
+    Ok(Lock {
+        version: 1,
+        spec: doc.dir.name.clone(),
+        base,
+        runner: lock::runner_version(repo)?,
+        harness: lock::harness(repo)?,
+        tests,
+        retires,
+        support: lock::support(repo, &doc.dir)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn report(steps: Value, status: &str) -> Value {
+        json!({"suites": [{"title": "007-red/ac-1.spec.ts", "specs": [{
+            "title": "@AC-1 x", "file": "007-red/ac-1.spec.ts",
+            "tests": [{"results": [{"status": status, "errors": [], "steps": steps}]}]
+        }]}]})
+    }
+
+    fn enters() -> Vec<String> {
+        vec!["frob launch".to_owned()]
+    }
+
+    const EXPECT: &str = "Error: \u{1b}[2mexpect(\u{1b}[22mreceived).toBe(expected)";
+
+    #[test]
+    fn an_assertion_after_the_new_command_is_red() {
+        let steps = json!([
+            {"title": "Given a frob exists"},
+            {"title": "When the developer runs \"frob launch\""},
+            {"title": "Then the command exits with status 0", "error": {"message": EXPECT}}
+        ]);
+        let outcomes = evaluate(&report(steps, "failed"), &enters());
+        assert_eq!(outcomes[0].verdict, Verdict::Red);
+        assert_eq!(outcomes[0].file, "tests/acceptance/007-red/ac-1.spec.ts");
+    }
+
+    #[test]
+    fn a_passing_test_is_not_red() {
+        let outcomes = evaluate(&report(json!([]), "passed"), &enters());
+        assert_eq!(outcomes[0].verdict, Verdict::Passed);
+        assert!(outcomes[0].finding().unwrap().message.contains("passes"));
+    }
+
+    #[test]
+    fn a_failure_before_anything_new_is_needed_names_the_step() {
+        let steps = json!([
+            {"title": "Given the stack is running", "error": {"message": EXPECT}}
+        ]);
+        let outcomes = evaluate(&report(steps, "failed"), &enters());
+        assert_eq!(
+            outcomes[0].verdict,
+            Verdict::NeedsNothing {
+                step: "Given the stack is running".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_thrown_error_inside_a_then_is_not_an_assertion() {
+        let steps = json!([
+            {"title": "When the developer runs \"frob launch\""},
+            {"title": "Then the frob is shown", "error": {"message": "TypeError: boom"}}
+        ]);
+        let outcomes = evaluate(&report(steps, "failed"), &enters());
+        let finding = outcomes[0].finding().unwrap();
+        assert!(finding.message.contains("not an assertion"), "{finding}");
+        assert!(finding.message.contains("Then the frob is shown"));
+    }
+
+    #[test]
+    fn a_failure_outside_marked_steps_is_not_red() {
+        let report = json!({"suites": [{"specs": [{"title": "t", "file": "f.spec.ts",
+            "tests": [{"results": [{"status": "timedOut", "errors": [{"message": "Test timeout of 30000ms exceeded."}],
+            "steps": [{"title": "Before Hooks", "error": {"message": "x"}}]}]}]}]}]});
+        let outcomes = evaluate(&report, &enters());
+        assert!(matches!(outcomes[0].verdict, Verdict::OutsideSteps { .. }));
+    }
+
+    #[test]
+    fn locator_timeouts_inside_expect_are_assertions() {
+        assert!(is_assertion(
+            "Error: Timed out 15000ms waiting for expect(locator).toContainText(expected)"
+        ));
+        assert!(is_assertion("Error: expect.poll(received)"));
+        assert!(!is_assertion(
+            "Error: page.goto: net::ERR_CONNECTION_REFUSED"
+        ));
+    }
+
+    fn locked() -> Lock {
+        Lock {
+            version: 1,
+            spec: "007-red".into(),
+            base: "a".repeat(40),
+            runner: "@playwright/test 1.65.2".into(),
+            harness: [("tests/acceptance/_harness/steps.ts".into(), "1".into())].into(),
+            tests: vec![LockedTest {
+                file: "tests/acceptance/007-red/ac-1.spec.ts".into(),
+                scenario: "@AC-1".into(),
+                sha256: "2".into(),
+            }],
+            retires: Vec::new(),
+            support: std::collections::BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn an_identical_lock_has_no_differences() {
+        assert!(differences(&locked(), &locked()).is_empty());
+    }
+
+    #[test]
+    fn every_provenance_field_is_compared() {
+        let committed = locked();
+        let mut proven = locked();
+        proven.version = 2;
+        proven.spec = "008-other".into();
+        proven.base = "b".repeat(40);
+        proven.runner = "@playwright/test 1.66.0".into();
+        let named: Vec<String> = differences(&committed, &proven)
+            .into_iter()
+            .map(|field| field.split(' ').next().unwrap().to_owned())
+            .collect();
+        assert_eq!(named, ["version", "spec", "base", "runner"]);
+        let base = &differences(&committed, &proven)[2];
+        assert!(
+            base.contains(&"a".repeat(40)) && base.contains(&"b".repeat(40)),
+            "{base}"
+        );
+    }
+
+    #[test]
+    fn content_fields_are_compared() {
+        let committed = locked();
+        let mut proven = locked();
+        proven.tests[0].sha256 = "3".into();
+        proven
+            .harness
+            .insert("tests/acceptance/_harness/cli.ts".into(), "4".into());
+        proven
+            .support
+            .insert("tests/acceptance/007-red/checkout.ts".into(), "5".into());
+        proven.retires.push(Retired {
+            scenario: "good @AC-1".into(),
+            file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
+            sha256: "6".into(),
+            replacement: None,
+        });
+        let named: Vec<String> = differences(&committed, &proven)
+            .into_iter()
+            .map(|field| field.split(' ').next().unwrap().to_owned())
+            .collect();
+        assert_eq!(named, ["harness", "tests", "retires", "support"]);
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let mut all = vec![
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@localhost",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        all.extend_from_slice(args);
+        git::run(dir, &all).unwrap().trim().to_owned()
+    }
+
+    #[test]
+    fn the_product_is_the_base_commits_launcher_and_is_removed_afterwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(root.join(LAUNCHER), "#!/bin/sh\necho base\n").unwrap();
+        git(root, &["add", "--all"]);
+        git(root, &["commit", "--quiet", "-m", "base"]);
+        let base = git(root, &["rev-parse", "HEAD"]);
+        std::fs::write(root.join(LAUNCHER), "#!/bin/sh\necho head\n").unwrap();
+        git(root, &["commit", "--quiet", "-am", "head"]);
+        let repo = Repo::new(root.to_path_buf(), None);
+        let product = Product::at(&repo, &base).unwrap();
+        let binary = product.binary();
+        assert!(!binary.starts_with(root));
+        assert_eq!(
+            std::fs::read_to_string(&binary).unwrap(),
+            "#!/bin/sh\necho base\n"
+        );
+        assert!(product.description(&base).contains("built from"));
+        drop(product);
+        assert!(!binary.exists());
+        assert!(!git(root, &["worktree", "list"]).contains("aperture-red"));
+    }
+
+    #[test]
+    fn a_base_without_a_launcher_runs_the_tests_with_no_product() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(root.join("README.md"), "x\n").unwrap();
+        git(root, &["add", "--all"]);
+        git(root, &["commit", "--quiet", "-m", "base"]);
+        let repo = Repo::new(root.to_path_buf(), None);
+        let product = Product::at(&repo, "HEAD").unwrap();
+        assert!(!product.binary().exists());
+        assert!(product.description("HEAD").contains("no product"));
+    }
+
+    #[test]
+    fn an_assertion_with_a_custom_message_is_still_an_assertion() {
+        assert!(is_assertion(
+            "Error: aperture: unrecognized subcommand\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: 0\nReceived: 2"
+        ));
+        assert!(!is_assertion(
+            "TypeError: Cannot read properties of undefined (reading '0')\n    at expect(file.ts:3)"
+        ));
+    }
+}

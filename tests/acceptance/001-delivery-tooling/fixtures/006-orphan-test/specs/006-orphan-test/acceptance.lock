@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "spec": "006-orphan-test",
+  "base": "fixture",
+  "runner": "<computed>",
+  "harness": "<computed>",
+  "tests": [
+    {
+      "file": "tests/acceptance/006-orphan-test/ac-1-greeting-prints-hello.spec.ts",
+      "scenario": "@AC-1",
+      "sha256": "<computed>"
+    },
+    {
+      "file": "tests/acceptance/006-orphan-test/ac-9-greeting-in-french.spec.ts",
+      "scenario": "@AC-9",
+      "sha256": "<computed>"
+    }
+  ],
+  "retires": []
+}

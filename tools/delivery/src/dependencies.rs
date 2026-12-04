@@ -1,0 +1,767 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::Path;
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use spdx::{Expression, LicenseReq, Licensee, ParseMode};
+
+use crate::error::{Error, Result};
+use crate::repo::Repo;
+
+pub const DEPENDENCIES: &str = "dependencies";
+pub const POLICY: &str = "quality/dependencies.yaml";
+pub const CARGO_LOCK: &str = "Cargo.lock";
+pub const PNPM_LOCK: &str = "pnpm-lock.yaml";
+pub const MAVEN_LOCK: &str = "maven_install.json";
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Policy {
+    pub licences: Licences,
+    #[serde(default)]
+    pub one_version_per_library: bool,
+    #[serde(default)]
+    pub bans: Vec<Ban>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Licences {
+    pub allowed: Vec<String>,
+    #[serde(default)]
+    pub allowed_for_data_only: Vec<String>,
+    #[serde(default)]
+    pub allowed_dynamically_linked: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Ban {
+    pub names: Vec<String>,
+    pub language: Option<String>,
+    pub because: String,
+    #[serde(rename = "use")]
+    pub replacement: String,
+}
+
+impl Policy {
+    pub fn load(root: &Path) -> Result<Self> {
+        crate::yaml::load(&root.join(POLICY))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    Rust,
+    Javascript,
+    Java,
+}
+
+impl Language {
+    fn lockfile(self) -> &'static str {
+        match self {
+            Self::Rust => CARGO_LOCK,
+            Self::Javascript => PNPM_LOCK,
+            Self::Java => MAVEN_LOCK,
+        }
+    }
+}
+
+impl fmt::Display for Language {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Rust => "rust",
+            Self::Javascript => "javascript",
+            Self::Java => "java",
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Package {
+    pub language: Language,
+    pub name: String,
+    pub version: String,
+    pub direct: bool,
+    pub licence: Licence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Licence {
+    Declared(String),
+    Undeclared,
+    Unrecorded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Error,
+    Warning,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Problem {
+    pub level: Level,
+    pub rule: &'static str,
+    pub location: String,
+    pub message: String,
+}
+
+impl Problem {
+    fn error(rule: &'static str, location: &str, message: impl Into<String>) -> Self {
+        Self {
+            level: Level::Error,
+            rule,
+            location: location.to_owned(),
+            message: message.into(),
+        }
+    }
+
+    fn warning(rule: &'static str, location: &str, message: impl Into<String>) -> Self {
+        Self {
+            level: Level::Warning,
+            ..Self::error(rule, location, message)
+        }
+    }
+
+    pub fn evidence(&self) -> String {
+        format!("{}: {}: {}", self.location, self.rule, self.message)
+    }
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let level = match self.level {
+            Level::Error => "error",
+            Level::Warning => "warning",
+        };
+        write!(f, "{level}[{DEPENDENCIES}] {}", self.evidence())
+    }
+}
+
+pub const BAN: &str = "dependency-ban";
+pub const ONE_VERSION: &str = "one-version";
+pub const LICENCE: &str = "licence";
+pub const UNCHECKED: &str = "unchecked";
+
+pub fn lockfiles(root: &Path) -> Vec<&'static str> {
+    [CARGO_LOCK, PNPM_LOCK, MAVEN_LOCK]
+        .into_iter()
+        .filter(|file| root.join(file).is_file())
+        .collect()
+}
+
+pub fn check(repo: &Repo) -> Result<Vec<Problem>> {
+    let found = lockfiles(&repo.root);
+    if found.is_empty() {
+        return Ok(Vec::new());
+    }
+    let policy = Policy::load(&repo.tooling)?;
+    let mut packages = Vec::new();
+    let mut problems = Vec::new();
+    if found.contains(&CARGO_LOCK) {
+        match cargo_metadata(&repo.root) {
+            Ok(metadata) => packages.extend(cargo(&metadata)?),
+            Err(error) => problems.push(Problem::error(
+                UNCHECKED,
+                CARGO_LOCK,
+                format!("the Rust dependencies were not checked: {error}"),
+            )),
+        }
+    }
+    if found.contains(&PNPM_LOCK) {
+        let lock: Value = crate::yaml::load(&repo.root.join(PNPM_LOCK))?;
+        let mut locked = pnpm(&lock)?;
+        match pnpm_licences(&repo.root) {
+            Ok(licences) => {
+                let missing = attach_licences(&mut locked, &licences);
+                if missing > 0 {
+                    problems.push(Problem::warning(
+                        UNCHECKED,
+                        PNPM_LOCK,
+                        format!(
+                            "{missing} locked packages are not installed on this platform, so their licences were not read"
+                        ),
+                    ));
+                }
+            }
+            Err(error) => problems.push(Problem::error(
+                UNCHECKED,
+                PNPM_LOCK,
+                format!("the JavaScript licences were not read: {error}; run `pnpm install --frozen-lockfile` first"),
+            )),
+        }
+        packages.extend(locked);
+    }
+    if found.contains(&MAVEN_LOCK) {
+        let lock: Value = serde_json::from_str(&crate::error::read(&repo.root.join(MAVEN_LOCK))?)
+            .map_err(|error| Error::new(format!("{MAVEN_LOCK}: {error}")))?;
+        packages.extend(maven(&lock));
+        problems.push(Problem::warning(
+            UNCHECKED,
+            MAVEN_LOCK,
+            "maven_install.json records no licences, so the Java licences were not checked",
+        ));
+    }
+    problems.extend(evaluate(&policy, &packages)?);
+    Ok(problems)
+}
+
+pub fn evaluate(policy: &Policy, packages: &[Package]) -> Result<Vec<Problem>> {
+    let mut problems = Vec::new();
+    for ban in &policy.bans {
+        let patterns = ban
+            .names
+            .iter()
+            .map(|name| {
+                glob::Pattern::new(name).map_err(|error| {
+                    Error::new(format!("{POLICY}: bad ban name {name:?}: {error}"))
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for package in packages.iter().filter(|package| {
+            ban.language
+                .as_deref()
+                .is_none_or(|language| language == package.language.to_string())
+        }) {
+            if patterns
+                .iter()
+                .any(|pattern| pattern.matches(&package.name))
+            {
+                problems.push(Problem::error(
+                    BAN,
+                    package.language.lockfile(),
+                    format!(
+                        "{} {} is banned: {}; use {} ({POLICY})",
+                        package.name, package.version, ban.because, ban.replacement
+                    ),
+                ));
+            }
+        }
+    }
+    if policy.one_version_per_library {
+        let mut versions: BTreeMap<(Language, &str), BTreeSet<&str>> = BTreeMap::new();
+        for package in packages.iter().filter(|package| package.direct) {
+            versions
+                .entry((package.language, package.name.as_str()))
+                .or_default()
+                .insert(package.version.as_str());
+        }
+        for ((language, name), found) in versions.iter().filter(|(_, found)| found.len() > 1) {
+            problems.push(Problem::error(
+                ONE_VERSION,
+                language.lockfile(),
+                format!(
+                    "{name} is a direct dependency at {}; keep one version per library per language ({POLICY})",
+                    found.iter().copied().collect::<Vec<_>>().join(", ")
+                ),
+            ));
+        }
+    }
+    let allow = Allow::new(&policy.licences)?;
+    for package in packages {
+        let location = package.language.lockfile();
+        let named = format!("{} {}", package.name, package.version);
+        match &package.licence {
+            Licence::Unrecorded => {}
+            Licence::Undeclared => problems.push(Problem::error(
+                LICENCE,
+                location,
+                format!("{named} declares no SPDX licence, so the allow-list in {POLICY} cannot be checked"),
+            )),
+            Licence::Declared(text) => match allow.classify(text) {
+                Ok(Class::Allowed) => {}
+                Ok(Class::DataOnly) => problems.push(Problem::warning(
+                    LICENCE,
+                    location,
+                    format!("{named} is {text}, which {POLICY} allows only for data; ship it as data, not code"),
+                )),
+                Ok(Class::DynamicallyLinked) => problems.push(Problem::warning(
+                    LICENCE,
+                    location,
+                    format!("{named} is {text}, which {POLICY} allows only when dynamically linked"),
+                )),
+                Ok(Class::Refused) => problems.push(Problem::error(
+                    LICENCE,
+                    location,
+                    format!("{named} is {text}, which is not on the licence allow-list in {POLICY}"),
+                )),
+                Err(error) => problems.push(Problem::error(
+                    LICENCE,
+                    location,
+                    format!("{named} has a licence that is not an SPDX expression ({text:?}): {error}"),
+                )),
+            },
+        }
+    }
+    Ok(problems)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    Allowed,
+    DataOnly,
+    DynamicallyLinked,
+    Refused,
+}
+
+pub struct Allow {
+    allowed: Vec<Licensee>,
+    data_only: Vec<Licensee>,
+    dynamically_linked: Vec<Licensee>,
+}
+
+impl Allow {
+    pub fn new(licences: &Licences) -> Result<Self> {
+        let parse = |names: &[String]| {
+            names
+                .iter()
+                .map(|name| {
+                    Licensee::parse(name).map_err(|error| {
+                        Error::new(format!(
+                            "{POLICY}: {name:?} is not an SPDX licence: {error}"
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<_>>>()
+        };
+        Ok(Self {
+            allowed: parse(&licences.allowed)?,
+            data_only: parse(&licences.allowed_for_data_only)?,
+            dynamically_linked: parse(&licences.allowed_dynamically_linked)?,
+        })
+    }
+
+    pub fn classify(&self, text: &str) -> std::result::Result<Class, String> {
+        let expression =
+            Expression::parse_mode(text, ParseMode::LAX).map_err(|error| error.to_string())?;
+        let satisfied = |lists: &[&[Licensee]]| {
+            expression.evaluate(|req: &LicenseReq| {
+                lists
+                    .iter()
+                    .any(|list| list.iter().any(|licensee| licensee.satisfies(req)))
+            })
+        };
+        Ok(if satisfied(&[&self.allowed]) {
+            Class::Allowed
+        } else if satisfied(&[&self.allowed, &self.data_only]) {
+            Class::DataOnly
+        } else if satisfied(&[&self.allowed, &self.data_only, &self.dynamically_linked]) {
+            Class::DynamicallyLinked
+        } else {
+            Class::Refused
+        })
+    }
+}
+
+fn cargo_metadata(root: &Path) -> std::result::Result<Value, String> {
+    let output = Command::new("cargo")
+        .args(["metadata", "--format-version", "1", "--locked"])
+        .current_dir(root)
+        .output()
+        .map_err(|error| format!("cannot run cargo: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "`cargo metadata --locked` failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|error| format!("cargo metadata: {error}"))
+}
+
+pub fn cargo(metadata: &Value) -> Result<Vec<Package>> {
+    let members: BTreeSet<&str> = metadata["workspace_members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let direct: BTreeSet<&str> = metadata["resolve"]["nodes"]
+        .as_array()
+        .ok_or_else(|| Error::new("cargo metadata has no resolve graph"))?
+        .iter()
+        .filter(|node| node["id"].as_str().is_some_and(|id| members.contains(id)))
+        .flat_map(|node| node["deps"].as_array().into_iter().flatten())
+        .filter_map(|dep| dep["pkg"].as_str())
+        .collect();
+    Ok(metadata["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|package| !package["source"].is_null())
+        .map(|package| {
+            let id = package["id"].as_str().unwrap_or_default();
+            Package {
+                language: Language::Rust,
+                name: package["name"].as_str().unwrap_or_default().to_owned(),
+                version: package["version"].as_str().unwrap_or_default().to_owned(),
+                direct: direct.contains(id),
+                licence: package["license"]
+                    .as_str()
+                    .map_or(Licence::Undeclared, |text| {
+                        Licence::Declared(text.to_owned())
+                    }),
+            }
+        })
+        .collect())
+}
+
+pub fn pnpm(lock: &Value) -> Result<Vec<Package>> {
+    let mut direct: BTreeSet<(String, String)> = BTreeSet::new();
+    for importer in lock["importers"]
+        .as_object()
+        .into_iter()
+        .flat_map(|map| map.values())
+    {
+        for section in ["dependencies", "devDependencies", "optionalDependencies"] {
+            for (name, entry) in importer[section].as_object().into_iter().flatten() {
+                let version = entry["version"].as_str().unwrap_or_default();
+                if version.starts_with("link:") || version.starts_with("file:") {
+                    continue;
+                }
+                direct.insert((name.clone(), pnpm_version(version).to_owned()));
+            }
+        }
+    }
+    let packages = lock["packages"]
+        .as_object()
+        .ok_or_else(|| Error::new(format!("{PNPM_LOCK} has no packages")))?;
+    Ok(packages
+        .keys()
+        .filter_map(|key| {
+            let split = key[1..].rfind('@')? + 1;
+            let (name, version) = (&key[..split], pnpm_version(&key[split + 1..]));
+            Some(Package {
+                language: Language::Javascript,
+                name: name.to_owned(),
+                version: version.to_owned(),
+                direct: direct.contains(&(name.to_owned(), version.to_owned())),
+                licence: Licence::Unrecorded,
+            })
+        })
+        .collect())
+}
+
+fn pnpm_version(version: &str) -> &str {
+    version.split('(').next().unwrap_or(version)
+}
+
+fn pnpm_licences(root: &Path) -> std::result::Result<Value, String> {
+    let output = Command::new("pnpm")
+        .args(["licenses", "list", "--json"])
+        .current_dir(root)
+        .output()
+        .map_err(|error| format!("cannot run pnpm: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "`pnpm licenses list --json` failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|error| format!("pnpm licenses: {error}"))
+}
+
+pub fn attach_licences(packages: &mut [Package], licences: &Value) -> usize {
+    let mut found: BTreeMap<(&str, &str), &str> = BTreeMap::new();
+    for entry in licences
+        .as_object()
+        .into_iter()
+        .flat_map(|map| map.values())
+        .flat_map(|list| list.as_array().into_iter().flatten())
+    {
+        let name = entry["name"].as_str().unwrap_or_default();
+        let licence = entry["license"].as_str().unwrap_or_default();
+        for version in entry["versions"].as_array().into_iter().flatten() {
+            if let Some(version) = version.as_str() {
+                found.insert((name, version), licence);
+            }
+        }
+    }
+    let mut missing = 0;
+    for package in packages.iter_mut() {
+        package.licence = match found.get(&(package.name.as_str(), package.version.as_str())) {
+            None => {
+                missing += 1;
+                Licence::Unrecorded
+            }
+            Some(&"" | &"Unknown") => Licence::Undeclared,
+            Some(text) => Licence::Declared((*text).to_owned()),
+        };
+    }
+    missing
+}
+
+pub fn maven(lock: &Value) -> Vec<Package> {
+    lock["artifacts"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, artifact)| Package {
+            language: Language::Java,
+            name: name.clone(),
+            version: artifact["version"].as_str().unwrap_or_default().to_owned(),
+            direct: false,
+            licence: Licence::Unrecorded,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn policy() -> Policy {
+        crate::yaml::parse(
+            r#"
+licences:
+  allowed: [MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-3-Clause]
+  allowed_for_data_only: [CC-BY-4.0]
+  allowed_dynamically_linked: [LGPL-3.0-or-later]
+one_version_per_library: true
+bans:
+  - names: ["@cucumber/cucumber", "io.cucumber:*"]
+    because: a step-definition layer asserts nothing
+    use: an ordinary test
+  - names: ["gherkin"]
+    language: rust
+    because: unmaintained
+    use: "@cucumber/gherkin"
+"#,
+        )
+        .unwrap()
+    }
+
+    fn package(language: Language, name: &str, version: &str, licence: &str) -> Package {
+        Package {
+            language,
+            name: name.into(),
+            version: version.into(),
+            direct: true,
+            licence: Licence::Declared(licence.into()),
+        }
+    }
+
+    fn rules(problems: &[Problem]) -> Vec<(Level, &str, String)> {
+        problems
+            .iter()
+            .map(|problem| (problem.level, problem.rule, problem.message.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_banned_library_is_named_with_the_replacement() {
+        let problems = evaluate(
+            &policy(),
+            &[
+                package(Language::Javascript, "@cucumber/cucumber", "12.0.0", "MIT"),
+                package(Language::Java, "io.cucumber:cucumber-java", "7.0.0", "MIT"),
+                package(Language::Javascript, "@cucumber/gherkin", "43.1.0", "MIT"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            problems.iter().map(Problem::to_string).collect::<Vec<_>>(),
+            [
+                "error[dependencies] pnpm-lock.yaml: dependency-ban: @cucumber/cucumber 12.0.0 is banned: a step-definition layer asserts nothing; use an ordinary test (quality/dependencies.yaml)",
+                "error[dependencies] maven_install.json: dependency-ban: io.cucumber:cucumber-java 7.0.0 is banned: a step-definition layer asserts nothing; use an ordinary test (quality/dependencies.yaml)",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_ban_for_one_language_leaves_the_others_alone() {
+        let problems = evaluate(
+            &policy(),
+            &[
+                package(Language::Rust, "gherkin", "0.14.0", "MIT"),
+                package(Language::Javascript, "gherkin", "9.0.0", "MIT"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].location, "Cargo.lock");
+    }
+
+    #[test]
+    fn two_versions_of_a_direct_dependency_are_refused() {
+        let mut transitive = package(Language::Javascript, "ignore", "5.3.2", "MIT");
+        transitive.direct = false;
+        let problems = evaluate(
+            &policy(),
+            &[
+                package(Language::Javascript, "zod", "4.6.7", "MIT"),
+                package(Language::Javascript, "zod", "3.25.0", "MIT"),
+                package(Language::Rust, "zod", "1.0.0", "MIT"),
+                transitive,
+                package(Language::Javascript, "ignore", "7.0.5", "MIT"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            rules(&problems),
+            [(
+                Level::Error,
+                ONE_VERSION,
+                "zod is a direct dependency at 3.25.0, 4.6.7; keep one version per library per language (quality/dependencies.yaml)".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn licences_are_classified_by_the_allow_lists() {
+        let allow = Allow::new(&policy().licences).unwrap();
+        for (text, class) in [
+            ("MIT", Class::Allowed),
+            ("MIT/Apache-2.0", Class::Allowed),
+            ("MIT OR GPL-3.0-only", Class::Allowed),
+            ("(Apache-2.0 OR MIT) AND BSD-3-Clause", Class::Allowed),
+            ("Apache-2.0 WITH LLVM-exception", Class::Allowed),
+            ("MIT AND GPL-3.0-only", Class::Refused),
+            ("GPL-3.0-only", Class::Refused),
+            ("CC-BY-4.0", Class::DataOnly),
+            ("LGPL-3.0-or-later", Class::DynamicallyLinked),
+        ] {
+            assert_eq!(allow.classify(text), Ok(class), "{text}");
+        }
+        assert!(allow.classify("not a licence at all").is_err());
+    }
+
+    #[test]
+    fn a_refused_or_missing_licence_is_an_error_and_a_restricted_one_a_warning() {
+        let mut undeclared = package(Language::Rust, "mystery", "0.1.0", "");
+        undeclared.licence = Licence::Undeclared;
+        let problems = evaluate(
+            &policy(),
+            &[
+                package(Language::Rust, "copyleft", "1.0.0", "GPL-3.0-only"),
+                package(Language::Javascript, "caniuse-lite", "1.0.1", "CC-BY-4.0"),
+                undeclared,
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            problems
+                .iter()
+                .map(|problem| (problem.level, problem.message.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    Level::Error,
+                    "copyleft 1.0.0 is GPL-3.0-only, which is not on the licence allow-list in quality/dependencies.yaml"
+                ),
+                (
+                    Level::Warning,
+                    "caniuse-lite 1.0.1 is CC-BY-4.0, which quality/dependencies.yaml allows only for data; ship it as data, not code"
+                ),
+                (
+                    Level::Error,
+                    "mystery 0.1.0 declares no SPDX licence, so the allow-list in quality/dependencies.yaml cannot be checked"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn cargo_direct_dependencies_come_from_the_workspace_members() {
+        let metadata = json!({
+            "workspace_members": ["path+file:///w/cli#0.0.0"],
+            "packages": [
+                {"id": "path+file:///w/cli#0.0.0", "name": "cli", "version": "0.0.0", "license": "MIT", "source": null},
+                {"id": "registry+x#clap@4.6.0", "name": "clap", "version": "4.6.0", "license": "MIT OR Apache-2.0", "source": "registry+x"},
+                {"id": "registry+x#anstream@1.0.0", "name": "anstream", "version": "1.0.0", "license": null, "source": "registry+x"}
+            ],
+            "resolve": {"nodes": [
+                {"id": "path+file:///w/cli#0.0.0", "deps": [{"pkg": "registry+x#clap@4.6.0"}]},
+                {"id": "registry+x#clap@4.6.0", "deps": [{"pkg": "registry+x#anstream@1.0.0"}]}
+            ]}
+        });
+        assert_eq!(
+            cargo(&metadata).unwrap(),
+            [
+                Package {
+                    language: Language::Rust,
+                    name: "clap".into(),
+                    version: "4.6.0".into(),
+                    direct: true,
+                    licence: Licence::Declared("MIT OR Apache-2.0".into()),
+                },
+                Package {
+                    language: Language::Rust,
+                    name: "anstream".into(),
+                    version: "1.0.0".into(),
+                    direct: false,
+                    licence: Licence::Undeclared,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn pnpm_packages_carry_their_importers_and_installed_licences() {
+        let lock: Value = crate::yaml::parse(
+            r#"
+lockfileVersion: '9.0'
+importers:
+  apps/web:
+    dependencies:
+      '@aperture/platform':
+        specifier: workspace:*
+        version: link:../../libs/ts/platform
+      next:
+        specifier: 16.4.6
+        version: 16.4.6(react@19.3.1)
+packages:
+  '@scope/thing@1.2.3':
+    resolution: {integrity: sha512-x}
+  next@16.4.6:
+    resolution: {integrity: sha512-y}
+  '@img/sharp-darwin-arm64@0.34.5':
+    resolution: {integrity: sha512-z}
+"#,
+        )
+        .unwrap();
+        let mut packages = pnpm(&lock).unwrap();
+        packages.sort_by(|a, b| a.name.cmp(&b.name));
+        let missing = attach_licences(
+            &mut packages,
+            &json!({
+                "MIT": [{"name": "next", "versions": ["16.4.6"], "license": "MIT"}],
+                "Unknown": [{"name": "@scope/thing", "versions": ["1.2.3"], "license": "Unknown"}]
+            }),
+        );
+        assert_eq!(missing, 1);
+        assert_eq!(
+            packages
+                .iter()
+                .map(|p| (
+                    p.name.as_str(),
+                    p.version.as_str(),
+                    p.direct,
+                    p.licence.clone()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "@img/sharp-darwin-arm64",
+                    "0.34.5",
+                    false,
+                    Licence::Unrecorded
+                ),
+                ("@scope/thing", "1.2.3", false, Licence::Undeclared),
+                ("next", "16.4.6", true, Licence::Declared("MIT".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn maven_artifacts_are_named_group_and_artifact() {
+        let packages = maven(&json!({
+            "artifacts": {"io.cucumber:cucumber-java": {"version": "7.0.0"}}
+        }));
+        assert_eq!(packages[0].name, "io.cucumber:cucumber-java");
+        assert_eq!(packages[0].version, "7.0.0");
+    }
+}

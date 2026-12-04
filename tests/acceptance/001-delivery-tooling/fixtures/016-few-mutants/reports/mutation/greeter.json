@@ -1,0 +1,76 @@
+{
+  "$schema": "https://git.io/mutation-testing-schema",
+  "schemaVersion": "2",
+  "thresholds": {
+    "high": 80,
+    "low": 60
+  },
+  "files": {
+    "services/greeter/src/domain/greeting.rs": {
+      "language": "rust",
+      "source": "",
+      "mutants": [
+        {
+          "id": "1",
+          "mutatorName": "replace return value",
+          "status": "Killed",
+          "location": {
+            "start": {
+              "line": 3,
+              "column": 5
+            },
+            "end": {
+              "line": 3,
+              "column": 20
+            }
+          }
+        },
+        {
+          "id": "2",
+          "mutatorName": "negate condition",
+          "status": "Survived",
+          "location": {
+            "start": {
+              "line": 4,
+              "column": 5
+            },
+            "end": {
+              "line": 4,
+              "column": 20
+            }
+          }
+        },
+        {
+          "id": "3",
+          "mutatorName": "replace + with -",
+          "status": "Killed",
+          "location": {
+            "start": {
+              "line": 5,
+              "column": 5
+            },
+            "end": {
+              "line": 5,
+              "column": 20
+            }
+          }
+        },
+        {
+          "id": "4",
+          "mutatorName": "replace return value",
+          "status": "Survived",
+          "location": {
+            "start": {
+              "line": 6,
+              "column": 5
+            },
+            "end": {
+              "line": 6,
+              "column": 20
+            }
+          }
+        }
+      ]
+    }
+  }
+}

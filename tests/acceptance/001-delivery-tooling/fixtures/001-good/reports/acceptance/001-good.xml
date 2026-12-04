@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="2" failures="0">
+  <testsuite name="suite" tests="2" failures="0">
+    <testcase name="@AC-1 greeting prints hello" classname="001-good/ac-1-greeting-prints-hello.spec.ts" time="0.1"></testcase>
+    <testcase name="@AC-2 greeting a name prints the name" classname="001-good/ac-2-greeting-a-name-prints-the-name.spec.ts" time="0.1"></testcase>
+  </testsuite>
+</testsuites>

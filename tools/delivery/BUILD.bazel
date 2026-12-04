@@ -1,0 +1,19 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "delivery",
+    srcs = glob(["src/**/*.rs"]),
+    compile_data = ["src/scenarios.cjs"],
+    crate_name = "aperture_delivery",
+    edition = "2024",
+    visibility = ["//apps/cli:__pkg__"],
+    deps = all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "delivery_test",
+    size = "small",
+    crate = ":delivery",
+    deps = all_crate_deps(normal_dev = True),
+)

@@ -1,0 +1,237 @@
+use std::path::Path;
+use std::process::Command;
+
+use crate::error::{Error, Result};
+
+pub fn run(root: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .map_err(|error| Error::new(format!("cannot run git: {error}")))?;
+    if !output.status.success() {
+        return Err(Error::new(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+pub fn succeeds(root: &Path, args: &[&str]) -> bool {
+    Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+pub fn resolve(root: &Path, reference: &str) -> Result<String> {
+    Ok(run(
+        root,
+        &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
+    )?
+    .trim()
+    .to_owned())
+}
+
+pub fn default_base(root: &Path) -> String {
+    ["origin/main", "main"]
+        .into_iter()
+        .find(|candidate| {
+            succeeds(
+                root,
+                &["rev-parse", "--verify", &format!("{candidate}^{{commit}}")],
+            )
+        })
+        .unwrap_or("HEAD")
+        .to_owned()
+}
+
+pub fn merge_base(root: &Path, base: Option<&str>) -> Result<String> {
+    let base = base.map_or_else(|| default_base(root), str::to_owned);
+    Ok(run(root, &["merge-base", "HEAD", &base])?.trim().to_owned())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commit {
+    pub sha: String,
+    pub subject: String,
+    pub trailers: Vec<(String, String)>,
+}
+
+impl Commit {
+    pub fn short(&self) -> &str {
+        &self.sha[..self.sha.len().min(12)]
+    }
+
+    pub fn trailer(&self, key: &str) -> Option<&str> {
+        self.trailers
+            .iter()
+            .rev()
+            .find(|(name, _)| name.eq_ignore_ascii_case(key))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+pub fn commits(root: &Path, range: &str) -> Result<Vec<Commit>> {
+    let log = run(
+        root,
+        &[
+            "log",
+            "--reverse",
+            "--format=%H%x1f%s%x1f%(trailers:only,unfold)%x1e",
+            range,
+        ],
+    )?;
+    Ok(log
+        .split('\x1e')
+        .filter_map(|record| {
+            let mut fields = record.trim_start_matches('\n').splitn(3, '\x1f');
+            let sha = fields.next()?.trim().to_owned();
+            if sha.is_empty() {
+                return None;
+            }
+            let subject = fields.next().unwrap_or_default().to_owned();
+            let trailers = fields
+                .next()
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| {
+                    let (key, value) = line.split_once(':')?;
+                    Some((key.trim().to_owned(), value.trim().to_owned()))
+                })
+                .collect();
+            Some(Commit {
+                sha,
+                subject,
+                trailers,
+            })
+        })
+        .collect())
+}
+
+pub fn changed_paths(root: &Path, sha: &str) -> Result<Vec<String>> {
+    Ok(run(
+        root,
+        &[
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            "--no-renames",
+            sha,
+        ],
+    )?
+    .lines()
+    .map(str::to_owned)
+    .collect())
+}
+
+pub fn diff_paths(root: &Path, base: &str) -> Result<Vec<String>> {
+    Ok(
+        run(root, &["diff", "--name-only", "--no-renames", base, "HEAD"])?
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffLine {
+    pub path: String,
+    pub line: usize,
+    pub text: String,
+    pub added: bool,
+}
+
+pub fn diff_lines(root: &Path, base: &str) -> Result<Vec<DiffLine>> {
+    let diff = run(
+        root,
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-renames",
+            "-U0",
+            base,
+            "HEAD",
+        ],
+    )?;
+    Ok(parse_diff(&diff))
+}
+
+pub fn parse_diff(diff: &str) -> Vec<DiffLine> {
+    let mut lines = Vec::new();
+    let mut path = String::new();
+    let mut old_line = 0;
+    let mut new_line = 0;
+    for line in diff.lines() {
+        if let Some(target) = line.strip_prefix("+++ ") {
+            if let Some(target) = target.strip_prefix("b/") {
+                target.clone_into(&mut path);
+            }
+        } else if line.starts_with("--- ") {
+            if let Some(source) = line.strip_prefix("--- a/") {
+                path = source.to_owned();
+            }
+        } else if let Some(header) = line.strip_prefix("@@ ") {
+            let mut parts = header.split_whitespace();
+            old_line = hunk_start(parts.next().unwrap_or_default());
+            new_line = hunk_start(parts.next().unwrap_or_default());
+        } else if let Some(text) = line.strip_prefix('+') {
+            lines.push(DiffLine {
+                path: path.clone(),
+                line: new_line,
+                text: text.to_owned(),
+                added: true,
+            });
+            new_line += 1;
+        } else if let Some(text) = line.strip_prefix('-') {
+            lines.push(DiffLine {
+                path: path.clone(),
+                line: old_line,
+                text: text.to_owned(),
+                added: false,
+            });
+            old_line += 1;
+        }
+    }
+    lines
+}
+
+fn hunk_start(range: &str) -> usize {
+    range
+        .trim_start_matches(['-', '+'])
+        .split(',')
+        .next()
+        .and_then(|start| start.parse().ok())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DIFF: &str = "diff --git a/x.ts b/x.ts\nindex 1..2 100644\n--- a/x.ts\n+++ b/x.ts\n@@ -3,2 +3,3 @@ fn\n-old one\n-old two\n+new one\n+new two\n+new three\ndiff --git a/gone.ts b/gone.ts\n--- a/gone.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n";
+
+    #[test]
+    fn diff_lines_carry_their_line_numbers() {
+        let lines = parse_diff(DIFF);
+        assert_eq!(
+            lines[0],
+            DiffLine {
+                path: "x.ts".into(),
+                line: 3,
+                text: "old one".into(),
+                added: false
+            }
+        );
+        assert_eq!(lines[4].line, 5);
+        assert!(lines[4].added);
+        assert_eq!(lines[5].path, "gone.ts");
+        assert_eq!(lines[5].text, "bye");
+    }
+}

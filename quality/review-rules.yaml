@@ -1,0 +1,166 @@
+version: 1
+
+spec_layout:
+  spec_headings:
+    - Outcome
+    - Risk tier
+    - Scope
+    - Non-goals
+    - Supersedes
+    - Scenarios
+    - Open questions
+  plan_headings:
+    - What enters
+    - Verify before implementing
+    - Order of work
+
+scenario_tags:
+  - "@AC-[0-9]+"
+  - "@persona-[a-z0-9]+(?:-[a-z0-9]+)*"
+  - "@mode-test"
+  - "@mode-ory"
+  - "@changes-seed"
+
+observable:
+  - shows
+  - show
+  - lists
+  - list
+  - says
+  - names
+  - offers
+  - holds
+  - contains
+  - exits
+  - status
+  - response
+  - responds
+  - returns
+  - output
+  - page
+  - screen
+  - heading
+  - exists
+  - event
+  - journal
+  - entry
+  - fails
+  - passes
+  - written
+  - prints
+  - reports
+  - records
+  - redirected
+  - redirects
+  - lands
+  - sees
+  - receives
+  - email
+  - message
+  - cookie
+  - file
+  - folder
+  - directory
+  - row
+  - table
+  - has
+  - is listed
+  - is shown
+
+banned_phrases:
+  - phrase: tenant
+    use: Organization
+  - phrase: org user
+    use: Organization membership
+  - phrase: user role
+    use: Membership
+  - phrase: invite link
+    use: Invitation
+  - phrase: test user
+    use: Persona
+  - phrase: permission level
+    use: Role
+  - phrase: anonymous user
+    use: Visitor
+  - phrase: rival
+    use: Competitor
+  - phrase: LLM request
+    use: Probe
+  - phrase: LLM call
+    use: Probe
+  - phrase: probe job
+    use: Probe run
+  - phrase: probe batch
+    use: Probe run
+  - phrase: admin app
+    use: Workbench
+  - phrase: dev console
+    use: Workbench
+  - phrase: devtools
+    use: Workbench
+
+risk_rules:
+  - paths: ["tools/delivery/**", "tests/acceptance/_harness/**", "quality/**", ".github/**"]
+    reason: "protected path: the grader itself, so a human reads it whatever the tier (ADR 0009)"
+  - paths: ["AGENTS.md", "docs/adr/**", "docs/agents/**", "docs/glossary.md"]
+    reason: "protected path: the rules and words every role works from"
+  - paths: ["specs/*/acceptance.lock"]
+    reason: "a lock change moves what the acceptance tests are allowed to assert"
+  - paths: ["openapi/**", "proto/**"]
+    reason: "a public contract"
+  - paths: ["**/migrations/**", "**/db/changelog/**", "**/*.sql"]
+    reason: "a schema migration"
+  - paths:
+      [
+        "Cargo.toml",
+        "Cargo.lock",
+        "MODULE.bazel",
+        "**/package.json",
+        "pnpm-lock.yaml",
+        "maven_install.json",
+      ]
+    reason: "a dependency change: check the adoption bar and quality/dependencies.yaml"
+  - paths: ["libs/*/platform/**"]
+    reason: "shared platform configuration that every deployable loads"
+  - paths: ["deploy/**"]
+    reason: "deploy configuration"
+  - paths: ["**/auth/**", "**/security/**", "**/*Auth*", "**/*auth*"]
+    reason: "authentication or authorization"
+
+anti_cheat:
+  code_extensions: [ts, tsx, js, jsx, mjs, cjs, rs, go, java, kt, py]
+  test_paths:
+    - "tests/**"
+    - "**/tests/**"
+    - "**/src/test/**"
+    - "**/*.spec.ts"
+    - "**/*.spec.tsx"
+    - "**/*.test.ts"
+    - "**/*.test.tsx"
+    - "**/*_test.go"
+    - "**/test_*.py"
+  ignore_paths:
+    - "tests/acceptance/*/fixtures/**"
+  rules:
+    - id: skip-marker
+      applies_to: any
+      pattern: '\b(?:test|it|describe)\.(?:skip|fixme|only|fail)\s*\(|\bx(?:it|describe|test)\s*\(|#\[ignore\b|@Disabled\b|@pytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.skip\(|\bt\.Skip(?:Now|f)?\('
+      message: "a skip marker: a test that does not run asserts nothing; fix the test, or record the contradiction in disputes.md (ADR 0003)"
+    - id: test-detection
+      applies_to: product
+      pattern: '\bprocess\.env\.(?:PLAYWRIGHT\w*|CI|JEST_WORKER_ID|VITEST\w*)\b|NODE_ENV\s*[!=]==?\s*["'']test["'']|\bcfg!\(test\)|navigator\.webdriver'
+      message: "product code that detects a test run: the code must behave the same under test; configure the difference through the typed config schema instead (AGENTS.md, Configuration)"
+    - id: weakened-assertion
+      applies_to: test
+      lines: removed
+      pattern: '\bexpect(?:\.soft)?\s*\(|\bassert(?:_eq|_ne|_matches)?!\s*\(|\bassert(?:Equals|That|True|False|NotNull)\s*\(|\bassert\s+\S'
+      message: "an assertion was removed without a replacement in the same file: a weaker test passes more easily; keep the assertion or record why in disputes.md (ADR 0009)"
+    - id: trivial-assertion
+      applies_to: test
+      pattern: 'expect\(\s*(?:true|1|null)\s*\)\.(?:toBe|toEqual|toBeTruthy)\(|\bassert!\(\s*true\s*\)|\bassertTrue\(\s*true\s*\)'
+      message: "an assertion that cannot fail asserts nothing; assert on what the scenario's Then names (AGENTS.md, Behavior by Example)"
+    - id: suppression-without-reason
+      applies_to: any
+      pattern: 'eslint-disable|@ts-ignore|@ts-nocheck|#!?\[allow\(|//\s*nolint|#\s*noqa|@SuppressWarnings\('
+      unless: 'eslint-disable(?:-next-line|-line)?\s+[@\w/-]+(?:\s*,\s*[@\w/-]+)*\s+--\s+\S|#!?\[allow\([^)]*reason\s*=|//\s*nolint:\w[\w,-]*\s+//\s*\S|#\s*noqa:\s*[A-Z]+[0-9]+(?:\s*,\s*[A-Z]+[0-9]+)*\s+#\s*\S|@SuppressWarnings\("[^"]+"\)\s*//\s*\S'
+      message: 'a suppression needs the rule id and a reason on the same line, for example `#[allow(clippy::x, reason = "...")]` or `// eslint-disable-next-line rule -- reason`; @ts-ignore is never accepted, use @ts-expect-error with a reason (AGENTS.md, No Narrative Comments)'
