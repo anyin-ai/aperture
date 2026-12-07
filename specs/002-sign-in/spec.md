@@ -13,6 +13,7 @@ Tier 2. Sign-in.
 ## Scope
 
 - The edge gains Oathkeeper. In test mode a test issuer proves identity, and a persona switcher at `/dev/login` signs a visitor in as a persona.
+- `core-api` trusts only an internal token signed with the edge key set, for the audience `core-api`, that has not expired (ADR 0006). `aperture dev up` generates the edge key set.
 - `seeds/personas.yaml`: the seven personas, each with an email on a reserved domain.
 - `GET /api/v1/me` returns the caller's identity and email.
 - The web app: the root page shows sign-in to a visitor and the signed-in person's email otherwise; sign-out; a `/status` page with the health of `core-api`.
@@ -147,6 +148,39 @@ Scenario: Status lists the edge and identity containers
   When the developer runs "aperture dev status"
   Then the output lists "postgres", "traefik", "core-api", "web", "oathkeeper", "test-issuer" and "persona-switcher"
   And each is shown as "healthy"
+```
+
+Scenarios 12 to 14 send a token to `core-api` from inside the stack, without passing through the edge, as anything on the stack's network could.
+
+```gherkin
+@AC-12 @persona-developer @mode-test
+Scenario: core-api refuses a token from the test issuer
+  Given the test issuer has signed a token for "viewer@acme"
+  When the developer sends "GET /api/v1/me" with that token to core-api, bypassing the edge
+  Then the response status is 401
+```
+
+```gherkin
+@AC-13 @persona-developer
+Scenario Outline: core-api refuses an internal token it must not trust
+  Given the developer has signed an internal token for "viewer@acme" with the edge key set, with "<claim>" set to <value>
+  When the developer sends "GET /api/v1/me" with that token to core-api, bypassing the edge
+  Then the response status is 401
+
+  Examples:
+    | claim | value                    |
+    | aud   | "mcp-server"             |
+    | iss   | "https://issuer.invalid" |
+    | exp   | one second ago           |
+```
+
+```gherkin
+@AC-14 @persona-developer
+Scenario: core-api accepts a token signed with a key added to the edge key set
+  Given the developer has added a second key to the edge key set and signed an internal token for "viewer@acme" with it
+  When the developer sends "GET /api/v1/me" with that token to core-api, bypassing the edge
+  Then the response status is 200
+  And the response body has "email" equal to "viewer@acme.example"
 ```
 
 ## Open questions

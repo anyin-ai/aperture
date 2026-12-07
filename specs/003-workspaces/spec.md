@@ -14,7 +14,7 @@ Tier 2. Tenancy.
 
 ## Scope
 
-- The tenancy module gains organizations, organization memberships, workspaces and memberships, with row-level security and Keto as a projection.
+- The tenancy module gains organizations, organization memberships, workspaces and memberships, with row-level security. Keto does not enter; it waits for the first spec that shares a single object (ADR 0005).
 - Four API operations, marked `x-spec: "003"` in [openapi/core-api.yaml](../../openapi/core-api.yaml).
 - The web app: onboarding, the workspace overview at `/o/{organization}/w/{workspace}`, renaming a workspace.
 - Seeding: `aperture dev seed personas` creates the organizations and workspaces of the two owner personas through the API, and `aperture dev up` runs it. `aperture dev seed reset` returns the stack to the seeded state.
