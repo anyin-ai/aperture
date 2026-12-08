@@ -1,0 +1,20 @@
+http:
+  routers:
+    core-api:
+      entryPoints: [web]
+      rule: PathPrefix(`/api/`)
+      service: core-api
+    web:
+      entryPoints: [web]
+      rule: PathPrefix(`/`)
+      service: web
+
+  services:
+    core-api:
+      loadBalancer:
+        servers:
+          - url: http://core-api:8080
+    web:
+      loadBalancer:
+        servers:
+          - url: http://web:3000

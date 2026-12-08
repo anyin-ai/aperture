@@ -1,0 +1,6 @@
+packages:
+  - apps/web
+  - libs/ts/platform
+  - tests/acceptance
+
+allowBuilds: {}
