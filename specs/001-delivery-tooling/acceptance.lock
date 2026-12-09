@@ -53,7 +53,7 @@
     {
       "file": "tests/acceptance/001-delivery-tooling/ac-17-a-tier-2-verifier-on-the-implementers-model-family-is-refused.spec.ts",
       "scenario": "@AC-17",
-      "sha256": "eaccb5c1449df52b2e7378ea6a2cb804bb18595243bbb59a0732ac1e438b145f"
+      "sha256": "3248e663df12291dff986a12db7d166fe1a6c8013502f25c49b3a2046cb49bf0"
     },
     {
       "file": "tests/acceptance/001-delivery-tooling/ac-18-the-scorecard-has-one-entry-per-check.spec.ts",

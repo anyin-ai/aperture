@@ -9,13 +9,14 @@ test("@AC-17 a Tier 2 verifier on the implementer's model family is refused", as
     () => {
       expect(repo.read("specs/015-low-mutation/spec.md")).toContain("Tier 2.");
       const roles = repo.read("quality/roles.yaml");
-      expect(roles).toContain("model_families: {}");
+      const modelFamilies = /^model_families:[^\n]*(?:\n(?:[ \t]+[^\n]*|[ \t]*(?=\n[ \t]+)))*/m;
+      expect(roles).toMatch(modelFamilies);
       repo.commit(
         "chore: name the fixture model family",
         { Role: "maintainer" },
         {
           "quality/roles.yaml": roles.replace(
-            "model_families: {}",
+            modelFamilies,
             'model_families:\n  fixture-family:\n    - "fixture-large-*"\n    - "fixture-small-*"',
           ),
         },
