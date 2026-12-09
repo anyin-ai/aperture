@@ -117,7 +117,9 @@ session_rules:
 model_families:
   claude:
     - "claude-*"
+    - "*.claude-*"
     - "**/claude-*"
+    - "**/*.claude-*"
     - "**/opus*"
     - "**/sonnet*"
     - "**/haiku*"
