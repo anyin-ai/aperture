@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="3" failures="0">
+  <testsuite name="suite" tests="3" failures="0">
+    <testcase name="greeting_says_hello" classname="greeter::domain" time="0.1"></testcase>
+    <testcase name="greeting_names_the_person" classname="greeter::domain" time="0.1"></testcase>
+    <testcase name="an_empty_name_is_refused" classname="greeter::domain" time="0.1"></testcase>
+  </testsuite>
+</testsuites>

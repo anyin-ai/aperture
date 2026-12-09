@@ -1,13 +1,27 @@
 load("@crates//:defs.bzl", "all_crate_deps")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 
+config_setting(
+    name = "release",
+    values = {"compilation_mode": "opt"},
+)
+
 rust_binary(
     name = "aperture",
     srcs = glob(["src/**/*.rs"]),
+    crate_features = select({
+        ":release": [],
+        "//conditions:default": ["development"],
+    }),
     crate_root = "src/main.rs",
     edition = "2024",
     visibility = ["//visibility:public"],
-    deps = ["//libs/rust/platform"] + all_crate_deps(normal = True),
+    deps = [
+        "//libs/rust/platform",
+    ] + select({
+        ":release": [],
+        "//conditions:default": ["//tools/delivery"],
+    }) + all_crate_deps(normal = True),
 )
 
 rust_test(
@@ -21,6 +35,10 @@ rust_test(
     name = "cli_test",
     size = "small",
     srcs = ["tests/cli.rs"],
+    crate_features = select({
+        ":release": [],
+        "//conditions:default": ["development"],
+    }),
     data = [":aperture"],
     edition = "2024",
     rustc_env = {"CARGO_BIN_EXE_aperture": "$(rootpath :aperture)"},

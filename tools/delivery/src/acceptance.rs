@@ -1,0 +1,255 @@
+use std::path::Path;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::error::{Error, Result};
+use crate::repo::{Repo, SpecDir};
+use crate::typescript;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestCase {
+    pub file: String,
+    pub title: String,
+    pub line: usize,
+    pub tags: Vec<String>,
+}
+
+impl TestCase {
+    pub fn location(&self) -> String {
+        format!("{}:{}", self.file, self.line)
+    }
+}
+
+static CALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?m)^[ \t]*test(?:\.(?:only|skip|fixme|fail))?\(\s*["'`]"#).unwrap()
+});
+static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@AC-\d+\b").unwrap());
+
+pub fn files(repo: &Repo, spec: &SpecDir) -> Result<Vec<String>> {
+    let mut found = Vec::new();
+    let dir = repo.path(&spec.tests());
+    if dir.is_dir() {
+        walk(&repo.root, &dir, &mut found)?;
+    }
+    found.sort();
+    Ok(found)
+}
+
+fn walk(root: &Path, dir: &Path, found: &mut Vec<String>) -> Result<()> {
+    let entries = std::fs::read_dir(dir).map_err(|error| Error::io(dir, &error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| Error::io(dir, &error))?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if name != "fixtures" && name != "node_modules" {
+                walk(root, &path, found)?;
+            }
+        } else if name.ends_with(".spec.ts") {
+            found.push(relative(root, &path));
+        }
+    }
+    Ok(())
+}
+
+pub fn relative(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+pub fn cases(repo: &Repo, spec: &SpecDir) -> Result<Vec<TestCase>> {
+    let mut cases = Vec::new();
+    for file in files(repo, spec)? {
+        let text = crate::error::read(&repo.path(&file))?;
+        cases.extend(parse(&file, &text));
+    }
+    Ok(cases)
+}
+
+pub fn parse(file: &str, text: &str) -> Vec<TestCase> {
+    let code = typescript::code(text);
+    CALL.find_iter(&code.text)
+        .filter_map(|call| {
+            let title = text.get(code.literal(call.end() - 1)?)?.to_owned();
+            let line = text[..call.start()].matches('\n').count() + 1;
+            let tags = TAG
+                .find_iter(&title)
+                .map(|tag| tag.as_str().to_owned())
+                .collect();
+            Some(TestCase {
+                file: file.to_owned(),
+                title,
+                line,
+                tags,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_test_title_cites_its_tags() {
+        let text = "import x;\n\ntest(\"@AC-3 a scenario\", async () => {\n  await test.step(\"Given @AC-9\", () => {});\n});\n";
+        let cases = parse("tests/acceptance/001-good/ac-3.spec.ts", text);
+        assert_eq!(cases.len(), 1);
+        assert_eq!(cases[0].tags, ["@AC-3"]);
+        assert_eq!(cases[0].line, 3);
+    }
+
+    #[test]
+    fn single_quotes_templates_and_modifiers_are_titles_too() {
+        let text = concat!(
+            "test('@AC-1 one', () => {});\n",
+            "test.",
+            "only(`@AC-2 two`, () => {});\n",
+            "test.describe(\"@AC-5 not a test\", () => {});\n"
+        );
+        let tags: Vec<_> = parse("f", text)
+            .into_iter()
+            .flat_map(|case| case.tags)
+            .collect();
+        assert_eq!(tags, ["@AC-1", "@AC-2"]);
+    }
+
+    #[test]
+    fn a_test_call_inside_an_expression_is_not_a_test() {
+        let text =
+            "test(\"@AC-22 x\", () => {\n  const s = original.replace('test(\"@AC-1', 'x');\n});\n";
+        let cases = parse("f", text);
+        assert_eq!(cases.len(), 1);
+        assert_eq!(cases[0].tags, ["@AC-22"]);
+    }
+
+    #[test]
+    fn a_title_may_cite_two_tags_or_none() {
+        let cases = parse(
+            "f",
+            "test(\"@AC-1 and @AC-2\", () => {});\ntest(\"plain\", () => {});\n",
+        );
+        assert_eq!(cases[0].tags.len(), 2);
+        assert!(cases[1].tags.is_empty());
+    }
+
+    fn tags(text: &str) -> Vec<String> {
+        parse("f", text)
+            .into_iter()
+            .flat_map(|case| case.tags)
+            .collect()
+    }
+
+    #[test]
+    fn a_block_commented_test_call_is_not_a_test() {
+        let text = "/*\ntest(\"@AC-1 a scenario needs an executable test\", async () => {});\n*/\n";
+        assert!(parse("f", text).is_empty());
+    }
+
+    #[test]
+    fn a_line_commented_test_call_is_not_a_test() {
+        let text = "// test(\"@AC-1 x\", async () => {});\n//\ttest('@AC-2 y', () => {});\n";
+        assert!(parse("f", text).is_empty());
+    }
+
+    #[test]
+    fn doc_comments_and_comments_after_code_hide_test_calls() {
+        let text = concat!(
+            "/**\n",
+            " * test(\"@AC-1 in a doc comment\", () => {});\n",
+            " */\n",
+            "const x = 1; /* start\n",
+            "test(\"@AC-2 in a comment opened after code\", () => {});\n",
+            "end */\n",
+            "const y = 2; // trailing\n",
+        );
+        assert!(parse("f", text).is_empty());
+    }
+
+    #[test]
+    fn a_test_call_inside_a_multi_line_string_is_not_a_test() {
+        let text = concat!(
+            "const fixture = `\n",
+            "test(\"@AC-1 inside a template\", () => {});\n",
+            "`;\n",
+            "const other = \"\\\n",
+            "test('@AC-2 inside a continued string', () => {});\";\n",
+        );
+        assert!(parse("f", text).is_empty());
+    }
+
+    #[test]
+    fn a_test_after_a_comment_keeps_its_line_and_title() {
+        let text = concat!(
+            "/* a \"quoted\" 'comment' with `ticks`\n",
+            "   test(\"@AC-9 commented\", () => {}); */\n",
+            "/* inline */ test(\"@AC-3 real // not a comment /* nor this\", () => {});\n",
+            "test(// first argument follows\n",
+            "  '@AC-4 also real', () => {});\n",
+        );
+        let cases = parse("f", text);
+        assert_eq!(cases.len(), 2);
+        assert_eq!(cases[0].title, "@AC-3 real // not a comment /* nor this");
+        assert_eq!(cases[0].line, 3);
+        assert_eq!(cases[1].tags, ["@AC-4"]);
+        assert_eq!(cases[1].line, 4);
+    }
+
+    #[test]
+    fn comment_markers_inside_strings_do_not_hide_the_next_test() {
+        let text = concat!(
+            "const url = \"http://localhost:8080/*\";\n",
+            "const glob = 'specs/**/*.md';\n",
+            "test(\"@AC-1 x\", () => {});\n",
+            "const end = `*/ ${url} /*`;\n",
+            "test(\"@AC-2 y\", () => {});\n",
+        );
+        assert_eq!(tags(text), ["@AC-1", "@AC-2"]);
+    }
+
+    #[test]
+    fn regular_expression_literals_are_not_strings_or_comments() {
+        let text = concat!(
+            "const quote = /[\"'`]/g;\n",
+            "const slashes = /\\/\\*[^/]*/;\n",
+            "test(\"@AC-1 x\", () => {\n",
+            "  expect(a / b / c).toBe(1); // \"\n",
+            "});\n",
+            "test(\"@AC-2 y\", () => {});\n",
+        );
+        assert_eq!(tags(text), ["@AC-1", "@AC-2"]);
+    }
+
+    #[test]
+    fn a_template_title_with_an_expression_is_read_whole() {
+        let text =
+            "test(`@AC-1 ${name} /* not a comment */`, () => {});\ntest(\"@AC-2 y\", () => {});\n";
+        let cases = parse("f", text);
+        assert_eq!(cases[0].title, "@AC-1 ${name} /* not a comment */");
+        assert_eq!(tags(text), ["@AC-1", "@AC-2"]);
+    }
+
+    #[test]
+    fn an_unterminated_title_is_not_a_test() {
+        assert!(parse("f", "test(\"@AC-1 x\n, () => {});\n").is_empty());
+    }
+
+    #[test]
+    fn fixtures_are_not_tests_of_the_spec() {
+        let dir = tempfile::tempdir().unwrap();
+        let tests = dir.path().join("tests/acceptance/001-good");
+        std::fs::create_dir_all(tests.join("fixtures/x")).unwrap();
+        std::fs::write(tests.join("ac-1.spec.ts"), "").unwrap();
+        std::fs::write(tests.join("helper.ts"), "").unwrap();
+        std::fs::write(tests.join("fixtures/x/ac-1.spec.ts"), "").unwrap();
+        let repo = Repo::new(dir.path().to_path_buf(), None);
+        let spec = SpecDir::parse("001-good").unwrap();
+        assert_eq!(
+            files(&repo, &spec).unwrap(),
+            ["tests/acceptance/001-good/ac-1.spec.ts"]
+        );
+    }
+}

@@ -1,0 +1,140 @@
+name: delivery
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: delivery-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  grader:
+    runs-on: ubuntu-24.04
+    outputs:
+      base: ${{ steps.base.outputs.sha }}
+      binding: ${{ steps.build.outputs.binding }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}
+          repository-cache: true
+      - name: Find the merge base
+        id: base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: echo "sha=$(git merge-base "$BASE_SHA" HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Build the CLI at the merge base
+        id: build
+        env:
+          MERGE_BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          git worktree add --detach "$RUNNER_TEMP/base" "$MERGE_BASE"
+          (cd "$RUNNER_TEMP/base" && bazel build --config=ci //apps/cli:aperture \
+            && cp -L bazel-bin/apps/cli/aperture "$RUNNER_TEMP/bin/product")
+          if [ -d "$RUNNER_TEMP/base/tools/delivery" ]; then
+            cp "$RUNNER_TEMP/bin/product" "$RUNNER_TEMP/bin/grader"
+            echo "binding=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::The merge base $MERGE_BASE has no tools/delivery, so the delivery checks are built from this pull request and do not block it (bootstrap, ADR 0009)."
+            bazel build --config=ci //apps/cli:aperture
+            cp -L bazel-bin/apps/cli/aperture "$RUNNER_TEMP/bin/grader"
+            echo "binding=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: grader
+          path: ${{ runner.temp }}/bin/
+          retention-days: 1
+
+  check:
+    name: ${{ matrix.check }}
+    needs: grader
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    continue-on-error: ${{ needs.grader.outputs.binding != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [scenario-trace, acceptance-integrity, red-proof, anti-cheat, role-separation, dependencies]
+    env:
+      CHECK: ${{ matrix.check }}
+      MERGE_BASE: ${{ needs.grader.outputs.base }}
+      BINDING: ${{ needs.grader.outputs.binding }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: grader
+          path: ${{ runner.temp }}/bin
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+      - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
+        if: matrix.check == 'red-proof'
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}
+          repository-cache: true
+      - name: Prepare the grader's checkout
+        run: |
+          chmod +x "$RUNNER_TEMP/bin/grader" "$RUNNER_TEMP/bin/product"
+          corepack enable
+          tooling="$GITHUB_WORKSPACE"
+          if [ "$BINDING" = "true" ]; then
+            tooling="$RUNNER_TEMP/tooling"
+            git worktree add --detach "$tooling" "$MERGE_BASE"
+            pnpm --dir "$tooling" install --frozen-lockfile --filter @aperture/acceptance
+          fi
+          pnpm install --frozen-lockfile --filter @aperture/acceptance
+          echo "TOOLING=$tooling" >> "$GITHUB_ENV"
+      - name: Run the check
+        run: |
+          grader=("$RUNNER_TEMP/bin/grader" --delivery-tooling "$TOOLING")
+          case "$CHECK" in
+            scenario-trace | acceptance-integrity)
+              "${grader[@]}" dev spec check --all --only "$CHECK"
+              ;;
+            anti-cheat)
+              "${grader[@]}" dev verify branch --base "$MERGE_BASE"
+              ;;
+            role-separation)
+              "${grader[@]}" dev role check --base "$MERGE_BASE"
+              ;;
+            dependencies)
+              pnpm install --frozen-lockfile
+              "${grader[@]}" dev verify dependencies
+              ;;
+            red-proof)
+              specs=$(git diff --name-only "$MERGE_BASE" HEAD -- 'specs/*/acceptance.lock' | cut -d/ -f2)
+              if [ -z "$specs" ]; then
+                echo "No acceptance.lock changed."
+                exit 0
+              fi
+              pnpm --dir tests/acceptance exec playwright install --with-deps chromium
+              failed=0
+              for spec in $specs; do
+                if "${grader[@]}" dev spec lock "$spec" --base "$MERGE_BASE" --check; then
+                  continue
+                fi
+                case "$spec" in
+                  000-boot | 001-delivery-tooling)
+                    echo "::warning::$spec is a bootstrap spec, which has no RED gate (ADR 0009)."
+                    ;;
+                  *) failed=1 ;;
+                esac
+              done
+              exit "$failed"
+              ;;
+          esac

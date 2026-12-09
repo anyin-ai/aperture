@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "spec": "014-repaired",
+  "base": "fixture",
+  "runner": "<computed>",
+  "harness": "<computed>",
+  "tests": [
+    {
+      "file": "tests/acceptance/014-repaired/ac-1-greeting-prints-hello.spec.ts",
+      "scenario": "@AC-1",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "retires": []
+}

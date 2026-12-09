@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "spec": "005-untested",
+  "base": "fixture",
+  "runner": "<computed>",
+  "harness": "<computed>",
+  "tests": [
+    {
+      "file": "tests/acceptance/005-untested/ac-1-greeting-prints-hello.spec.ts",
+      "scenario": "@AC-1",
+      "sha256": "<computed>"
+    }
+  ],
+  "retires": []
+}

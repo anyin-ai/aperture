@@ -7,6 +7,8 @@
     "test": "playwright test"
   },
   "devDependencies": {
+    "@cucumber/gherkin": "43.1.0",
+    "@cucumber/messages": "35.0.0",
     "@playwright/test": "1.65.2",
     "@types/node": "24.19.4",
     "eslint": "10.16.0",

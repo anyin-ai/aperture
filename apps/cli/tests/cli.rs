@@ -46,6 +46,28 @@ fn help_lists_the_dev_commands() {
 }
 
 #[test]
+fn the_delivery_commands_exist_only_in_development_builds() {
+    let home = tempfile::tempdir().unwrap();
+    let output = aperture(home.path())
+        .args(["dev", "--help"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let help = String::from_utf8_lossy(&output.stdout);
+    let listed: Vec<&str> = help
+        .lines()
+        .filter_map(|line| line.strip_prefix("  ")?.split_whitespace().next())
+        .collect();
+    for command in ["spec", "role", "verify", "doctor"] {
+        assert_eq!(
+            listed.contains(&command),
+            cfg!(feature = "development"),
+            "{command} in:\n{help}"
+        );
+    }
+}
+
+#[test]
 fn an_unknown_aperture_variable_fails_with_its_name() {
     let home = tempfile::tempdir().unwrap();
     let output = aperture(home.path())

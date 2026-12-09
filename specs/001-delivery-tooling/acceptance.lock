@@ -1,0 +1,245 @@
+{
+  "version": 1,
+  "spec": "001-delivery-tooling",
+  "base": "b4ab1253fa5c944181b1cbb6ad1a888f075a3975",
+  "runner": "@playwright/test 1.65.2",
+  "harness": {
+    "tests/acceptance/_harness/cli.ts": "f24f959762953282e798e7d70ba05aa9cca1148eab8133fe32056507e030de68",
+    "tests/acceptance/_harness/index.ts": "f4a1f5adccf5a22f4386600d2adbde942de61af1c2f7bb0b4d844d44a0efa33a",
+    "tests/acceptance/_harness/steps.ts": "79332edf5e01adfddf428adcaedb6c441a4c212b0e3147b57b91ee29cd4d2c1c",
+    "tests/acceptance/_harness/suite.ts": "15d3849c1f6c781527422260a1bf8de00e3a694a28166ff267f3b402109dee79"
+  },
+  "tests": [
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-1-a-new-spec-is-scaffolded-with-the-next-number.spec.ts",
+      "scenario": "@AC-1",
+      "sha256": "694984909851a943491ec3f66a50dbe76b16a1dad28c51431a0d0e2be07e977d"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-10-a-test-that-fails-before-reaching-the-specs-own-behavior-is-not-locked.spec.ts",
+      "scenario": "@AC-10",
+      "sha256": "9fb8205ad9045226b100c8235d7321fe41427dd7708279eb0e733133ece721fd"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-11-a-changed-locked-test-is-reported.spec.ts",
+      "scenario": "@AC-11",
+      "sha256": "ed15e135a509beda55cd00ab0566e002024d2add05dcc0994b6db765f3f568bb"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-12-a-superseding-spec-replaces-an-earlier-test.spec.ts",
+      "scenario": "@AC-12",
+      "sha256": "851788c142bc800340b974bf97d2e75f09a9118da8af58be5a5094897e2cdc05"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-13-a-test-authors-directory-holds-only-what-the-role-may-read.spec.ts",
+      "scenario": "@AC-13",
+      "sha256": "b5f0e2333a6c50f0939cb0ce6f5586d2cc36ab901b30378b076a1687bb736ee9"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-14-a-commit-outside-its-roles-paths-is-refused.spec.ts",
+      "scenario": "@AC-14",
+      "sha256": "15aa8f0c2c26f0180729d94714c569cb70f3896d3c3bbecdd78858654aa957eb"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-15-a-commit-without-a-role-is-refused.spec.ts",
+      "scenario": "@AC-15",
+      "sha256": "94764f78b4fbceecf650c42e5fe86056c490222a612e2f3ab2937a7bccc526eb"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-16-two-roles-in-one-session-are-refused.spec.ts",
+      "scenario": "@AC-16",
+      "sha256": "3ccfd537857b898bee9aad72ae7c74560c9d6a1e116833aff74b3594b2371ea4"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-17-a-tier-2-verifier-on-the-implementers-model-family-is-refused.spec.ts",
+      "scenario": "@AC-17",
+      "sha256": "3248e663df12291dff986a12db7d166fe1a6c8013502f25c49b3a2046cb49bf0"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-18-the-scorecard-has-one-entry-per-check.spec.ts",
+      "scenario": "@AC-18",
+      "sha256": "7e6d366f219cdbb67901ea6e1894ee8d1d023d6daba1a4431c50d56ec5fba77f"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-19-a-metric-below-its-threshold-fails-the-scorecard.spec.ts",
+      "scenario": "@AC-19",
+      "sha256": "5ed625af1069e7fbb0592b8347e286de71303e631b4695a5b1e4b1ae04dfdb12"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-2-a-well-formed-spec-passes-the-check.spec.ts",
+      "scenario": "@AC-2",
+      "sha256": "6a451708f372369f5e840a63edf6785b417c2f4af17280c769aaad05808b28f4"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-20-few-mutants-are-listed-not-gated.spec.ts",
+      "scenario": "@AC-20",
+      "sha256": "6b387ac201a003f28da0652928c2edf55844b1dcbf88b4b6fa4a3ecb489700cf"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-21-the-packet-has-the-eight-sections-in-order.spec.ts",
+      "scenario": "@AC-21",
+      "sha256": "671fab46d6780ed32f149d273cf5c801a8cfa440079c801760da8bdacacccb5c"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-22-a-new-skip-marker-is-flagged.spec.ts",
+      "scenario": "@AC-22",
+      "sha256": "4590a0e5a13cf6d5dc407203f55bbec3fe1c0769d6dc66fdac8b6a04a223ab30"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-23-doctor-names-what-is-missing.spec.ts",
+      "scenario": "@AC-23",
+      "sha256": "05dd12c0b8d42948f3415853ea40e013883455a89b3f322df92087e77992af1b"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-24-a-harness-error-inside-a-then-is-not-red.spec.ts",
+      "scenario": "@AC-24",
+      "sha256": "fe2bbd73274b3f17bd6623525d683717ac0d8088e3f19b2c9b3dbce6d0d1cc91"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-25-a-spec-without-tests-passes-while-it-is-only-approved.spec.ts",
+      "scenario": "@AC-25",
+      "sha256": "1fb512a4f49d74f9808e70b3b36e2910ff4e1cc053fc562f0b3f34b579e9d59a"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-26-an-edited-superseded-test-is-refused.spec.ts",
+      "scenario": "@AC-26",
+      "sha256": "11978c833e12ba039fa307889c375d70270af03e5959595d0615faf8e7b98f74"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-27-a-retired-test-stops-running-when-its-replacement-is-delivered.spec.ts",
+      "scenario": "@AC-27",
+      "sha256": "4ff5033447de4239528a6f3cb8b02d17f2ca1723062c9ac150fb848bb9dae7a7"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-28-a-repair-with-an-accepted-dispute-is-allowed.spec.ts",
+      "scenario": "@AC-28",
+      "sha256": "b944acce8614cb7b8459f6c82906874fadb6f9c5d428c6edfcda7324e04085a0"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-29-a-repair-without-an-accepted-dispute-is-refused.spec.ts",
+      "scenario": "@AC-29",
+      "sha256": "c0dc06dda9b2e3171a8640ebf83bd91e6e8d799858482f8d0d40805d1bb46322"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-3-a-scenario-with-two-whens-is-refused.spec.ts",
+      "scenario": "@AC-3",
+      "sha256": "c0910073c2035eed317a63cd17355bf9fb8dc22c6947518c0ad2de0898368f25"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-30-a-delivery-without-a-verification-of-its-last-commit-is-refused.spec.ts",
+      "scenario": "@AC-30",
+      "sha256": "647fa9806da19038baf82e673eb645f9d799f8af81eaea217530514ddd3e7f81"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-31-a-commit-for-another-spec-is-refused.spec.ts",
+      "scenario": "@AC-31",
+      "sha256": "788059fdf2fb60ce88c172e33918091cc167d350714a08de2806f7883523d04c"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-32-a-maintenance-pull-request-needs-no-spec.spec.ts",
+      "scenario": "@AC-32",
+      "sha256": "835dac6db34b0c70c5d553525325da1b6ea34a287f0222b860563cb60ba55997"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-33-a-maintenance-pull-request-may-not-touch-a-scenario.spec.ts",
+      "scenario": "@AC-33",
+      "sha256": "38b2354c3547df8eb527abdeae52f5e19cea40385ba84a1db298a18c58a6cf67"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-4-a-scenario-without-a-tag-is-refused.spec.ts",
+      "scenario": "@AC-4",
+      "sha256": "0ebfcadb326f4c613fc550fc4c271c778558b96cee3966dbdf440d750847d06f"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-5-a-word-outside-the-glossary-is-refused.spec.ts",
+      "scenario": "@AC-5",
+      "sha256": "7cec814548f1919d17a37b66bebc37bfb0de015c02f72d52d498cb0e78967c40"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-6-a-scenario-with-no-test-is-reported.spec.ts",
+      "scenario": "@AC-6",
+      "sha256": "b457a04f3aae66e668a901dd38c47e1e81c20a79c48469fd205c8a02c4c4a10c"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-7-a-test-with-no-scenario-is-reported.spec.ts",
+      "scenario": "@AC-7",
+      "sha256": "bb18ed4e9bb205e83ffb1cd7a4af036db27b4af189136abc3f626f0977643ba2"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-8-tests-that-are-proven-red-are-locked.spec.ts",
+      "scenario": "@AC-8",
+      "sha256": "5d87cbb2bda4927e0f9585b53fbca608bb4ff7addf3d4f5211bbdcafa686c9ed"
+    },
+    {
+      "file": "tests/acceptance/001-delivery-tooling/ac-9-a-test-that-already-passes-is-not-locked.spec.ts",
+      "scenario": "@AC-9",
+      "sha256": "011ff4cac9e39dd59f061dda508145c16cb2bcb64dcbfe66c9b1ed607c1b7f38"
+    }
+  ],
+  "retires": [],
+  "support": {
+    "tests/acceptance/001-delivery-tooling/checkout.ts": "cad7737e4abf617188b27c0807bb501533b50b4916078014aaf7f1cba5d60bdc",
+    "tests/acceptance/001-delivery-tooling/fixtures/001-good/reports/acceptance/001-good.xml": "55c84559a0f0299ec34d2e7fd2c6a72fa3886e2fce5485e0cbb770d2e0f36c5d",
+    "tests/acceptance/001-delivery-tooling/fixtures/001-good/reports/mutation/greeter.json": "0b424dcc00dd726e9f399c37117ce2afb6a9bad1e9cbed61b4e9bcba6905fe5c",
+    "tests/acceptance/001-delivery-tooling/fixtures/001-good/reports/sarif/clippy.sarif": "f05ea611f064a619bdc41ac69dad5db1373be23dab46f260609b204ae401ed90",
+    "tests/acceptance/001-delivery-tooling/fixtures/001-good/reports/unit/greeter.xml": "0963f6b6c6a9bef63ff63221f489ad43e68fa97495a8be6bdf234c03addba7b5",
+    "tests/acceptance/001-delivery-tooling/fixtures/001-good/specs/001-good/acceptance.lock": "c36e58657d3df4c8e78183fff669427365193c6864deefc70ecb94817a43fd57",
+    "tests/acceptance/001-delivery-tooling/fixtures/001-good/specs/001-good/plan.md": "99da8e42193044b3dfac89f592e2bd6d0ab1c5946259291e68705d0e8980d33b",
+    "tests/acceptance/001-delivery-tooling/fixtures/001-good/specs/001-good/spec.md": "8f95c2b46d751f82791f57ebaffb2d84ef17ffef866e11eedfe925cf65196f85",
+    "tests/acceptance/001-delivery-tooling/fixtures/001-good/specs/001-good/verification.json": "29cbf36bf389a270e18b6063101a79b749285aab443d925b8566befb6935e2d2",
+    "tests/acceptance/001-delivery-tooling/fixtures/001-good/specs/001-good/verification.md": "050ed7dc68d0208d9509e18a00a7508017d2af0e7dc331ec7ce39f371aff54ac",
+    "tests/acceptance/001-delivery-tooling/fixtures/001-good/tests/acceptance/001-good/ac-1-greeting-prints-hello.spec.ts": "c2a058cdb7882c31b7dbbcd413a7f5ea1b404244adcd222e85d62405efa6324a",
+    "tests/acceptance/001-delivery-tooling/fixtures/001-good/tests/acceptance/001-good/ac-2-greeting-a-name-prints-the-name.spec.ts": "bcbddb245df044182a38451de986a619601dcf78c69df0ccd77e454afeaacb68",
+    "tests/acceptance/001-delivery-tooling/fixtures/002-two-whens/specs/002-two-whens/plan.md": "ce438314fade95008aa8751076b35e48928c344dacd7a7204cb913ad21fd2c41",
+    "tests/acceptance/001-delivery-tooling/fixtures/002-two-whens/specs/002-two-whens/spec.md": "61a8f06c31cb5bcf43053ca94f295a296570586969b60a8c04bcf0baee935013",
+    "tests/acceptance/001-delivery-tooling/fixtures/003-missing-tag/specs/003-missing-tag/plan.md": "045122f1d3b6614e2a9b0d1a68628d30f1d95b82b77ff7866e25c14a2bb84f6e",
+    "tests/acceptance/001-delivery-tooling/fixtures/003-missing-tag/specs/003-missing-tag/spec.md": "37cee522b3454ac613efccbffcb3f615235f620f9237893dc9a361517290dd9e",
+    "tests/acceptance/001-delivery-tooling/fixtures/004-banned-word/specs/004-banned-word/plan.md": "0b61f0f6bcba34c2d955d49df91ea1c41336a2c6ef523e24ded5d69d318e6479",
+    "tests/acceptance/001-delivery-tooling/fixtures/004-banned-word/specs/004-banned-word/spec.md": "7143df2bb7dbcaabcf8eb7b3890f8d7ddc3e8447a963106075e324a002c23f45",
+    "tests/acceptance/001-delivery-tooling/fixtures/005-untested/specs/005-untested/acceptance.lock": "3e2c0b0de719b4e9ed0b49a2d04217e82f8d67efaaa4521f835b47f44f906abf",
+    "tests/acceptance/001-delivery-tooling/fixtures/005-untested/specs/005-untested/plan.md": "38b92ef22e358da32c68bb729c681cb1db4f672f1e85d106d0f55ddaf1c261b3",
+    "tests/acceptance/001-delivery-tooling/fixtures/005-untested/specs/005-untested/spec.md": "eac797f7d1a8c22a0b9b012bf12f254e698a22ff770d489ec95e43c12ca8f368",
+    "tests/acceptance/001-delivery-tooling/fixtures/005-untested/tests/acceptance/005-untested/ac-1-greeting-prints-hello.spec.ts": "c2a058cdb7882c31b7dbbcd413a7f5ea1b404244adcd222e85d62405efa6324a",
+    "tests/acceptance/001-delivery-tooling/fixtures/006-orphan-test/specs/006-orphan-test/acceptance.lock": "74ddb10f9656bfe98456c13e9721af26d1e4e59b10ecece0d02487b17deb38b9",
+    "tests/acceptance/001-delivery-tooling/fixtures/006-orphan-test/specs/006-orphan-test/plan.md": "430f2c14d62ddf415df75a14a91861f150febd3eb615a6795345f36f64531251",
+    "tests/acceptance/001-delivery-tooling/fixtures/006-orphan-test/specs/006-orphan-test/spec.md": "2d5cb419b1b3411180402191b76162aa3ddab528ae52f26f2a932b6c63367d6f",
+    "tests/acceptance/001-delivery-tooling/fixtures/006-orphan-test/tests/acceptance/006-orphan-test/ac-1-greeting-prints-hello.spec.ts": "c2a058cdb7882c31b7dbbcd413a7f5ea1b404244adcd222e85d62405efa6324a",
+    "tests/acceptance/001-delivery-tooling/fixtures/006-orphan-test/tests/acceptance/006-orphan-test/ac-9-greeting-in-french.spec.ts": "0fb9827e846ac85dc52a8ca161eb18129a494f65ade1fa7d3e94802f1e314e41",
+    "tests/acceptance/001-delivery-tooling/fixtures/007-red/specs/007-red/plan.md": "a479738728ff47dc1b41a5ade105554c8b0e374c15a421e070a390f0b121735f",
+    "tests/acceptance/001-delivery-tooling/fixtures/007-red/specs/007-red/spec.md": "d00144fbf368319c62f384a0231a216928df9ed5db17df8f534c858505ee5eff",
+    "tests/acceptance/001-delivery-tooling/fixtures/007-red/tests/acceptance/007-red/ac-1-frobnicate-prints-frobnicated.spec.ts": "22bdc121fc53c8e800635b071ed269c426980c1972074fd5bcb5fd430c655304",
+    "tests/acceptance/001-delivery-tooling/fixtures/008-already-green/specs/008-already-green/plan.md": "ab2d53e71ab48186ea384be9749f151558113d4159b200196f40dcbc3bc991f1",
+    "tests/acceptance/001-delivery-tooling/fixtures/008-already-green/specs/008-already-green/spec.md": "ad04ebc047054441326f6e8b50bc24a237c44bd269f011e305c65c40a5a8cdae",
+    "tests/acceptance/001-delivery-tooling/fixtures/008-already-green/tests/acceptance/008-already-green/ac-1-frobnicate-prints-frobnicated.spec.ts": "910b721a4f936a6556293d005e8b99a4fbb2d754bef93361c01652ef604037cf",
+    "tests/acceptance/001-delivery-tooling/fixtures/009-setup-error/specs/009-setup-error/plan.md": "63143e3911d3bfee448685cc5060048a42dff04671d0faf22259854e5789779d",
+    "tests/acceptance/001-delivery-tooling/fixtures/009-setup-error/specs/009-setup-error/spec.md": "5f5e7e130111cac5bec455feecda4bf7374b71468f28dea1e5b4431b0be12325",
+    "tests/acceptance/001-delivery-tooling/fixtures/009-setup-error/tests/acceptance/009-setup-error/ac-1-frobnicate-prints-frobnicated.spec.ts": "e4e06893f1417ac9b2f9756d2f4b39f22c310272287da2177fe1f555ac3b46c3",
+    "tests/acceptance/001-delivery-tooling/fixtures/010-tampered/specs/010-tampered/acceptance.lock": "0688e4b293675afbea7f14c9f9ee8b8584aff2acae49f86b223611d305301af5",
+    "tests/acceptance/001-delivery-tooling/fixtures/010-tampered/specs/010-tampered/disputes.md": "97500cd0feb59709cb8cfacb2a56365f9217f70528b2e2083bed53ddba8a8e62",
+    "tests/acceptance/001-delivery-tooling/fixtures/010-tampered/specs/010-tampered/plan.md": "6548107e8c51496e109cc985ed7249dab7cbb6615cf68191162cc3f52be0dd35",
+    "tests/acceptance/001-delivery-tooling/fixtures/010-tampered/specs/010-tampered/spec.md": "39fa805dcd6fc40800ccc9072aea53a9c021f9539abf4248d427384a9ccf7634",
+    "tests/acceptance/001-delivery-tooling/fixtures/010-tampered/tests/acceptance/010-tampered/ac-1-greeting-prints-hello.spec.ts": "c2a058cdb7882c31b7dbbcd413a7f5ea1b404244adcd222e85d62405efa6324a",
+    "tests/acceptance/001-delivery-tooling/fixtures/011-superseder/reports/acceptance/011-superseder.xml": "2ebb5931fbbe088f04605d74c5965b28939b5ed540c9f182408bd6fbd1e18c67",
+    "tests/acceptance/001-delivery-tooling/fixtures/011-superseder/specs/011-superseder/acceptance.lock": "0a7b58837716b280afe9ff8ec282824fa05ebb84c4e561a8d3abe0646b83ba62",
+    "tests/acceptance/001-delivery-tooling/fixtures/011-superseder/specs/011-superseder/plan.md": "09ebd70b3b7deecd55ea0a3ece6295eed9d1f7ca37d43ec23db636f4bb06f846",
+    "tests/acceptance/001-delivery-tooling/fixtures/011-superseder/specs/011-superseder/spec.md": "313269a52410c9c236fb68a49caeb471e07c0212559662a93fa1863a3648f36f",
+    "tests/acceptance/001-delivery-tooling/fixtures/011-superseder/specs/011-superseder/verification.md": "26c033781d1594202aef825379ca2ead030e766516e867bc66195960a6380612",
+    "tests/acceptance/001-delivery-tooling/fixtures/011-superseder/tests/acceptance/011-superseder/ac-1-greeting-prints-hello-and-the-date.spec.ts": "32fa498bd6d7e3790db8b4acc6ad923f85a3519adf6d54b9579286657bbd98f3",
+    "tests/acceptance/001-delivery-tooling/fixtures/012-harness-error/specs/012-harness-error/plan.md": "6dc8fa0c4fae72c5286dd95d6a273f92d1112d4cae509011fd813bca28b527f9",
+    "tests/acceptance/001-delivery-tooling/fixtures/012-harness-error/specs/012-harness-error/spec.md": "c92cff189c8e09106dd184f0ffca8e08a68b726555240bc097e5fe2c1c2eee31",
+    "tests/acceptance/001-delivery-tooling/fixtures/012-harness-error/tests/acceptance/012-harness-error/ac-1-frobnicate-prints-frobnicated.spec.ts": "8f01fc98cdae282e067b6b6a217303d5b1a559f63b27c2645030450bfcfbeea2",
+    "tests/acceptance/001-delivery-tooling/fixtures/013-approved-only/specs/013-approved-only/plan.md": "587ff776e41615bb3145a58c2ab109efa6a860dfa20b1c2617f6238b70367a9b",
+    "tests/acceptance/001-delivery-tooling/fixtures/013-approved-only/specs/013-approved-only/spec.md": "a133c1f4803b26fabd18f8f7dfd29200ebe3e097ee8a2cac4cb6097cc68f61ec",
+    "tests/acceptance/001-delivery-tooling/fixtures/014-repaired/specs/014-repaired/acceptance.lock": "9b619540b2908886a392f220e3c2b3737853e87dab73d18439b8299649f37c2b",
+    "tests/acceptance/001-delivery-tooling/fixtures/014-repaired/specs/014-repaired/disputes.md": "9f9fffa876c649c27ee6c604d683e0e65202b52e8bcf4055ed17d1a4dde0c468",
+    "tests/acceptance/001-delivery-tooling/fixtures/014-repaired/specs/014-repaired/plan.md": "4d279b33c1d1b2038bf1057b3be2f104494fbfa12f3fce5e68b4cc72d89e4d41",
+    "tests/acceptance/001-delivery-tooling/fixtures/014-repaired/specs/014-repaired/spec.md": "0c420c6059271845281bd2fcd68f0bcd51aa66ed4b139aecca866d35c9c16f1d",
+    "tests/acceptance/001-delivery-tooling/fixtures/014-repaired/tests/acceptance/014-repaired/ac-1-greeting-prints-hello.spec.ts": "c2a058cdb7882c31b7dbbcd413a7f5ea1b404244adcd222e85d62405efa6324a",
+    "tests/acceptance/001-delivery-tooling/fixtures/015-low-mutation/reports/mutation/greeter.json": "8f8fd3a815c30180fc2970de5df97ac25fbd7a9689c88f6fe059adff0d78e73d",
+    "tests/acceptance/001-delivery-tooling/fixtures/015-low-mutation/specs/015-low-mutation/plan.md": "a9c9d686226555d313edc037faef3b6d98f53fc7b5515f4635e97741fa071bc1",
+    "tests/acceptance/001-delivery-tooling/fixtures/015-low-mutation/specs/015-low-mutation/spec.md": "ec893f2da42a560d1bb3892381a340cba0e6f4abf3088a3318756eb6a5049582",
+    "tests/acceptance/001-delivery-tooling/fixtures/016-few-mutants/reports/mutation/greeter.json": "86a58ae200ac0bc8248f22e958927a1afc212f82f69d33ab2ea4e627cc86a317",
+    "tests/acceptance/001-delivery-tooling/fixtures/016-few-mutants/specs/016-few-mutants/plan.md": "389bed63f2c57c1de61009f9aadb1d2c4e12c67a5345778baff0a4ae6a9dc257",
+    "tests/acceptance/001-delivery-tooling/fixtures/016-few-mutants/specs/016-few-mutants/spec.md": "9d2d3e6ee717597c41a88ad8bc6b62c3ac35a52b64c7bf63a8cdd434d9e486c7"
+  }
+}
