@@ -114,4 +114,21 @@ session_rules:
   - id: tier-2-model-family
     rule: for a Tier 2 spec the verifier's model family differs from the implementer's
 
-model_families: {}
+model_families:
+  claude:
+    - "claude-*"
+    - "*.claude-*"
+    - "**/claude-*"
+    - "**/*.claude-*"
+    - "**/opus*"
+    - "**/sonnet*"
+    - "**/haiku*"
+  deepseek:
+    - "deepseek-*"
+    - "**/deepseek-*"
+  gemini:
+    - "gemini-*"
+    - "**/gemini-*"
+  gpt:
+    - "gpt-*"
+    - "**/gpt-*"
