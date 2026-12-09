@@ -1,0 +1,13 @@
+actions:
+  - name: "Test all targets"
+    container_image: "ubuntu-24.04"
+    triggers:
+      push:
+        branches:
+          - "main"
+      pull_request:
+        branches:
+          - "*"
+    steps:
+      - run: "bazel test --config=ci --config=lint --build_metadata=TAGS=ci,workflow,test,lint //..."
+      - run: "bazel run --config=ci --build_metadata=TAGS=ci,workflow,format //:format.check"

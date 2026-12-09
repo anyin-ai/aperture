@@ -15,5 +15,7 @@ common --@rules_rust//rust/settings:clippy_flags=-Dwarnings
 common:ci --noshow_progress
 common:ci --curses=no
 common:ci --color=yes
+build:ci --build_metadata=REPO_URL=https://github.com/anyin-ai/aperture.git
+build:ci --build_metadata=ROLE=CI
 
 try-import %workspace%/.bazelrc.user
