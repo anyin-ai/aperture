@@ -1,7 +1,9 @@
 load("@tar.bzl", "tar")
 load("@contrib_rules_jvm//java:defs.bzl", "java_junit5_test")
 load("@rules_java//java:defs.bzl", "java_library")
+load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_load")
+load("//platforms:defs.bzl", "LINUX_FOR_HOST_CPU")
 load("//:java.bzl", "JAVACOPTS", "JAVA_PLUGINS", "JUNIT5_RUNTIME")
 load("//tools/spring-boot:defs.bzl", "spring_boot_jar")
 
@@ -113,8 +115,14 @@ oci_image(
     workdir = "/app",
 )
 
+platform_transition_filegroup(
+    name = "image_linux",
+    srcs = [":image"],
+    target_platform = LINUX_FOR_HOST_CPU,
+)
+
 oci_load(
     name = "image_load",
-    image = ":image",
+    image = ":image_linux",
     repo_tags = ["aperture/core-api:dev"],
 )

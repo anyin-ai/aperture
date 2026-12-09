@@ -342,8 +342,12 @@ Scenario: A maintenance pull request may not touch a scenario
   And the output names the file and says the change needs a spec pull request
 ```
 
+## Decisions recorded here
+
+- **Where the Gherkin parser runs.** The check in the plan decides. The Rust crate is used if it meets the adoption bar; otherwise the Cucumber project's parser runs inside the Playwright project and the CLI calls it.
+- **How a model family is known.** `role check` maps a model id to a family through the `model_families` table in `quality/roles.yaml`, which the maintainer extends. An unknown model id fails with a message that says to add it.
+- **The test pull request needs a human.** A glance and a merge, until the RED proof has been right for ten specs in a row.
+
 ## Open questions
 
-1. **Where the Gherkin parser runs.** Recommendation: decide by the check in the plan. Use the Rust crate if it meets the adoption bar; otherwise the Cucumber project's parser inside the Playwright project, called by the CLI.
-2. **How a model family is known.** `role check` must map a model id to a family. Recommendation: the `model_families` table in `quality/roles.yaml`, which the maintainer extends; an unknown model id fails with a message that says to add it.
-3. **Whether the test pull request needs a human.** Recommendation: yes, a glance and a merge, until the RED proof has been right for ten specs in a row.
+None.

@@ -110,8 +110,25 @@ session_rules:
   - id: one-role-per-session
     rule: no two roles in one feature share a Session trailer
   - id: verification-of-the-final-commit
-    rule: a delivery has a verifier commit, and verification.md names the last implementer commit
+    rule: a delivery has a verifier commit, and verification.md names the last commit that changes anything outside the verifier's paths
   - id: tier-2-model-family
     rule: for a Tier 2 spec the verifier's model family differs from the implementer's
 
-model_families: {}
+model_families:
+  claude:
+    - "claude-*"
+    - "*.claude-*"
+    - "**/claude-*"
+    - "**/*.claude-*"
+    - "**/opus*"
+    - "**/sonnet*"
+    - "**/haiku*"
+  deepseek:
+    - "deepseek-*"
+    - "**/deepseek-*"
+  gemini:
+    - "gemini-*"
+    - "**/gemini-*"
+  gpt:
+    - "gpt-*"
+    - "**/gpt-*"

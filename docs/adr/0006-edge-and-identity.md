@@ -40,7 +40,7 @@ Sign-in, sessions, OAuth and API keys are not Aperture's product, so they are ad
 
 ## Consequences
 
-- Open-source Ory releases about twice a year. ADR 0000 records it as a named exception to the adoption bar.
+- Open-source Ory released twice in the thirteen months to December 2026. It meets the adoption bar of ADR 0000, with a thin margin that ADR records.
 - Kratos has no screens of its own. If Ory Elements does not work, the fallback is the separate reference self-service UI, which is one more container and its own routes.
 - Several claims here rest on behavior not yet checked against the current releases. They are listed under *Verify first* in `docs/architecture.html` and are settled by spikes before spec 002 is implemented.
 - The web app learns who the caller is from `GET /api/v1/me`, never from Kratos directly, so it behaves the same in both modes.

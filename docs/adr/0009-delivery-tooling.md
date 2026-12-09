@@ -46,7 +46,7 @@ A scenario that asserts an absence (no control, a 404, a non-zero exit) also ass
 **Changing a locked test.** Two paths, and no other:
 
 - *Superseding.* A new spec lists the scenarios it supersedes. Its test pull request adds the replacement tests as new files and its lock records which earlier tests they retire. Nobody edits the earlier tests. They stay active until the new spec is delivered; from that merge on, the runner skips them and runs the replacements.
-- *Repair.* A test that contradicts its own unchanged scenario is recorded in `disputes.md`. The maintainer marks the entry accepted. The test author then opens a repair pull request that cites the entry, changes only that test, proves RED again and rewrites the lock.
+- *Repair.* A test that contradicts its own unchanged scenario is recorded in `specs/<spec>/disputes.md`. An entry marked `Status: accepted` by the maintainer authorizes the repair: `acceptance-integrity` treats it as a maintainer-reviewed waiver for that disputed test. The test author then opens a repair pull request that cites the entry, changes only that test, proves RED again and rewrites `acceptance.lock`; rewriting `acceptance.lock` and re-proving RED on the repair pull request are verified by the human reviewer rather than enforced as a failure by `aperture dev spec check`.
 
 `acceptance-integrity` accepts exactly these two changes.
 
@@ -63,4 +63,4 @@ No maintained tool was found that merges JUnit, SARIF and mutation reports again
 
 - The tooling is Tier 2 by definition: a change to it always gets a human code read.
 - Until spec 001 is delivered, the gates are followed by hand and checked by the maintainer.
-- Code-owner approval binds other people. It cannot bind an agent that commits with the maintainer's own credentials; ADR 0010 says what closes that.
+- Code-owner approval binds an agent only when the agent is not the maintainer. Agents therefore act as a GitHub App (ADR 0010).

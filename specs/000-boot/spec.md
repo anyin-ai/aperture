@@ -98,6 +98,7 @@ Scenario: A taken port is named
   When the developer runs "aperture dev up"
   Then the command exits with a non-zero status
   And the output names port 8080
+  And the output says another port can be chosen with "--edge-port" or "APERTURE_EDGE_PORT"
 ```
 
 ```gherkin
@@ -110,7 +111,11 @@ Scenario: The health check fails when Postgres is down
   And the response body has "status" equal to "unavailable"
 ```
 
+## Decisions recorded here
+
+- **The local port.** The edge listens on 8080 by default. It is the config key `edge.port`. A taken port stops the command; it never picks another port by itself, because sign-in, tests and instructions rely on one known address.
+- **Supported developer machines.** macOS and Linux with Docker. Windows only through WSL, untested.
+
 ## Open questions
 
-1. **The local port.** The scenarios use 8080 for the edge. Recommendation: keep 8080 as the default and make it a config key, `edge.port`.
-2. **Supported developer machines.** Recommendation: macOS and Linux with Docker; Windows through WSL only, untested.
+None.

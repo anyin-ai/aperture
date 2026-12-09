@@ -73,7 +73,7 @@ impl Stack {
         self.ensure_env_file()?;
         for target in IMAGES {
             let mut bazel = Command::new("bazel");
-            bazel.arg("run").args(platform_flags()).arg(target);
+            bazel.arg("run").arg(target);
             self.run(bazel, "bazel run")?;
         }
         let mut up = self.compose();
@@ -126,12 +126,14 @@ impl Stack {
         if TcpListener::bind(("0.0.0.0", self.edge_port)).is_ok() {
             return Ok(());
         }
-        let mut running = self.compose();
-        running.args(["ps", "--status", "running", "--services"]);
-        let edge_is_ours = self
-            .output(running, "docker compose ps")
-            .map(|services| services.lines().any(|line| line.trim() == "traefik"))
-            .unwrap_or(false);
+        let mut published = self.compose();
+        published
+            .args(["port", "traefik", "80"])
+            .current_dir(&self.root)
+            .stderr(Stdio::null());
+        let edge_is_ours = published.output().is_ok_and(|output| {
+            publishes_port(&String::from_utf8_lossy(&output.stdout), self.edge_port)
+        });
         if edge_is_ours {
             return Ok(());
         }
@@ -209,16 +211,11 @@ impl Stack {
     }
 }
 
-fn platform_flags() -> Vec<String> {
-    if cfg!(target_os = "linux") {
-        return Vec::new();
-    }
-    let arch = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "amd64"
-    };
-    vec![format!("--platforms=//platforms:linux_{arch}")]
+fn publishes_port(output: &str, port: u16) -> bool {
+    output
+        .lines()
+        .filter_map(|line| line.trim().rsplit_once(':'))
+        .any(|(_, published)| published.parse() == Ok(port))
 }
 
 fn parse_ps(output: &str) -> Result<Vec<PsEntry>> {
@@ -265,6 +262,14 @@ fn write_private(path: &Path, contents: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_edge_is_ours_only_when_traefik_publishes_that_port() {
+        assert!(publishes_port("0.0.0.0:18080\n", 18080));
+        assert!(publishes_port("[::]:8080\n", 8080));
+        assert!(!publishes_port("0.0.0.0:18080\n", 8080));
+        assert!(!publishes_port("", 8080));
+    }
 
     #[test]
     fn reads_json_lines_from_docker_compose_ps() {

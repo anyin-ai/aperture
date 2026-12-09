@@ -1,30 +1,24 @@
-"use client";
-
-import { useEffect, useState } from "react";
+import { connection } from "next/server";
 import { z } from "zod";
+import { loadWebConfig } from "../config.ts";
 
 const Health = z.object({ status: z.enum(["ok", "unavailable"]) });
 
-type Status = z.infer<typeof Health>["status"] | "checking" | "unreachable";
+type Status = z.infer<typeof Health>["status"] | "unreachable";
 
-export function CoreApiStatus() {
-  const [status, setStatus] = useState<Status>("checking");
+async function fetchStatus(edgeUrl: string): Promise<Status> {
+  try {
+    const response = await fetch(new URL("/api/v1/health", edgeUrl), { cache: "no-store" });
+    const parsed = Health.safeParse(await response.json());
+    return parsed.success ? parsed.data.status : "unreachable";
+  } catch {
+    return "unreachable";
+  }
+}
 
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch("/api/v1/health", { cache: "no-store", signal: controller.signal })
-      .then((response) => response.json())
-      .then((body: unknown) => {
-        const parsed = Health.safeParse(body);
-        setStatus(parsed.success ? parsed.data.status : "unreachable");
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setStatus("unreachable");
-        }
-      });
-    return () => controller.abort();
-  }, []);
-
+export async function CoreApiStatus() {
+  await connection();
+  const { config } = loadWebConfig(process.env);
+  const status = await fetchStatus(config.edge.url);
   return <p role="status">core-api: {status}</p>;
 }

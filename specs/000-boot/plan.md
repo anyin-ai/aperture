@@ -23,7 +23,7 @@ None. `core-api` connects to Postgres and runs an empty Flyway baseline, so the 
 
 ## Configuration
 
-The config loader for each of the three languages lands here, with the rules in `AGENTS.md`: one order, one key name, one underscore for nesting in environment variables with a collision between two keys in one schema refused at load, an unknown `APERTURE_*` key fails. Each loader has a test that pins the rules. The first keys are `edge.port`, `database.url` and `log.level`.
+The config loader for each of the three languages lands here, with the rules in `AGENTS.md`: one order, one key name, one underscore for nesting in environment variables, names derived from the schema and never parsed, a collision between two names in one schema refused at load (the `*_FILE` names included), an unknown `APERTURE_*` key fails. Each loader has a test that pins the rules. The first keys are `edge.port`, `database.url` and `log.level`.
 
 ## Checks this spec switches on
 

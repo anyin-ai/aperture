@@ -4,7 +4,9 @@ load("@npm//:defs.bzl", "npm_link_all_packages")
 load("@npm//apps/web:eslint/package_json.bzl", eslint_bin = "bin")
 load("@npm//apps/web:next/package_json.bzl", next_bin = "bin")
 load("@npm//apps/web:typescript/package_json.bzl", typescript_bin = "bin")
+load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_load")
+load("//platforms:defs.bzl", "LINUX_FOR_HOST_CPU")
 
 npm_link_all_packages(name = "node_modules")
 
@@ -96,8 +98,14 @@ oci_image(
     workdir = "/app/apps/web/server.runfiles/_main",
 )
 
+platform_transition_filegroup(
+    name = "image_linux",
+    srcs = [":image"],
+    target_platform = LINUX_FOR_HOST_CPU,
+)
+
 oci_load(
     name = "image_load",
-    image = ":image",
+    image = ":image_linux",
     repo_tags = ["aperture/web:dev"],
 )

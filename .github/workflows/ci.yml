@@ -135,3 +135,25 @@ jobs:
             reports/acceptance/
             test-results/acceptance/
           retention-days: 14
+
+  dev-setup-macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}-dev-setup-macos
+          repository-cache: true
+      - name: Build, lint and test the CLI
+        run: bazel test --config=ci --config=lint //apps/cli/... //tests/verifier/000-boot:cli_boundaries_test
+      - name: Run aperture dev up against a stand-in Docker
+        env:
+          STAND_IN_LOG: ${{ runner.temp }}/docker.log
+        run: |
+          PATH="$GITHUB_WORKSPACE/.github/stand-ins:$PATH" ./aperture dev up
+          cat "$STAND_IN_LOG"
+          grep -qx 'load aperture/core-api:dev' "$STAND_IN_LOG"
+          grep -qx 'load aperture/web:dev' "$STAND_IN_LOG"
+          grep -q '^compose .* up --detach --wait' "$STAND_IN_LOG"
