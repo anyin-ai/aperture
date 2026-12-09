@@ -1,0 +1,18 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "platform",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "aperture_platform",
+    edition = "2024",
+    visibility = ["//visibility:public"],
+    deps = all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "platform_test",
+    size = "small",
+    crate = ":platform",
+    deps = all_crate_deps(normal_dev = True),
+)

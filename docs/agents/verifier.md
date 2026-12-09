@@ -48,6 +48,8 @@ Write the pull request description in this order:
 7. Where to read code: files flagged by the risk rules, with the reason.
 8. Scorecard and provenance: commit, environment, run ids, and the agent and model of each role.
 
+In pull request descriptions and GitHub comments, write `AC-n` without `@` so GitHub does not link them as user mentions. Gherkin tags and acceptance test titles still use `@AC-n`.
+
 ## Rules
 
 - A check whose result only you can interpret is not evidence. Add a check or say it was not verified.

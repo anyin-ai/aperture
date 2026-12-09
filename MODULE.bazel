@@ -1,0 +1,107 @@
+module(name = "aperture")
+
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
+bazel_dep(name = "bazel_lib", version = "3.8.0")
+bazel_dep(name = "rules_shell", version = "0.10.0")
+bazel_dep(name = "rules_java", version = "9.9.0")
+bazel_dep(name = "rules_jvm_external", version = "7.2")
+bazel_dep(name = "contrib_rules_jvm", version = "0.35.0")
+bazel_dep(name = "rules_rust", version = "0.75.0")
+bazel_dep(name = "rules_nodejs", version = "6.7.7")
+bazel_dep(name = "aspect_rules_js", version = "3.6.1")
+bazel_dep(name = "rules_oci", version = "2.3.5")
+bazel_dep(name = "tar.bzl", version = "0.10.9")
+bazel_dep(name = "aspect_rules_lint", version = "2.9.1")
+
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(
+    artifacts = [
+        "com.google.googlejavaformat:google-java-format:2.0.0",
+        "com.google.guava:guava:33.7.2-jre",
+        "com.tngtech.archunit:archunit-junit5:1.5.1",
+        "com.uber.nullaway:nullaway:0.14.4",
+        "org.flywaydb:flyway-database-postgresql",
+        "org.jspecify:jspecify:1.0.1",
+        "org.junit.jupiter:junit-jupiter-api",
+        "org.junit.jupiter:junit-jupiter-engine",
+        "org.junit.platform:junit-platform-launcher",
+        "org.junit.platform:junit-platform-reporting",
+        "org.postgresql:postgresql",
+        "org.springframework.boot:spring-boot-loader-tools:4.2.0",
+        "org.springframework.boot:spring-boot-starter-actuator",
+        "org.springframework.boot:spring-boot-starter-flyway",
+        "org.springframework.boot:spring-boot-starter-jdbc",
+        "org.springframework.boot:spring-boot-starter-test",
+        "org.springframework.boot:spring-boot-starter-webmvc",
+        "org.springframework.boot:spring-boot-testcontainers",
+        "org.springframework.modulith:spring-modulith-starter-core",
+        "org.springframework.modulith:spring-modulith-starter-test",
+        "org.testcontainers:testcontainers-junit-jupiter:2.0.5",
+        "org.testcontainers:testcontainers-postgresql:2.0.5",
+        "org.yaml:snakeyaml",
+    ],
+    boms = [
+        "org.springframework.boot:spring-boot-dependencies:4.2.0",
+        "org.springframework.modulith:spring-modulith-bom:2.2.0",
+    ],
+    fail_if_repin_required = True,
+    known_contributing_modules = ["protobuf"],
+    lock_file = "//:maven_install.json",
+    repositories = [
+        "https://maven-central.storage-download.googleapis.com/maven2",
+        "https://repo1.maven.org/maven2",
+    ],
+)
+use_repo(maven, "maven")
+
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(
+    edition = "2024",
+    versions = ["1.100.1"],
+)
+use_repo(rust, "rust_toolchains")
+
+register_toolchains("@rust_toolchains//:all")
+
+crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+crate.from_cargo(
+    name = "crates",
+    cargo_lockfile = "//:Cargo.lock",
+    manifests = ["//:Cargo.toml"],
+)
+use_repo(crate, "crates")
+
+node = use_extension("@rules_nodejs//nodejs:extensions.bzl", "node")
+node.toolchain(node_version = "24.22.1")
+
+npm = use_extension("@aspect_rules_js//npm:extensions.bzl", "npm")
+npm.npm_translate_lock(
+    name = "npm",
+    pnpm_lock = "//:pnpm-lock.yaml",
+)
+use_repo(npm, "npm")
+
+pnpm = use_extension("@aspect_rules_js//npm:extensions.bzl", "pnpm")
+use_repo(pnpm, "pnpm")
+
+oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
+oci.pull(
+    name = "temurin_jre",
+    digest = "sha256:d6667386faeef4730308bda972a0d19b88313cd3201b8d623feeeac4f7ca9d11",
+    image = "docker.io/library/eclipse-temurin",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+oci.pull(
+    name = "node_slim",
+    digest = "sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c",
+    image = "docker.io/library/node",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+use_repo(oci, "node_slim", "node_slim_linux_amd64", "node_slim_linux_arm64_v8", "temurin_jre", "temurin_jre_linux_amd64", "temurin_jre_linux_arm64_v8")

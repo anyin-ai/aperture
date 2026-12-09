@@ -1,0 +1,28 @@
+load("@contrib_rules_jvm//java:defs.bzl", "java_junit5_test")
+load("@rules_java//java:defs.bzl", "java_library")
+load("//:java.bzl", "JAVACOPTS", "JAVA_PLUGINS", "JUNIT5_RUNTIME")
+
+java_library(
+    name = "platform",
+    srcs = glob(["src/main/java/**/*.java"]),
+    javacopts = JAVACOPTS,
+    plugins = JAVA_PLUGINS,
+    visibility = ["//visibility:public"],
+    deps = [
+        "@maven//:org_jspecify_jspecify",
+        "@maven//:org_yaml_snakeyaml",
+    ],
+)
+
+java_junit5_test(
+    name = "config_loader_test",
+    size = "small",
+    srcs = ["src/test/java/ai/anyin/aperture/platform/config/ConfigLoaderTest.java"],
+    javacopts = JAVACOPTS,
+    test_class = "ai.anyin.aperture.platform.config.ConfigLoaderTest",
+    runtime_deps = JUNIT5_RUNTIME,
+    deps = [
+        ":platform",
+        "@maven//:org_junit_jupiter_junit_jupiter_api",
+    ],
+)

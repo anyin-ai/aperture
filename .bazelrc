@@ -1,0 +1,22 @@
+common --java_language_version=21
+common --java_runtime_version=remotejdk_21
+common --tool_java_language_version=21
+common --tool_java_runtime_version=remotejdk_21
+common --incompatible_strict_action_env
+common --enable_platform_specific_config
+
+test --test_output=errors
+test --test_verbose_timeout_warnings=false
+
+build:lint --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect,@rules_rust//rust:defs.bzl%rustfmt_aspect
+build:lint --output_groups=+clippy_checks,+rustfmt_checks
+common --@rules_rust//rust/settings:clippy_flags=-Dwarnings
+
+build --build_metadata=REPO_URL=https://github.com/anyin-ai/aperture.git
+
+common:ci --noshow_progress
+common:ci --curses=no
+common:ci --color=yes
+build:ci --build_metadata=ROLE=CI
+
+try-import %workspace%/.bazelrc.user

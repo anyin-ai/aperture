@@ -1,0 +1,74 @@
+name: aperture
+
+services:
+  postgres:
+    image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    environment:
+      POSTGRES_DB: aperture
+      POSTGRES_USER: aperture
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set; start the stack with aperture dev up}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aperture -d aperture"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    mem_limit: 512m
+
+  core-api:
+    image: aperture/core-api:dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APERTURE_DATABASE_URL: "jdbc:postgresql://postgres:5432/aperture?user=aperture&password=${POSTGRES_PASSWORD}" # trufflehog:ignore JDBC and Postgres detectors: a template, the password is interpolated from deploy/config/.env
+    volumes:
+      - ../config/core-api.yaml:/etc/aperture/core-api.yaml:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/actuator/health/liveness"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+      start_period: 60s
+      start_interval: 1s
+    mem_limit: 768m
+
+  web:
+    image: aperture/web:dev
+    volumes:
+      - ../config/web.yaml:/etc/aperture/web.yaml:ro
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://localhost:3000/robots.txt').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 2s
+      timeout: 2s
+      retries: 30
+      start_period: 30s
+      start_interval: 1s
+    mem_limit: 512m
+
+  traefik:
+    image: traefik:v3.8.0@sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17
+    command: ["--configFile=/etc/traefik/traefik.yaml"]
+    depends_on:
+      core-api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    ports:
+      - ${APERTURE_EDGE_PORT:-8080}:80
+    volumes:
+      - ../traefik:/etc/traefik:ro
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--configFile=/etc/traefik/traefik.yaml"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    mem_limit: 128m
+
+volumes:
+  postgres-data:
