@@ -17,6 +17,7 @@ env:
 
 jobs:
   build-and-test:
+    name: "Bazel: build, lint, test & format (affected)"
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,6 +52,7 @@ jobs:
         run: bazel run --config=ci //:format.check
 
   secret-scan:
+    name: Secret scan (TruffleHog)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,6 +70,7 @@ jobs:
             --results=verified,unknown --fail --no-update
 
   vulnerability-scan:
+    name: Dependency vulnerability scan (OSV)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,6 +87,7 @@ jobs:
             -L Cargo.lock -L pnpm-lock.yaml -L "$RUNNER_TEMP/maven/gradle.lockfile"
 
   compose:
+    name: Docker Compose config validation
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -100,6 +104,7 @@ jobs:
           fi
 
   acceptance:
+    name: Acceptance tests (Playwright)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -132,6 +137,7 @@ jobs:
           retention-days: 14
 
   dev-setup-macos:
+    name: CLI & dev up smoke test (macOS)
     runs-on: macos-15
     timeout-minutes: 60
     steps:

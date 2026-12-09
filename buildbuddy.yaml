@@ -1,5 +1,5 @@
 actions:
-  - name: "Test all targets"
+  - name: "Bazel: test, lint & format (BuildBuddy)"
     container_image: "ubuntu-24.04"
     triggers:
       push:

@@ -12,10 +12,11 @@ build:lint --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect,@rules_rust//
 build:lint --output_groups=+clippy_checks,+rustfmt_checks
 common --@rules_rust//rust/settings:clippy_flags=-Dwarnings
 
+build --build_metadata=REPO_URL=https://github.com/anyin-ai/aperture.git
+
 common:ci --noshow_progress
 common:ci --curses=no
 common:ci --color=yes
-build:ci --build_metadata=REPO_URL=https://github.com/anyin-ai/aperture.git
 build:ci --build_metadata=ROLE=CI
 
 try-import %workspace%/.bazelrc.user
