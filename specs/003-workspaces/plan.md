@@ -7,8 +7,9 @@
 | Operations | `POST /api/v1/organizations`, `GET /api/v1/workspaces`, `GET /api/v1/workspaces/{workspaceId}`, `PATCH /api/v1/workspaces/{workspaceId}`. `GET /api/v1/me` now fills `organizations` and `workspaces`. |
 | Screens | Onboarding, the workspace overview at `/o/{organization}/w/{workspace}`, the rename control |
 | Commands | `aperture dev seed personas`, `aperture dev seed reset`; `aperture auth whoami` shows workspaces; `aperture dev up` seeds |
-| Containers | Keto |
 | Tables | Four in `tenancy` |
+
+Not entering: Keto, which waits for the first spec that shares a single object (ADR 0005).
 
 ## Contract
 
@@ -32,6 +33,8 @@ Only owners exist until spec 004, so the 403 on the rename is first reachable th
 | `workspaces` | `id`, `organization_id`, `slug` unique within the organization, `name`, `default_locale` | Exempt |
 | `memberships` | `workspace_id`, `identity_id`, `role` (`owner`, `admin`, `member`, `viewer`); unique on the pair | Row-level security, with the identity clause of ADR 0005 |
 
+`identity_id` names any identity. From M1 an API key is an identity of issuer kind `api_key` and holds a membership in exactly this table, so the schema and the authorization matrix need no second path for machine callers (ADR 0005).
+
 A slug is derived from the name when the request gives none. A name that yields no slug is refused with 400.
 
 ## Seeding
@@ -48,7 +51,6 @@ A slug is derived from the name when the request gives none. A name that yields 
 | Schema test | Every non-exempt table has `workspace_id NOT NULL` and a forced row-level security policy |
 | Row-level security as the runtime role | Connected as the role `core-api` runs with: a read and a write across workspaces are refused, a query with no workspace and no identity set returns nothing, and one identity cannot read another's memberships |
 | One transaction | When creating the workspace fails, no organization remains |
-| Keto parity | For every persona, Keto and the membership tables give the same answer; the reconciler repairs a tuple removed by hand |
 | Cross-site requests | A form post to a write operation is refused |
 | Reset is not shipped | The reset path does not exist in a release build or in deployed configuration |
 
@@ -57,8 +59,6 @@ A slug is derived from the name when the request gives none. A name that yields 
 | Claim | If false |
 |---|---|
 | A row-level security policy can admit a row by workspace setting or by identity setting, with both set per transaction | Split the identity-scoped reads into a function the runtime role may execute and nothing else |
-| Spring Modulith's event listener can write to Keto after commit, and a missed write is repaired by the reconciler | Write the tuple from the reconciler only, on a short schedule |
-
 ## Order of work
 
 1. The spikes above.
@@ -66,5 +66,4 @@ A slug is derived from the name when the request gives none. A name that yields 
 3. The four operations and the authorization matrix.
 4. Seeding and reset.
 5. The web app screens.
-6. Keto projection, reconciler and parity check.
-7. `aperture auth whoami` with workspaces.
+6. `aperture auth whoami` with workspaces.

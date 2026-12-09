@@ -44,8 +44,6 @@ Accepting an invitation writes the membership and marks the invitation accepted 
 | No direct add | No operation creates a membership except creating a workspace and accepting an invitation |
 | No account oracle | Creating an invitation returns the same status and body shape for an email with and without an account |
 | Invitation scope | An identity cannot list or accept an invitation for another email, including with an unverified email |
-| Keto parity | Still holds after an acceptance |
-
 ## Verify before implementing
 
 | Claim | If false |
