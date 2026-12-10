@@ -27,8 +27,8 @@ Before M0c adds product commands, `aperture` needs one architectural contract. L
 - **Single machine-output switch.** Define `--json` once on the root `Cli` parser with `#[arg(long, global = true)]`, accepted before or after any subcommand across both `dev` and product commands.
 - **Versioned object envelopes.** Every `--json` request/response command emits a single top-level JSON **object** carrying integer `schema_version` (`1` initially). Existing spec 001 object payloads inherit global `--json`, keep their fields, and add `schema_version: 1`; `verification.json` written to disk by `dev verify` also carries `schema_version: 1` so stdout and the on-disk artifact match. Top-level array payloads from spec 001 — specifically `dev verify dependencies --json` — are wrapped in an object (for example `{ "schema_version": 1, "problems": [...] }`), explicitly superseding the affected spec 001 scenario(s) under ADR 0009.
 - **Versioned NDJSON streams.** Streaming commands (such as `aperture dev logs <service> --follow --json` and future probe-run watchers) emit newline-delimited JSON (**NDJSON**): one self-contained JSON object per line with `"schema_version": 1`, flushed as each event arrives.
-- **Zero stdout pollution and parseable stderr.** Under `--json`, progress lines, banners, deprecation notices and child-process output (`bazel`, `docker compose`, `git`, test runners) are never emitted as unstructured prose to stdout or stderr. Every subprocess spawned by `apps/cli` configures `Stdio` explicitly: under `--json`, child stdout and stderr are captured into structured fields (or suppressed), keeping stdout machine-clean and stderr strictly reserved for the single JSON error object (raw child output streaming remains human/text-mode behaviour).
-- **Keep metadata inside stdout JSON.** Pagination cursors and truncation metadata live inside the stdout JSON object, never on stderr, so `2>&1` captures never corrupt JSON and stdout-only captures never drop cursors.
+- **Zero stdout pollution and parseable stderr.** Under `--json`, progress lines, banners, deprecation notices and child-process output (`bazel`, `docker compose`, `git`, test runners) are never emitted as unstructured prose to stdout or stderr. Every subprocess spawned by `apps/cli` configures `Stdio` explicitly: under `--json`, child stdout and stderr are captured into structured fields (or suppressed), keeping stdout machine-clean and stderr strictly reserved for one compact single-line JSON error object (raw child output streaming remains human/text-mode behaviour).
+- **Keep metadata inside stdout JSON.** Pagination cursors and truncation metadata live inside the stdout JSON object, never on stderr; paired with the compact single-line stderr error envelope (§4), `2>&1` captures never corrupt JSON or NDJSON (remaining strictly one JSON object per line even on streaming failure) and stdout-only captures never drop cursors.
 - **Diagnostics.** Phase 1 adds `--json` to spec 001's `aperture dev doctor` under the same envelope (exit `0` healthy, `1` failing checks). Phase 2 adds a product-level `aperture doctor --json` for customer runtime, API and auth checks that delegates to `dev doctor` checks when compiled with `development`.
 - **Golden JSON contract tests.** Every command's success payload and error envelope is guarded by golden JSON contract tests in CI.
 
@@ -47,7 +47,7 @@ Modelled on Cloudflare `cf`'s three-command discovery triad, `aperture` provides
 ### 4. Structured errors and exit codes
 
 - **Parse interception and flag conflicts.** `apps/cli` switches from `Cli::parse()` to `Cli::try_parse()`. `clap`'s `DisplayHelp` and `DisplayVersion` error kinds continue printing text to stdout and exiting `0` — `--json` never converts `--help` or `--version` into JSON (callers use `aperture schema` for machine-readable discovery). For all other parse errors where raw arguments before `--` include `--json`, `aperture` emits the structured JSON error envelope on stderr and exits `2`. On `aperture dev verify spec`, Phase 1 adds `conflicts_with` between `--json` and `--packet` (replacing spec 001's silent `--packet` override) so combining them exits `2`.
-- **Structured stderr error envelope.** On usage, configuration, auth, conflict, runtime or upstream failure under `--json`, `aperture` writes one JSON error object to stderr and leaves stdout empty (or cleanly ends an NDJSON stream):
+- **Structured stderr error envelope.** On usage, configuration, auth, conflict, runtime or upstream failure under `--json`, `aperture` writes one **compact single-line JSON** error object (no embedded newlines, terminated by a single `\n`) to stderr and leaves stdout empty (or cleanly ends an NDJSON stream), so even `2>&1` captures on an NDJSON stream remain strictly one JSON object per line (pretty-printed below for readability):
 
   ```json
   {
@@ -104,22 +104,22 @@ Modelled on Cloudflare `cf`'s three-command discovery triad, `aperture` provides
 
 ### 9. Adopted crates and packaging boundary (ADR 0000, ADR 0008)
 
-The 12-month release criterion of ADR 0000 was checked on 9 Dec 2026:
+Candidate crate versions and release currency were checked on 9 Dec 2026 against ADR 0000:
 
 | Crate / stdlib | Version | Role | Adoption-bar note |
 |---|---|---|---|
 | `clap` | `4.6` | CLI parsing (`global`, `conflicts_with`, `try_parse`) and introspection | Already adopted |
 | `serde` / `serde_json` | `1` | Typed JSON and NDJSON serialization | Already adopted |
-| `anstream` | `1.0` | ANSI stream handling (`NO_COLOR`, `FORCE_COLOR`, TTY) | Release bar met; full check at adoption |
-| `rmcp` | `3.12` | Official Rust MCP SDK for thin `aperture mcp` adapter (Phase 2) | Release bar met; full check at adoption |
-| `schemars` | `1.2` | JSON Schema for `aperture schema`, `--input`, MCP and `SKILL.md` | Release bar met; single crates.io owner (verify/exception at adoption) |
-| `thiserror` | `2.0` | Typed error enums mapped to error codes and exit codes | Release bar met; single crates.io owner (verify/exception at adoption) |
-| `jaq-core` | `3.1` | In-process `--jq` filtering (Phase 2) | Release bar met; single crates.io owner (verify/exception at adoption) |
+| `anstream` | `1.0` | ANSI stream handling (`NO_COLOR`, `FORCE_COLOR`, TTY) | Current (9 Dec 2026); full ADR 0000 check at adoption |
+| `rmcp` | `3.12` | Official Rust MCP SDK for thin `aperture mcp` adapter (Phase 2) | Current (9 Dec 2026); full ADR 0000 check at adoption |
+| `schemars` | `1.2` | JSON Schema for `aperture schema`, `--input`, MCP and `SKILL.md` | Current (9 Dec 2026); single-maintainer non-security crate (accepted and recorded under ADR 0000) |
+| `thiserror` | `2.0` | Typed error enums mapped to error codes and exit codes | Current (9 Dec 2026); single-maintainer non-security crate (accepted and recorded under ADR 0000) |
+| `jaq-core` | `3.1` | In-process `--jq` filtering (Phase 2) | Current (9 Dec 2026); single-maintainer non-security crate (accepted and recorded under ADR 0000) |
 | `std::io::IsTerminal` | stdlib | TTY detection on stdin, stdout and stderr | Rust stdlib |
 
-- **Adoption-bar enforcement:** The full ADR 0000 adoption bar — including the multi-maintainer or backing-organisation requirement, or an explicit ADR exception where a candidate has a single maintainer (`schemars`, `thiserror`, `jaq-core`) — is verified and recorded when each crate is adopted in its implementing spec.
-- **Not adopted:** `miette` `7.6.0` (last release `2025-04-27`) fails ADR 0000's 12-month release bar and is not adopted here; diagnostics use `thiserror` and `anstream`.
-- **OpenAPI client codegen:** Any OpenAPI client generator chosen for M0c product commands (for example `progenitor`, licenced MPL-2.0) must satisfy ADR 0008 and `quality/dependencies.yaml` before adoption.
+- **Adoption-bar enforcement (ADR 0000):** Under ADR 0000's advisory and risk-tiered bar, single-maintainer non-security crates (`schemars`, `thiserror`, `jaq-core`) are accepted and recorded at adoption rather than requiring ADR exceptions, while security-sensitive surfaces (auth, crypto, transport, deserialization, sandboxing) still require more than one maintainer or a backing organisation. Zero open applicable RustSec/OSV advisories and the remaining ADR 0000 criteria are checked when each crate is adopted in its implementing spec and re-checked nightly.
+- **Not adopted:** `miette` `7.6.0` (last released `2025-04-27`) is not adopted; `anstream` and `thiserror` cover output and typed errors.
+- **OpenAPI client codegen (ADR 0008):** Under ADR 0008's 3-tier licence policy, unmodified file-level `MPL-2.0` (`progenitor` / `progenitor-client` used without inlining MPL client source) sits in Tier A, eliminating the earlier licence reconciliation blocker while keeping `quality/dependencies.yaml` aligned before M0c adoption.
 - **`development` Cargo feature boundary:** Already established by spec 001 (`default = []`, `development = ["dep:aperture-delivery"]`), compiling repo-only `dev` commands out of customer release builds while product commands inherit the exact same CLI contract from M0c onward.
 
 ## Phased delivery
@@ -158,4 +158,4 @@ The 12-month release criterion of ADR 0000 was checked on 9 Dec 2026:
 - Delivered through dedicated specs in the normal BDD pipeline (ADR 0003, ADR 0010) after M0b merges, rather than expanding bootstrap spec 001. Phase 1 is Tier 2 where it modifies `dev` delivery commands (ADR 0009), and supersedes affected spec 001 scenarios where array outputs move into versioned objects.
 - Per `AGENTS.md`, any new domain or CLI terms introduced in BDD scenarios must be added to `docs/glossary.md` in the implementing spec PR for human approval.
 - Every subprocess launched by `apps/cli` configures `Stdio` explicitly; contract tests verify clean stdout under `--json`.
-- Follow-up housekeeping tracked separately: remove the stale `miette` example from ADR 0000, record any single-maintainer ADR 0000 exceptions when adopting `schemars` / `thiserror` / `jaq-core`, and reconcile MPL-2.0 (`progenitor` or an alternative OpenAPI generator) with ADR 0008 and `quality/dependencies.yaml` before M0c.
+- Crate adoption and OpenAPI client codegen follow ADR 0000's advisory and risk-tiered bar and ADR 0008's 3-tier licence policy (with `quality/dependencies.yaml` kept aligned), with zero open applicable RustSec/OSV advisories verified at adoption and nightly.
