@@ -61,7 +61,7 @@ Verification is a scorecard, not an opinion. Every check at every layer (lint an
 - Dependency rules are tests too:
   - **Direction:** domain code never depends on adapters (web, persistence, Kafka, Temporal, vendor SDKs), and no service depends on another service. Services depend only on `libs/*/platform`, `proto/` and generated clients.
   - **No cycles** at any level.
-  - **Third-party policy:** every library must be on the licence allow-list and not in `quality/dependencies.yaml` (bans with replacements). There is one version of each direct dependency per language. A new direct dependency must pass the adoption bar, and the verifier records the evidence.
+  - **Third-party policy:** Shipped dependencies must satisfy ADR 0008 (including a recorded Tier B entry where required), and no dependency may match a banned-package entry in `quality/dependencies.yaml`. There is one version of each direct dependency per language. A new direct dependency must pass the adoption bar, and the verifier records the evidence.
 - Flaky tests are quarantined with an issue, never retried silently. A check whose result only a human can interpret does not count as verification.
 
 ## No Narrative Comments
