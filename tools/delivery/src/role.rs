@@ -10,7 +10,8 @@ use serde::Serialize;
 use crate::error::{Error, Result};
 use crate::finding::Finding;
 use crate::git::{self, Commit};
-use crate::repo::{Repo, SpecDir};
+use crate::lock;
+use crate::repo::{self, IsolatedMetadata, IsolatedProduct, Repo, SpecDir};
 use crate::rules::{Globs, ReviewRules, Roles};
 use crate::spec::SpecDoc;
 
@@ -31,12 +32,31 @@ pub fn start(
     spec: &SpecDir,
     base: Option<&str>,
     dir: Option<PathBuf>,
+    product: Option<&Path>,
 ) -> Result<Started> {
     if !ROLES.contains(&role) {
         return Err(Error::new(format!(
             "unknown role {role:?}: use one of {}",
             ROLES.join(", ")
         )));
+    }
+    if role != "test-author" && product.is_some() {
+        return Err(Error::new("--product is only used with role `test-author`"));
+    }
+    if let Some(source) = product {
+        let meta = std::fs::metadata(source).map_err(|error| Error::io(source, &error))?;
+        if !meta.is_file() {
+            return Err(Error::new(format!(
+                "--product {} must be an executable file",
+                source.display()
+            )));
+        }
+        if !repo::is_executable(&meta) {
+            return Err(Error::new(format!(
+                "--product {} is not executable",
+                source.display()
+            )));
+        }
     }
     let roles = Roles::load(&repo.tooling)?;
     let base = base.map_or_else(|| git::default_base(&repo.root), str::to_owned);
@@ -54,21 +74,51 @@ pub fn start(
     let mut notes = Vec::new();
     match role {
         "test-author" => {
+            let resolved_base = git::resolve(&repo.root, &base)?;
             let reads = roles
                 .role(role)
                 .ok_or_else(|| Error::new("quality/roles.yaml has no test-author"))?
                 .reads
                 .clone();
-            export(repo, &base, &reads, &directory)?;
+            export(repo, &resolved_base, &reads, &directory)?;
+            let pinned = product
+                .map(|source| pin_product(source, &directory))
+                .transpose()?;
+            let metadata = IsolatedMetadata {
+                version: 1,
+                role: role.to_owned(),
+                spec: spec.name.clone(),
+                base: resolved_base.clone(),
+                product: pinned.clone(),
+            };
+            metadata.write(&directory)?;
             notes.push(format!(
-                "Install the test runner there with `pnpm install --dir {}`.",
-                crate::repo::ACCEPTANCE
+                "Install the test runner there with `pnpm install --dir {} --ignore-scripts --ignore-pnpmfile`.",
+                repo::ACCEPTANCE
             ));
-            notes.push("Start the stack from main in a normal checkout and put an `aperture` built from main on the PATH.".to_owned());
+            match pinned {
+                Some(product) => {
+                    notes.push(format!(
+                        "Pinned product binary at {} for base {} (sha256 {}).",
+                        product.path, resolved_base, product.sha256
+                    ));
+                    notes.push(format!(
+                        "Start the stack from {resolved_base} in a separate checkout if the tests need it, then run `aperture dev spec check {}` and `aperture dev spec lock {}` in the exported directory.",
+                        spec.name, spec.name
+                    ));
+                }
+                None => {
+                    notes.push(format!(
+                        "No pinned product binary was supplied for base {resolved_base}; `aperture dev spec check {}` works here, and `aperture dev spec lock {}` requires re-preparing with `--product <path>` built from {resolved_base}.",
+                        spec.name, spec.name
+                    ));
+                }
+            }
             notes.push(format!(
-                "When the session ends, copy only {} and {} back into a test/{} branch.",
+                "When the session ends, copy only {} and {} back into a test/{} branch and verify with `aperture dev spec lock {} --check --base {resolved_base}` in a full checkout.",
                 spec.tests(),
                 spec.lock(),
+                spec.name,
                 spec.name
             ));
         }
@@ -160,6 +210,25 @@ fn export(repo: &Repo, base: &str, reads: &[String], directory: &Path) -> Result
     Ok(())
 }
 
+fn pin_product(source: &Path, directory: &Path) -> Result<IsolatedProduct> {
+    let destination = directory.join(repo::ISOLATED_PRODUCT);
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| Error::io(parent, &error))?;
+    }
+    std::fs::copy(source, &destination).map_err(|error| Error::io(&destination, &error))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&destination, std::fs::Permissions::from_mode(0o755))
+            .map_err(|error| Error::io(&destination, &error))?;
+    }
+    let sha256 = lock::sha256(&destination)?;
+    Ok(IsolatedProduct {
+        path: repo::ISOLATED_PRODUCT.to_owned(),
+        sha256,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -200,9 +269,113 @@ pub struct RoleReport {
     pub findings: Vec<Finding>,
 }
 
-static VERIFIED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)last implementer commit[^0-9a-f\n]*([0-9a-f]{7,40})").unwrap()
+static VERIFIED_LABEL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|\.[ \t]+)last implementer commit(?: verified)?:[ \t]*").unwrap()
 });
+
+static VERIFIED_SHA: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:`([0-9a-f]{7,40})`|([0-9a-f]{7,40}))(?:[ \t]+\(verified\))?\.?[ \t]*$")
+        .unwrap()
+});
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum VerifiedCommit {
+    Named(String),
+    Malformed(String),
+    Ambiguous(Vec<String>),
+    Missing,
+}
+
+fn fence_run(line: &str) -> Option<(u8, usize, &str)> {
+    let trimmed = line.trim_start_matches([' ', '\t']);
+    let marker = *trimmed.as_bytes().first()?;
+    if marker != b'`' && marker != b'~' {
+        return None;
+    }
+    let len = trimmed.bytes().take_while(|&b| b == marker).count();
+    (len >= 3).then_some((marker, len, &trimmed[len..]))
+}
+
+fn verified_commit(text: &str) -> VerifiedCommit {
+    let mut fence: Option<(u8, usize)> = None;
+    let mut named = Vec::new();
+    let mut malformed = None;
+    for line in text.lines() {
+        if let Some((marker, min_len)) = fence {
+            if let Some((ch, len, rest)) = fence_run(line)
+                && ch == marker
+                && len >= min_len
+                && rest.trim().is_empty()
+            {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some((ch, len, rest)) = fence_run(line)
+            && (ch == b'~' || !rest.contains('`'))
+        {
+            fence = Some((ch, len));
+            continue;
+        }
+        for matched in VERIFIED_LABEL.find_iter(line) {
+            let rest = &line[matched.end()..];
+            match VERIFIED_SHA.captures(rest).and_then(|captures| {
+                captures
+                    .get(1)
+                    .or_else(|| captures.get(2))
+                    .map(|sha| sha.as_str().to_ascii_lowercase())
+            }) {
+                Some(sha) => named.push(sha),
+                None => {
+                    malformed.get_or_insert_with(|| rest.trim().to_owned());
+                }
+            }
+        }
+    }
+    if let Some(bad) = malformed {
+        return VerifiedCommit::Malformed(bad);
+    }
+    match named.as_slice() {
+        [] => VerifiedCommit::Missing,
+        [sha] => VerifiedCommit::Named(sha.clone()),
+        _ => VerifiedCommit::Ambiguous(named),
+    }
+}
+
+fn check_verified_commit(
+    spec: &SpecDir,
+    last: &Commit,
+    text: Option<&str>,
+    findings: &mut Vec<Finding>,
+) {
+    let reason = match text.map_or(VerifiedCommit::Missing, verified_commit) {
+        VerifiedCommit::Named(sha) if last.sha.to_ascii_lowercase().starts_with(&sha) => return,
+        VerifiedCommit::Named(sha) => format!("verification.md names {sha}"),
+        VerifiedCommit::Malformed(value) if value.is_empty() => {
+            "verification.md has no commit SHA after its last implementer commit label".to_owned()
+        }
+        VerifiedCommit::Malformed(value) => {
+            format!("verification.md names a malformed last implementer commit {value:?}")
+        }
+        VerifiedCommit::Ambiguous(shas) => format!(
+            "verification.md names multiple last implementer commits ({})",
+            shas.join(", ")
+        ),
+        VerifiedCommit::Missing => {
+            "verification.md does not name it as the last implementer commit verified".to_owned()
+        }
+    };
+    findings.push(
+        Finding::new(
+            SEPARATION,
+            format!(
+                "the last implementer commit {} is unverified: {reason}",
+                last.short()
+            ),
+        )
+        .at(spec.verification()),
+    );
+}
 
 pub fn check(repo: &Repo, base: Option<&str>) -> Result<RoleReport> {
     let roles = Roles::load(&repo.tooling)?;
@@ -633,38 +806,11 @@ fn delivery(
             ));
         }
         let path = repo.path(&spec.verification());
-        let named = path
+        let text = path
             .is_file()
             .then(|| crate::error::read(&path))
-            .transpose()?
-            .and_then(|text| {
-                VERIFIED
-                    .captures(&text)
-                    .map(|captures| captures[1].to_owned())
-            });
-        match named {
-            Some(sha) if last.sha.starts_with(&sha) => {}
-            Some(sha) => findings.push(
-                Finding::new(
-                    SEPARATION,
-                    format!(
-                        "the last implementer commit {} is unverified: verification.md names {sha}",
-                        last.short()
-                    ),
-                )
-                .at(spec.verification()),
-            ),
-            None => findings.push(
-                Finding::new(
-                    SEPARATION,
-                    format!(
-                        "the last implementer commit {} is unverified: verification.md does not name it as the last implementer commit verified",
-                        last.short()
-                    ),
-                )
-                .at(spec.verification()),
-            ),
-        }
+            .transpose()?;
+        check_verified_commit(spec, last, text.as_deref(), findings);
     }
     if SpecDoc::load(repo, spec)?.tier == Some(2) {
         let mut implementer_families = Vec::new();
@@ -847,5 +993,314 @@ commit_trailers:
         assert_eq!(Kind::of("verifier"), Some(Kind::Delivery));
         assert_eq!(Kind::of("maintainer"), Some(Kind::Maintenance));
         assert_eq!(Kind::of("reviewer"), None);
+    }
+
+    #[test]
+    fn verified_commit_matches_documented_formats_and_skips_fences_and_prose() {
+        const FULL: &str = "36dfe3d4fc9c17acb97c9bb6bfff291def2240bb";
+        const SHORT: &str = "0123456789ab";
+        for (input, expected) in [
+            (
+                "Last implementer commit verified: `36dfe3d4fc9c17acb97c9bb6bfff291def2240bb`",
+                VerifiedCommit::Named(FULL.into()),
+            ),
+            (
+                "Last implementer commit: `36dfe3d4fc9c17acb97c9bb6bfff291def2240bb`",
+                VerifiedCommit::Named(FULL.into()),
+            ),
+            (
+                "Last implementer commit: 36dfe3d4fc9c17acb97c9bb6bfff291def2240bb (verified).",
+                VerifiedCommit::Named(FULL.into()),
+            ),
+            (
+                "Last implementer commit: `36dfe3d4fc9c17acb97c9bb6bfff291def2240bb` (verified).",
+                VerifiedCommit::Named(FULL.into()),
+            ),
+            (
+                "Verdict: pass. Last implementer commit verified: `0123456789ab`.",
+                VerifiedCommit::Named(SHORT.into()),
+            ),
+            (
+                "Last implementer commit verified: `0123456789AB`",
+                VerifiedCommit::Named(SHORT.into()),
+            ),
+            (
+                "Last implementer commit verified: `36dfe3d4fc9c17acb97c9bb6bfff291def2240bb`\n\nHead verified: `eccf9f2`. It adds, after the last implementer commit, a merge (`d7248e4`).",
+                VerifiedCommit::Named(FULL.into()),
+            ),
+            (
+                "````markdown\n```text\nLast implementer commit verified: `1111111`\n```\n````\nLast implementer commit verified: `0123456789ab`.",
+                VerifiedCommit::Named(SHORT.into()),
+            ),
+            (
+                "Head verified: `eccf9f2`. It adds, after the last implementer commit, a merge (`d7248e4`).",
+                VerifiedCommit::Missing,
+            ),
+            (
+                "Previous last implementer commit: `0123456789ab`",
+                VerifiedCommit::Missing,
+            ),
+            (
+                "**Last implementer commit verified:** `0123456789ab`",
+                VerifiedCommit::Missing,
+            ),
+            (
+                "| Last implementer commit verified | `0123456789ab` |",
+                VerifiedCommit::Missing,
+            ),
+            (
+                "```markdown\nLast implementer commit verified: `0123456789ab`\n```",
+                VerifiedCommit::Missing,
+            ),
+            (
+                "````markdown\n```\nLast implementer commit verified: `0123456789ab`\n```\n````",
+                VerifiedCommit::Missing,
+            ),
+            (
+                "~~~~\n~~~\nLast implementer commit verified: `0123456789ab`\n~~~~",
+                VerifiedCommit::Missing,
+            ),
+            (
+                "Last implementer commit verified: `1111111`\nLast implementer commit verified: `0123456789ab`",
+                VerifiedCommit::Ambiguous(vec!["1111111".into(), SHORT.into()]),
+            ),
+            (
+                "Last implementer commit: `0123456789ab`\nLast implementer commit verified: `0123456789ab`",
+                VerifiedCommit::Ambiguous(vec![SHORT.into(), SHORT.into()]),
+            ),
+        ] {
+            assert_eq!(verified_commit(input), expected, "input: {input}");
+        }
+
+        for bad in [
+            "Last implementer commit verified:",
+            "Last implementer commit verified: `abc123`",
+            "Last implementer commit verified: `36dfe3d4fc9c17acb97c9bb6bfff291def2240bb0`",
+            "Last implementer commit verified: `0123456g`",
+            "Last implementer commit verified: 0123456-dirty",
+            "Last implementer commit verified: pending (previous `0123456789ab`)",
+            "Last implementer commit verified: `0123456789ab` (unverified).",
+            "Last implementer commit verified: `0123456789ab` and `1111111`",
+            "Last implementer commit verified: [`0123456789ab`](https://example.test/0123456789ab)",
+            "Last implementer commit verified: pending\nLast implementer commit verified: `0123456789ab`",
+        ] {
+            assert!(
+                matches!(verified_commit(bad), VerifiedCommit::Malformed(_)),
+                "expected Malformed for {bad:?}, got {:?}",
+                verified_commit(bad)
+            );
+        }
+    }
+
+    #[test]
+    fn check_verified_commit_distinguishes_matching_stale_missing_malformed_and_ambiguous() {
+        let spec = SpecDir::parse("001-delivery-tooling").unwrap();
+        let last = Commit {
+            sha: "36dfe3d4fc9c17acb97c9bb6bfff291def2240bb".into(),
+            subject: "feat: implement delivery".into(),
+            trailers: Vec::new(),
+        };
+        for (doc, expected_fragment) in [
+            (
+                Some("Last implementer commit verified: `36dfe3d4fc9c`."),
+                None,
+            ),
+            (
+                Some("Last implementer commit: `36dfe3d4fc9c17acb97c9bb6bfff291def2240bb`"),
+                None,
+            ),
+            (
+                Some("Last implementer commit verified: `0123456789ab`."),
+                Some("is unverified: verification.md names 0123456789ab"),
+            ),
+            (
+                None,
+                Some("does not name it as the last implementer commit verified"),
+            ),
+            (
+                Some(
+                    "Last implementer commit verified: `36dfe3d4fc9c17acb97c9bb6bfff291def2240bb0`",
+                ),
+                Some("malformed"),
+            ),
+            (
+                Some("Last implementer commit verified:"),
+                Some("has no commit SHA"),
+            ),
+            (
+                Some(
+                    "Last implementer commit verified: `0123456789ab`\nLast implementer commit verified: `36dfe3d4fc9c`",
+                ),
+                Some("multiple"),
+            ),
+        ] {
+            let mut findings = Vec::new();
+            check_verified_commit(&spec, &last, doc, &mut findings);
+            match expected_fragment {
+                None => assert!(findings.is_empty(), "{doc:?}: {findings:?}"),
+                Some(fragment) => {
+                    assert_eq!(findings.len(), 1, "{doc:?}: {findings:?}");
+                    assert!(
+                        findings[0].message.contains(fragment),
+                        "{doc:?}: {}",
+                        findings[0].message
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn merge_commits_enforce_role_paths_only_on_manual_merge_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run_git = |args: &[&str]| {
+            let mut all = vec![
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            all.extend_from_slice(args);
+            git::run(root, &all).unwrap().trim().to_owned()
+        };
+        std::fs::create_dir_all(root.join("specs/002-sign-in")).unwrap();
+        std::fs::create_dir_all(root.join("quality")).unwrap();
+        std::fs::write(root.join("quality/roles.yaml"), ROLES_YAML).unwrap();
+        std::fs::write(root.join("README.md"), "base\n").unwrap();
+        run_git(&["init", "--quiet", "--initial-branch=main"]);
+        run_git(&["add", "--all"]);
+        run_git(&["commit", "--quiet", "-m", "chore: base"]);
+
+        run_git(&["checkout", "--quiet", "-b", "impl/002-sign-in"]);
+        std::fs::create_dir_all(root.join("services/auth")).unwrap();
+        std::fs::write(root.join("services/auth/lib.rs"), "pub fn ok() {}\n").unwrap();
+        run_git(&["add", "--all"]);
+        run_git(&[
+            "commit",
+            "--quiet",
+            "-m",
+            "feat: auth\n\nSpec: 002\nRole: implementer\nSession: s1\nAgent: test\nModel: m1",
+        ]);
+
+        run_git(&["checkout", "--quiet", "main"]);
+        std::fs::write(root.join("AGENTS.md"), "upstream rule\n").unwrap();
+        run_git(&["add", "--all"]);
+        run_git(&["commit", "--quiet", "-m", "docs: upstream AGENTS"]);
+
+        run_git(&["checkout", "--quiet", "impl/002-sign-in"]);
+        run_git(&[
+            "merge",
+            "--quiet",
+            "--no-ff",
+            "main",
+            "-m",
+            "chore: clean merge\n\nSpec: 002\nRole: implementer\nSession: s1\nAgent: test\nModel: m1",
+        ]);
+        let repo = Repo::new(root.to_path_buf(), None);
+        let base = git::merge_base(root, Some("main")).unwrap();
+        let commits = git::commits(root, &format!("{base}..HEAD")).unwrap();
+        let mut clean_findings = Vec::new();
+        spec_commits(&repo, &roles(), &commits, &mut clean_findings).unwrap();
+        assert!(clean_findings.is_empty(), "{clean_findings:?}");
+
+        run_git(&["checkout", "--quiet", "main"]);
+        std::fs::write(root.join("README.md"), "main edit\n").unwrap();
+        run_git(&["commit", "--quiet", "-am", "docs: main readme"]);
+
+        run_git(&["checkout", "--quiet", "impl/002-sign-in"]);
+        run_git(&["merge", "--quiet", "--no-ff", "--no-commit", "main"]);
+        std::fs::write(root.join("AGENTS.md"), "tampered during merge\n").unwrap();
+        run_git(&["add", "--all"]);
+        run_git(&[
+            "commit",
+            "--quiet",
+            "-m",
+            "chore: evil merge\n\nSpec: 002\nRole: implementer\nSession: s1\nAgent: test\nModel: m1",
+        ]);
+        let base = git::merge_base(root, Some("main")).unwrap();
+        let commits = git::commits(root, &format!("{base}..HEAD")).unwrap();
+        let mut evil_findings = Vec::new();
+        spec_commits(&repo, &roles(), &commits, &mut evil_findings).unwrap();
+        assert_eq!(evil_findings.len(), 1, "{evil_findings:?}");
+        assert!(evil_findings[0].message.contains("AGENTS.md"));
+        assert!(evil_findings[0].message.contains("implementer"));
+    }
+
+    #[test]
+    fn test_author_export_pins_product_without_exposing_source_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("source");
+        std::fs::create_dir_all(root.join("specs/002-sign-in")).unwrap();
+        std::fs::create_dir_all(root.join("services/auth")).unwrap();
+        std::fs::create_dir_all(root.join("quality")).unwrap();
+        std::fs::write(root.join("MODULE.bazel"), "module(name = \"src\")\n").unwrap();
+        std::fs::write(
+            root.join("quality/roles.yaml"),
+            "version: 1\nprotected_paths: []\nroles:\n  test-author:\n    reads: [specs/**, quality/**]\n    writes: ['specs/{spec}/acceptance.lock']\n  implementer:\n    reads: ['**']\n    writes: ['**']\ncommit_trailers:\n  required: [Spec, Role]\n  maintenance_required: [Role]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("specs/002-sign-in/spec.md"), "# Spec\n").unwrap();
+        std::fs::write(root.join("services/auth/lib.rs"), "pub fn secret() {}\n").unwrap();
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let mut all = vec![
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            all.extend_from_slice(args);
+            git::run(cwd, &all).unwrap().trim().to_owned()
+        };
+        run_git(&root, &["init", "--quiet", "--initial-branch=main"]);
+        run_git(&root, &["add", "--all"]);
+        run_git(&root, &["commit", "--quiet", "-m", "chore: base"]);
+        let base_sha = run_git(&root, &["rev-parse", "HEAD"]);
+
+        let bin = dir.path().join("pinned-bin");
+        std::fs::write(&bin, "#!/bin/sh\necho pinned\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let repo = Repo::new(root.clone(), None);
+        let spec = SpecDir::parse("002-sign-in").unwrap();
+
+        assert!(start(&repo, "implementer", &spec, Some("main"), None, Some(&bin)).is_err());
+
+        let export_dir = dir.path().join("export");
+        let started = start(
+            &repo,
+            "test-author",
+            &spec,
+            Some("main"),
+            Some(export_dir.clone()),
+            Some(&bin),
+        )
+        .unwrap();
+        assert!(!export_dir.join("services").exists());
+        assert!(!export_dir.join("MODULE.bazel").exists());
+        assert!(run_git(&export_dir, &["remote"]).is_empty());
+        let meta_text = std::fs::read_to_string(export_dir.join(repo::ISOLATED_METADATA)).unwrap();
+        assert!(!meta_text.contains(&root.display().to_string()));
+        assert!(!meta_text.contains(&bin.display().to_string()));
+        let exported = Repo::find(&export_dir, None).unwrap();
+        assert!(exported.is_isolated());
+        let meta = IsolatedMetadata::load(&exported).unwrap();
+        assert_eq!(meta.base, base_sha);
+        assert_eq!(meta.spec, "002-sign-in");
+        let copied = meta.verify_product(&exported).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&copied)
+                .unwrap()
+                .file_type()
+                .is_file()
+        );
+        assert!(started.notes.iter().any(|note| note.contains(&base_sha)));
     }
 }

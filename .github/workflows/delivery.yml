@@ -95,9 +95,9 @@ jobs:
           if [ "$BINDING" = "true" ]; then
             tooling="$RUNNER_TEMP/tooling"
             git worktree add --detach "$tooling" "$MERGE_BASE"
-            pnpm --dir "$tooling" install --frozen-lockfile --filter @aperture/acceptance
+            pnpm --dir "$tooling" install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --filter @aperture/acceptance
           fi
-          pnpm install --frozen-lockfile --filter @aperture/acceptance
+          pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --filter @aperture/acceptance
           echo "TOOLING=$tooling" >> "$GITHUB_ENV"
       - name: Run the check
         run: |
@@ -113,7 +113,7 @@ jobs:
               "${grader[@]}" dev role check --base "$MERGE_BASE"
               ;;
             dependencies)
-              pnpm install --frozen-lockfile
+              pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
               "${grader[@]}" dev verify dependencies
               ;;
             red-proof)

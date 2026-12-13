@@ -19,6 +19,11 @@ pub const TRACE: &str = "scenario-trace";
 pub const INTEGRITY: &str = "acceptance-integrity";
 
 pub const CHECKS: [&str; 4] = [STRUCTURE, GLOSSARY, TRACE, INTEGRITY];
+pub const UNLOCKED_SPECS: [&str; 1] = ["000-boot"];
+
+pub fn requires_lock(spec: &SpecDir, state: State) -> bool {
+    state == State::Delivered && !UNLOCKED_SPECS.contains(&spec.name.as_str())
+}
 
 #[derive(Debug, Clone)]
 pub struct SpecReport {
@@ -83,7 +88,7 @@ impl<'a> Checker<'a> {
         if state != State::Approved {
             findings.extend(trace(&doc, &cases));
         }
-        if let Some(lock) = self.lock(spec, &mut findings) {
+        if let Some(lock) = self.lock(spec, state, &mut findings) {
             findings.extend(self.integrity(&doc, &lock, &cases)?);
         }
         Ok(SpecReport {
@@ -95,9 +100,25 @@ impl<'a> Checker<'a> {
         })
     }
 
-    fn lock(&self, spec: &SpecDir, findings: &mut Vec<Finding>) -> Option<Lock> {
+    fn lock(&self, spec: &SpecDir, state: State, findings: &mut Vec<Finding>) -> Option<Lock> {
         match Lock::load(self.repo, spec) {
-            Ok(lock) => lock,
+            Ok(Some(lock)) => Some(lock),
+            Ok(None) => {
+                if requires_lock(spec, state) {
+                    findings.push(
+                        Finding::new(
+                            INTEGRITY,
+                            format!(
+                                "{} is missing; delivered spec {} requires an acceptance.lock",
+                                spec.lock(),
+                                spec.name
+                            ),
+                        )
+                        .at(spec.lock()),
+                    );
+                }
+                None
+            }
             Err(error) => {
                 findings.push(Finding::new(INTEGRITY, error.to_string()).at(spec.lock()));
                 None
@@ -721,5 +742,82 @@ mod tests {
         assert!(disputes.accepted("tests/acceptance/014-repaired/ac-1-x.spec.ts"));
         assert!(!disputes.accepted("tests/acceptance/010-tampered/ac-1-x.spec.ts"));
         assert!(disputes.mentions("tests/acceptance/010-tampered/ac-1-x.spec.ts"));
+    }
+
+    #[test]
+    fn delivered_specs_other_than_000_boot_require_acceptance_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(root.join("quality")).unwrap();
+        std::fs::write(
+            root.join("docs/glossary.md"),
+            "| Word | Means |\n|---|---|\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("quality/review-rules.yaml"),
+            "spec_layout:\n  spec_headings: []\n  plan_headings: []\nscenario_tags: []\nobservable: []\nbanned_phrases: []\nrisk_rules: []\nanti_cheat:\n  code_extensions: [rs]\n  test_paths: []\n  rules: []\n",
+        )
+        .unwrap();
+        for name in [
+            "000-boot",
+            "001-delivery-tooling",
+            "002-sign-in",
+            "003-damaged",
+        ] {
+            std::fs::create_dir_all(root.join("specs").join(name)).unwrap();
+        }
+        std::fs::write(root.join("specs/000-boot/verification.md"), "pass\n").unwrap();
+        std::fs::write(
+            root.join("specs/001-delivery-tooling/verification.md"),
+            "pass\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("specs/003-damaged/verification.md"), "pass\n").unwrap();
+        std::fs::write(root.join("specs/003-damaged/acceptance.lock"), "{bad json").unwrap();
+
+        let repo = Repo::new(root.to_path_buf(), None);
+        let checker = Checker::new(&repo).unwrap();
+
+        let boot = SpecDir::parse("000-boot").unwrap();
+        let mut findings = Vec::new();
+        assert!(
+            checker
+                .lock(&boot, repo.state(&boot), &mut findings)
+                .is_none()
+        );
+        assert!(findings.is_empty(), "{findings:?}");
+
+        let delivery = SpecDir::parse("001-delivery-tooling").unwrap();
+        let mut findings = Vec::new();
+        assert!(
+            checker
+                .lock(&delivery, repo.state(&delivery), &mut findings)
+                .is_none()
+        );
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].check, INTEGRITY);
+        assert!(findings[0].message.contains("missing"), "{}", findings[0]);
+
+        let approved = SpecDir::parse("002-sign-in").unwrap();
+        let mut findings = Vec::new();
+        assert!(
+            checker
+                .lock(&approved, repo.state(&approved), &mut findings)
+                .is_none()
+        );
+        assert!(findings.is_empty(), "{findings:?}");
+
+        let damaged = SpecDir::parse("003-damaged").unwrap();
+        let mut findings = Vec::new();
+        assert!(
+            checker
+                .lock(&damaged, repo.state(&damaged), &mut findings)
+                .is_none()
+        );
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].check, INTEGRITY);
+        assert!(!findings[0].message.contains("missing"), "{}", findings[0]);
     }
 }

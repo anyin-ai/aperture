@@ -112,22 +112,56 @@ pub fn commits(root: &Path, range: &str) -> Result<Vec<Commit>> {
         .collect())
 }
 
+fn parent_count(root: &Path, sha: &str) -> Result<usize> {
+    let line = run(root, &["rev-list", "--parents", "-n", "1", sha])?;
+    let mut parts = line.split_whitespace();
+    if parts.next().is_none() {
+        return Err(Error::new(format!(
+            "cannot inspect parents of commit {sha}: git rev-list returned no commit"
+        )));
+    }
+    Ok(parts.count())
+}
+
+fn nul_paths(output: &str) -> Vec<String> {
+    output
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 pub fn changed_paths(root: &Path, sha: &str) -> Result<Vec<String>> {
-    Ok(run(
-        root,
-        &[
-            "diff-tree",
-            "--root",
-            "--no-commit-id",
-            "--name-only",
-            "-r",
-            "--no-renames",
-            sha,
-        ],
-    )?
-    .lines()
-    .map(str::to_owned)
-    .collect())
+    match parent_count(root, sha)? {
+        0 | 1 => Ok(nul_paths(&run(
+            root,
+            &[
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "--name-only",
+                "-r",
+                "--no-renames",
+                "-z",
+                sha,
+            ],
+        )?)),
+        2 => Ok(nul_paths(&run(
+            root,
+            &[
+                "show",
+                "--remerge-diff",
+                "--name-only",
+                "--no-renames",
+                "--format=",
+                "-z",
+                sha,
+            ],
+        )?)),
+        parents => Err(Error::new(format!(
+            "commit {sha} has {parents} parents; changed_paths only supports root, single-parent, and two-parent merge commits"
+        ))),
+    }
 }
 
 pub fn diff_paths(root: &Path, base: &str) -> Result<Vec<String>> {
@@ -233,5 +267,97 @@ mod tests {
         assert!(lines[4].added);
         assert_eq!(lines[5].path, "gone.ts");
         assert_eq!(lines[5].text, "bye");
+    }
+
+    fn git_in(root: &Path, args: &[&str]) -> String {
+        let mut all = vec![
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@localhost",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        all.extend_from_slice(args);
+        run(root, &all).unwrap().trim().to_owned()
+    }
+
+    fn write_file(root: &Path, rel: &str, contents: &str) {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn changed_paths_covers_root_ordinary_and_remerge_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git_in(root, &["init", "--quiet", "--initial-branch=main"]);
+        write_file(root, "shared.txt", "base\n");
+        write_file(root, "keep.txt", "keep\n");
+        write_file(root, "dir/with space.txt", "v1\n");
+        git_in(root, &["add", "--all"]);
+        git_in(root, &["commit", "--quiet", "-m", "root"]);
+        let root_sha = git_in(root, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            changed_paths(root, &root_sha).unwrap(),
+            ["dir/with space.txt", "keep.txt", "shared.txt"]
+        );
+
+        git_in(root, &["checkout", "--quiet", "-b", "feature"]);
+        write_file(root, "feature.txt", "feat\n");
+        git_in(root, &["add", "--all"]);
+        git_in(root, &["commit", "--quiet", "-m", "feat"]);
+        let feat_sha = git_in(root, &["rev-parse", "HEAD"]);
+        assert_eq!(changed_paths(root, &feat_sha).unwrap(), ["feature.txt"]);
+
+        git_in(root, &["checkout", "--quiet", "main"]);
+        write_file(root, "upstream.txt", "main\n");
+        git_in(root, &["add", "--all"]);
+        git_in(root, &["commit", "--quiet", "-m", "upstream"]);
+
+        git_in(root, &["checkout", "--quiet", "feature"]);
+        git_in(
+            root,
+            &["merge", "--quiet", "--no-ff", "main", "-m", "clean"],
+        );
+        let clean_merge = git_in(root, &["rev-parse", "HEAD"]);
+        assert!(changed_paths(root, &clean_merge).unwrap().is_empty());
+
+        git_in(root, &["checkout", "--quiet", "main"]);
+        write_file(root, "shared.txt", "from-main\n");
+        git_in(root, &["commit", "--quiet", "-am", "main shared"]);
+
+        git_in(root, &["checkout", "--quiet", "feature"]);
+        write_file(root, "shared.txt", "from-feature\n");
+        git_in(root, &["commit", "--quiet", "-am", "feature shared"]);
+        assert!(!succeeds(root, &["merge", "--no-commit", "main"]));
+        write_file(root, "shared.txt", "resolved\n");
+        write_file(root, "quality/roles.yaml", "tampered: true\n");
+        std::fs::remove_file(root.join("keep.txt")).unwrap();
+        git_in(root, &["add", "--all"]);
+        git_in(root, &["commit", "--quiet", "-m", "manual merge"]);
+        let manual_merge = git_in(root, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            changed_paths(root, &manual_merge).unwrap(),
+            ["keep.txt", "quality/roles.yaml", "shared.txt"]
+        );
+
+        git_in(root, &["checkout", "--quiet", "-b", "b2", &root_sha]);
+        write_file(root, "b2.txt", "2\n");
+        git_in(root, &["add", "--all"]);
+        git_in(root, &["commit", "--quiet", "-m", "b2"]);
+        git_in(root, &["checkout", "--quiet", "-b", "b3", &root_sha]);
+        write_file(root, "b3.txt", "3\n");
+        git_in(root, &["add", "--all"]);
+        git_in(root, &["commit", "--quiet", "-m", "b3"]);
+        git_in(root, &["checkout", "--quiet", "main"]);
+        git_in(root, &["merge", "--quiet", "b2", "b3", "-m", "octopus"]);
+        let octopus = git_in(root, &["rev-parse", "HEAD"]);
+        let error = changed_paths(root, &octopus).unwrap_err().to_string();
+        assert!(error.contains("3 parents"), "{error}");
+        assert!(changed_paths(root, "0000000000000000000000000000000000000000").is_err());
     }
 }

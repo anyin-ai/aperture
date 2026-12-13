@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -111,8 +112,73 @@ fn collect(repo: &Repo, dir: &Path, files: &mut BTreeMap<String, String>) -> Res
     Ok(())
 }
 
+pub fn playwright_package(acceptance: &Path) -> Result<PathBuf> {
+    let direct = acceptance.join("node_modules/@playwright/test/package.json");
+    if let Ok(resolved) = std::fs::canonicalize(&direct)
+        && resolved.is_file()
+    {
+        return Ok(resolved);
+    }
+    let output = Command::new("node")
+        .args([
+            "-e",
+            "console.log(require.resolve('@playwright/test/package.json', { paths: process.argv.slice(1) }))",
+        ])
+        .arg(acceptance)
+        .output()
+        .map_err(|error| Error::new(format!("cannot run node to locate Playwright: {error}")))?;
+    if output.status.success() {
+        let candidate = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+        if candidate.is_file() {
+            return Ok(std::fs::canonicalize(&candidate).unwrap_or(candidate));
+        }
+    }
+    Err(Error::new(format!(
+        "the test runner is not installed: run `pnpm install --frozen-lockfile --filter @aperture/acceptance` (or `pnpm install --dir {} --ignore-scripts --ignore-pnpmfile` in an isolated export)",
+        repo::ACCEPTANCE
+    )))
+}
+
+pub fn playwright_cli(acceptance: &Path) -> Result<PathBuf> {
+    let package_json = playwright_package(acceptance)?;
+    let package_dir = package_json.parent().ok_or_else(|| {
+        Error::new(format!(
+            "invalid @playwright/test package path: {}",
+            package_json.display()
+        ))
+    })?;
+    let text = crate::error::read(&package_json)?;
+    let package: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| Error::new(format!("{}: {error}", package_json.display())))?;
+    let bin = match &package["bin"] {
+        serde_json::Value::String(path) => path.as_str(),
+        serde_json::Value::Object(map) => map
+            .get("playwright")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "{} has no bin.playwright entry",
+                    package_json.display()
+                ))
+            })?,
+        _ => {
+            return Err(Error::new(format!(
+                "{} has no bin entry",
+                package_json.display()
+            )));
+        }
+    };
+    let cli = package_dir.join(bin);
+    std::fs::canonicalize(&cli).map_err(|error| {
+        Error::new(format!(
+            "cannot locate Playwright CLI at {}: {error}",
+            cli.display()
+        ))
+    })
+}
+
 pub fn runner_version(repo: &Repo) -> Result<String> {
-    let path = repo.path("tests/acceptance/node_modules/@playwright/test/package.json");
+    let path = playwright_package(&repo.path(repo::ACCEPTANCE))?;
     let text = crate::error::read(&path)?;
     let package: serde_json::Value = serde_json::from_str(&text)
         .map_err(|error| Error::new(format!("{}: {error}", path.display())))?;
@@ -192,5 +258,63 @@ mod tests {
         };
         let text = serde_json::to_string(&lock).unwrap();
         assert_eq!(serde_json::from_str::<Lock>(&text).unwrap(), lock);
+    }
+
+    #[test]
+    fn playwright_cli_resolves_across_symlinked_wrapper_and_standalone_layouts() {
+        let workspace = tempfile::tempdir().unwrap();
+        let pkg = workspace
+            .path()
+            .join("node_modules/.pnpm/@playwright+test@1.65.2/node_modules/@playwright/test");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(
+            pkg.join("package.json"),
+            r#"{"name":"@playwright/test","version":"1.65.2","bin":{"playwright":"cli.js"}}"#,
+        )
+        .unwrap();
+        std::fs::write(pkg.join("cli.js"), "console.log('ok');\n").unwrap();
+
+        let ws_nm = workspace.path().join("tests/acceptance/node_modules");
+        std::fs::create_dir_all(ws_nm.join("@playwright")).unwrap();
+        std::fs::create_dir_all(ws_nm.join(".bin")).unwrap();
+        std::fs::write(
+            ws_nm.join(".bin/playwright"),
+            "#!/bin/sh\nexec node \"$basedir/../../../../node_modules/.pnpm/@playwright+test@1.65.2/node_modules/@playwright/test/cli.js\" \"$@\"\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                "../../../../node_modules/.pnpm/@playwright+test@1.65.2/node_modules/@playwright/test",
+                ws_nm.join("@playwright/test"),
+            )
+            .unwrap();
+            let temp_checkout = tempfile::tempdir().unwrap();
+            let acceptance = temp_checkout.path().join("tests/acceptance");
+            std::fs::create_dir_all(&acceptance).unwrap();
+            std::os::unix::fs::symlink(&ws_nm, acceptance.join("node_modules")).unwrap();
+            let resolved = playwright_cli(&acceptance).unwrap();
+            assert_eq!(resolved, std::fs::canonicalize(pkg.join("cli.js")).unwrap());
+        }
+
+        let standalone = tempfile::tempdir().unwrap();
+        let standalone_pkg = standalone
+            .path()
+            .join("tests/acceptance/node_modules/@playwright/test");
+        std::fs::create_dir_all(&standalone_pkg).unwrap();
+        std::fs::write(
+            standalone_pkg.join("package.json"),
+            r#"{"name":"@playwright/test","version":"1.65.2","bin":"cli.js"}"#,
+        )
+        .unwrap();
+        std::fs::write(standalone_pkg.join("cli.js"), "console.log('ok');\n").unwrap();
+        let resolved = playwright_cli(&standalone.path().join("tests/acceptance")).unwrap();
+        assert_eq!(
+            resolved,
+            std::fs::canonicalize(standalone_pkg.join("cli.js")).unwrap()
+        );
+
+        let empty = tempfile::tempdir().unwrap();
+        assert!(playwright_cli(empty.path()).is_err());
     }
 }

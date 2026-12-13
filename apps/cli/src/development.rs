@@ -3,7 +3,7 @@ use std::process::ExitCode;
 
 use aperture_delivery::check::{self, Checker};
 use aperture_delivery::red::{self, Verdict};
-use aperture_delivery::repo::Repo;
+use aperture_delivery::repo::{IsolatedMetadata, Repo};
 use aperture_delivery::verify::{self, Scorecard, Status};
 use aperture_delivery::{dependencies, doctor, packet, role, scaffold};
 use clap::Subcommand;
@@ -60,6 +60,12 @@ pub enum Role {
         base: Option<String>,
         #[arg(long, value_name = "DIR", help = "Where to create the directory")]
         dir: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "Pinned executable built from --base to copy into a test-author export"
+        )]
+        product: Option<PathBuf>,
     },
     #[command(about = "Check the branch's commits against quality/roles.yaml")]
     Check {
@@ -130,11 +136,26 @@ pub fn run(command: Command, tooling: &str) -> ExitCode {
             aperture_delivery::Error::new(format!("cannot read the current directory: {error}"))
         })
         .and_then(|cwd| Repo::find(&cwd, tooling));
-    let result = repo.and_then(|repo| match command {
-        Command::Spec(command) => spec(&repo, command),
-        Command::Role(command) => role(&repo, command),
-        Command::Verify(command) => verify(&repo, command),
-        Command::Doctor => Ok(doctor(&repo)),
+    let result = repo.and_then(|repo| {
+        if repo.is_isolated() {
+            let isolated = IsolatedMetadata::load(&repo)?;
+            match command {
+                Command::Spec(command @ (Spec::Check { .. } | Spec::Lock { .. })) => {
+                    spec(&repo, command, Some(&isolated))
+                }
+                _ => Err(aperture_delivery::Error::new(format!(
+                    "this directory is an isolated test-author export for spec {}; run only `aperture dev spec check` or `aperture dev spec lock` here",
+                    isolated.spec
+                ))),
+            }
+        } else {
+            match command {
+                Command::Spec(command) => spec(&repo, command, None),
+                Command::Role(command) => role(&repo, command),
+                Command::Verify(command) => verify(&repo, command),
+                Command::Doctor => Ok(doctor(&repo)),
+            }
+        }
     });
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -148,7 +169,7 @@ pub fn run(command: Command, tooling: &str) -> ExitCode {
 
 type Outcome = aperture_delivery::Result<bool>;
 
-fn spec(repo: &Repo, command: Spec) -> Outcome {
+fn spec(repo: &Repo, command: Spec, isolated: Option<&IsolatedMetadata>) -> Outcome {
     match command {
         Spec::New { slug } => {
             let dir = scaffold::new_spec(repo, &slug)?;
@@ -164,7 +185,31 @@ fn spec(repo: &Repo, command: Spec) -> Outcome {
                     )));
                 }
             }
-            let dirs = if all || specs.is_empty() {
+            let dirs = if let Some(isolated) = isolated {
+                if all {
+                    return Err(aperture_delivery::Error::new(format!(
+                        "cannot run `spec check --all` inside an isolated test-author directory bound to spec {}",
+                        isolated.spec
+                    )));
+                }
+                if specs.is_empty() {
+                    vec![repo.resolve(&isolated.spec)?]
+                } else {
+                    let resolved: Vec<_> = specs
+                        .iter()
+                        .map(|name| repo.resolve(name))
+                        .collect::<aperture_delivery::Result<_>>()?;
+                    for dir in &resolved {
+                        if dir.name != isolated.spec {
+                            return Err(aperture_delivery::Error::new(format!(
+                                "this isolated test-author directory is bound to spec {}, not {}",
+                                isolated.spec, dir.name
+                            )));
+                        }
+                    }
+                    resolved
+                }
+            } else if all || specs.is_empty() {
                 repo.specs()?
             } else {
                 specs
@@ -248,9 +293,12 @@ fn role(repo: &Repo, command: Role) -> Outcome {
             spec,
             base,
             dir,
+            product,
         } => {
             let spec = repo.resolve(&spec)?;
-            let started = role::start(repo, &name, &spec, base.as_deref(), dir)?;
+            let product = product.map(|path| absolute(repo, &path));
+            let started =
+                role::start(repo, &name, &spec, base.as_deref(), dir, product.as_deref())?;
             println!("Directory: {}", started.directory.display());
             for note in &started.notes {
                 println!("{note}");

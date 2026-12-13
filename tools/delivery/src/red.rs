@@ -13,7 +13,7 @@ use crate::finding::Finding;
 use crate::git;
 use crate::lock::{self, Lock, LockedTest, Retired};
 use crate::markdown;
-use crate::repo::{self, Repo, SpecDir};
+use crate::repo::{self, IsolatedMetadata, Repo, SpecDir};
 use crate::spec::SpecDoc;
 
 pub const RED: &str = "red-proof";
@@ -227,19 +227,14 @@ impl Drop for Product {
 
 pub fn run(repo: &Repo, spec: &SpecDir, product: &Path) -> Result<Value> {
     let acceptance = repo.path(repo::ACCEPTANCE);
-    let playwright = acceptance.join("node_modules/.bin/playwright");
-    if !playwright.is_file() {
-        return Err(Error::new(format!(
-            "the test runner is not installed: run `pnpm install --dir {}`",
-            repo::ACCEPTANCE
-        )));
-    }
+    let cli = lock::playwright_cli(&acceptance)?;
     let output = std::env::temp_dir().join(format!(
         "aperture-red-{}-{}.json",
         spec.name,
         std::process::id()
     ));
-    let status = Command::new(&playwright)
+    let status = Command::new("node")
+        .arg(&cli)
         .args([
             "test",
             "--reporter=json",
@@ -252,7 +247,7 @@ pub fn run(repo: &Repo, spec: &SpecDir, product: &Path) -> Result<Value> {
         .env("ACCEPTANCE_APERTURE", product)
         .env_remove("CI")
         .status()
-        .map_err(|error| Error::new(format!("cannot run {}: {error}", playwright.display())))?;
+        .map_err(|error| Error::new(format!("cannot run node {}: {error}", cli.display())))?;
     let text = std::fs::read_to_string(&output).map_err(|error| {
         Error::new(format!(
             "the test runner wrote no report (exit {status}): {error}"
@@ -327,6 +322,32 @@ pub fn lock(
     base: Option<&str>,
     check_only: bool,
 ) -> Result<LockResult> {
+    let isolated = if repo.is_isolated() {
+        let metadata = IsolatedMetadata::load(repo)?;
+        if check_only {
+            return Err(Error::new(
+                "cannot run `spec lock --check` inside an isolated test-author directory; verify acceptance.lock against the real base in a full checkout or CI",
+            ));
+        }
+        if spec.name != metadata.spec {
+            return Err(Error::new(format!(
+                "this isolated test-author directory is bound to spec {}, not {}",
+                metadata.spec, spec.name
+            )));
+        }
+        if let Some(requested) = base
+            && requested != metadata.base
+        {
+            return Err(Error::new(format!(
+                "this isolated test-author directory is pinned to base {}, not {requested}",
+                metadata.base
+            )));
+        }
+        let binary = metadata.verify_product(repo)?;
+        Some((metadata, binary))
+    } else {
+        None
+    };
     let checker = Checker::new(repo)?;
     let doc = SpecDoc::load(repo, spec)?;
     let cases = acceptance::cases(repo, spec)?;
@@ -341,11 +362,27 @@ pub fn lock(
             product: None,
         });
     }
-    let base = git::merge_base(&repo.root, base)?;
-    let product = Product::at(repo, &base)?;
-    let described = Some(product.description(&base));
-    let report = run(repo, spec, &product.binary())?;
-    drop(product);
+    let (base, described, report) = if let Some((metadata, binary)) = isolated {
+        let sha = metadata
+            .product
+            .as_ref()
+            .map_or("", |product| product.sha256.as_str());
+        let described = Some(format!(
+            "the product is the pinned binary at {} (base {}, sha256 {})",
+            repo::ISOLATED_PRODUCT,
+            metadata.base,
+            sha
+        ));
+        let report = run(repo, spec, &binary)?;
+        (metadata.base, described, report)
+    } else {
+        let base = git::merge_base(&repo.root, base)?;
+        let product = Product::at(repo, &base)?;
+        let described = Some(product.description(&base));
+        let report = run(repo, spec, &product.binary())?;
+        drop(product);
+        (base, described, report)
+    };
     for error in report
         .get("errors")
         .and_then(Value::as_array)
@@ -676,5 +713,42 @@ mod tests {
         assert!(!is_assertion(
             "TypeError: Cannot read properties of undefined (reading '0')\n    at expect(file.ts:3)"
         ));
+    }
+
+    #[test]
+    fn isolated_lock_refuses_check_wrong_spec_wrong_base_and_missing_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("quality")).unwrap();
+        std::fs::write(root.join("quality/roles.yaml"), "version: 1\n").unwrap();
+        std::fs::create_dir_all(root.join("specs/002-sign-in")).unwrap();
+        std::fs::create_dir_all(root.join("specs/003-other")).unwrap();
+        let base = "b".repeat(40);
+        IsolatedMetadata {
+            version: 1,
+            role: "test-author".into(),
+            spec: "002-sign-in".into(),
+            base: base.clone(),
+            product: None,
+        }
+        .write(root)
+        .unwrap();
+        let repo = Repo::new(root.to_path_buf(), None);
+        let sign_in = SpecDir::parse("002-sign-in").unwrap();
+        let other = SpecDir::parse("003-other").unwrap();
+
+        let check_err = lock(&repo, &sign_in, None, true).unwrap_err().to_string();
+        assert!(check_err.contains("--check"), "{check_err}");
+
+        let spec_err = lock(&repo, &other, None, false).unwrap_err().to_string();
+        assert!(spec_err.contains("002-sign-in"), "{spec_err}");
+
+        let base_err = lock(&repo, &sign_in, Some(&"c".repeat(40)), false)
+            .unwrap_err()
+            .to_string();
+        assert!(base_err.contains(&base), "{base_err}");
+
+        let missing_err = lock(&repo, &sign_in, None, false).unwrap_err().to_string();
+        assert!(missing_err.contains("--product"), "{missing_err}");
     }
 }

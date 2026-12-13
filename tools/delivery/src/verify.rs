@@ -322,7 +322,7 @@ pub fn spec(repo: &Repo, spec: &SpecDir, options: &Options) -> Result<Scorecard>
     let state = repo.state(spec);
     let thresholds = Thresholds::load(&repo.tooling)?;
     let report = Checker::new(repo)?.check(spec)?;
-    let lock = Lock::load(repo, spec)?;
+    let lock = Lock::load(repo, spec).ok().flatten();
     let name = &spec.name;
     let findings = |checks: &[&str]| -> Vec<String> {
         report
@@ -371,7 +371,7 @@ pub fn spec(repo: &Repo, spec: &SpecDir, options: &Options) -> Result<Scorecard>
             entry.metric = format!("state approved; {}", entry.metric);
         }
     }
-    entries.push(red_proof(spec, lock.as_ref()));
+    entries.push(red_proof(spec, state, lock.as_ref()));
     let roles = role::check(repo, Some(&base))?;
     entries.push(counted(
         SEPARATION,
@@ -401,9 +401,22 @@ pub fn spec(repo: &Repo, spec: &SpecDir, options: &Options) -> Result<Scorecard>
     Ok(scorecard)
 }
 
-fn red_proof(spec: &SpecDir, lock: Option<&Lock>) -> Entry {
+fn red_proof(spec: &SpecDir, state: State, lock: Option<&Lock>) -> Entry {
     let rerun = |base: &str| format!("aperture dev spec lock {} --check --base {base}", spec.name);
     match lock {
+        None if check::requires_lock(spec, state) => {
+            Entry::new(RED, Route::Test, rerun("<merge base>"))
+                .measured(
+                    Status::Fail,
+                    "missing acceptance.lock for delivered spec",
+                    "every test RED at its lock's base",
+                )
+                .with_evidence(vec![format!(
+                    "{} is missing; delivered spec {} requires an acceptance.lock",
+                    spec.lock(),
+                    spec.name
+                )])
+        }
         None => Entry::new(RED, Route::Test, rerun("<merge base>")).measured(
             Status::Skip,
             "no acceptance.lock yet",
@@ -1026,5 +1039,24 @@ mod tests {
     fn ten_checks_make_a_scorecard() {
         let unique: std::collections::BTreeSet<_> = CHECKS.iter().collect();
         assert_eq!(unique.len(), 10);
+    }
+
+    #[test]
+    fn red_proof_fails_missing_lock_for_delivered_specs_except_000_boot() {
+        let boot = SpecDir::parse("000-boot").unwrap();
+        let delivery = SpecDir::parse("001-delivery-tooling").unwrap();
+        let approved = SpecDir::parse("002-sign-in").unwrap();
+        assert_eq!(
+            red_proof(&boot, State::Delivered, None).status,
+            Status::Skip
+        );
+        assert_eq!(
+            red_proof(&approved, State::Approved, None).status,
+            Status::Skip
+        );
+        assert_eq!(
+            red_proof(&delivery, State::Delivered, None).status,
+            Status::Fail
+        );
     }
 }
