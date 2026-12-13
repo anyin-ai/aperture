@@ -62,6 +62,12 @@ static ANSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").un
 static ASSERTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:Error: )?(?:Timed out \d+ms waiting for )?expect(?:\.[A-Za-z]+)?\(").unwrap()
 });
+static MATCHER_ERROR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^(?:matcher error:|(?:TypeError: )?expect\([^)]*\)\.[A-Za-z0-9_.]+\s+is not a function\b|(?:Error: )?(?:to[A-Za-z]+ can be only used with\b|`?expect(?:\.[A-Za-z]+)?\(\)`? accepts only\b))",
+    )
+    .unwrap()
+});
 const KEYWORDS: [&str; 5] = ["Given ", "When ", "Then ", "And ", "But "];
 
 pub fn first_line(message: &str) -> String {
@@ -74,10 +80,25 @@ pub fn first_line(message: &str) -> String {
 }
 
 pub fn is_assertion(message: &str) -> bool {
-    ANSI.replace_all(message, "")
+    let cleaned = ANSI.replace_all(message, "");
+    let lines: Vec<&str> = cleaned
         .lines()
         .take_while(|line| !line.trim_start().starts_with("at "))
-        .any(|line| ASSERTION.is_match(line.trim()))
+        .map(str::trim)
+        .collect();
+    lines.iter().any(|line| ASSERTION.is_match(line))
+        && !lines.iter().any(|line| MATCHER_ERROR.is_match(line))
+}
+
+fn error_summary(message: &str) -> String {
+    let cleaned = ANSI.replace_all(message, "");
+    cleaned
+        .lines()
+        .take_while(|line| !line.trim_start().starts_with("at "))
+        .map(str::trim)
+        .find(|line| MATCHER_ERROR.is_match(line))
+        .map(str::to_owned)
+        .unwrap_or_else(|| first_line(message))
 }
 
 pub fn evaluate(report: &Value, what_enters: &[String]) -> Vec<Outcome> {
@@ -155,7 +176,7 @@ fn verdict(result: &Value, what_enters: &[String]) -> Verdict {
     if !is_assertion(message) {
         return Verdict::NotAssertion {
             step: title,
-            message: first_line(message),
+            message: error_summary(message),
         };
     }
     let needs = steps.iter().position(|step| {
@@ -710,9 +731,37 @@ mod tests {
         assert!(is_assertion(
             "Error: aperture: unrecognized subcommand\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: 0\nReceived: 2"
         ));
+        assert!(is_assertion(
+            "expect(received).toBe(expected) // Object.is equality\n\nExpected: \"ok\"\nReceived: \"TypeError: x is not a function\""
+        ));
+        assert!(is_assertion(
+            "expect(received).toBe(expected)\n\nExpected: \"ok\"\nReceived: \"Matcher error: from app\""
+        ));
         assert!(!is_assertion(
             "TypeError: Cannot read properties of undefined (reading '0')\n    at expect(file.ts:3)"
         ));
+    }
+
+    #[test]
+    fn matcher_usage_and_configuration_errors_are_not_assertions() {
+        for bad in [
+            "expect(received).toHaveLength(expected)\n\nMatcher error: expected value must be a non-negative integer\n\nExpected has type:  number\nExpected has value: -1",
+            "expect(received).toBeInstanceOf(expected)\n\nMatcher error: expected value must be a function",
+            "expect(received).toBeDefined()\n\nMatcher error: this matcher must not have an expected argument",
+            "expect(...).toHaveBeenCalled is not a function",
+            "toBeVisible can be only used with Locator object, was called with 123",
+            "`expect.poll()` accepts only function as a first argument",
+        ] {
+            assert!(!is_assertion(bad), "should reject: {bad}");
+        }
+        let steps = json!([
+            {"title": "When the developer runs \"frob launch\""},
+            {"title": "Then the output has length", "error": {"message": "expect(received).toHaveLength(expected)\n\nMatcher error: expected value must be a non-negative integer"}}
+        ]);
+        let outcomes = evaluate(&report(steps, "failed"), &enters());
+        let finding = outcomes[0].finding().unwrap();
+        assert!(finding.message.contains("Matcher error:"), "{finding}");
+        assert!(finding.message.contains("not an assertion"), "{finding}");
     }
 
     #[test]
@@ -724,6 +773,17 @@ mod tests {
         std::fs::create_dir_all(root.join("specs/002-sign-in")).unwrap();
         std::fs::create_dir_all(root.join("specs/003-other")).unwrap();
         let base = "b".repeat(40);
+        git(root, &["init", "--quiet", "--initial-branch=main"]);
+        git(root, &["add", "--all"]);
+        git(
+            root,
+            &[
+                "commit",
+                "--quiet",
+                "-m",
+                &format!("chore: export\n\nSpec: 002-sign-in\nBase: {base}\nProduct-Sha256: none"),
+            ],
+        );
         IsolatedMetadata {
             version: 1,
             role: "test-author".into(),

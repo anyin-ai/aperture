@@ -80,10 +80,7 @@ pub fn start(
                 .ok_or_else(|| Error::new("quality/roles.yaml has no test-author"))?
                 .reads
                 .clone();
-            export(repo, &resolved_base, &reads, &directory)?;
-            let pinned = product
-                .map(|source| pin_product(source, &directory))
-                .transpose()?;
+            let pinned = export(repo, spec, &resolved_base, &reads, &directory, product)?;
             let metadata = IsolatedMetadata {
                 version: 1,
                 role: role.to_owned(),
@@ -161,7 +158,14 @@ pub fn start(
     })
 }
 
-fn export(repo: &Repo, base: &str, reads: &[String], directory: &Path) -> Result<()> {
+fn export(
+    repo: &Repo,
+    spec: &SpecDir,
+    base: &str,
+    reads: &[String],
+    directory: &Path,
+    product: Option<&Path>,
+) -> Result<Option<IsolatedProduct>> {
     let globs = Globs::new(reads)?;
     let files: Vec<String> = git::run(&repo.root, &["ls-tree", "-r", "--name-only", base])?
         .lines()
@@ -192,6 +196,16 @@ fn export(repo: &Repo, base: &str, reads: &[String], directory: &Path) -> Result
         )));
     }
     git::run(directory, &["init", "--quiet", "--initial-branch=main"])?;
+    let pinned = product
+        .map(|source| pin_product(source, directory))
+        .transpose()?;
+    let product_sha = pinned
+        .as_ref()
+        .map_or("none", |pinned| pinned.sha256.as_str());
+    let message = format!(
+        "chore: export the test author's read paths from {base}\n\nSpec: {}\nBase: {base}\nProduct-Sha256: {product_sha}",
+        spec.name
+    );
     git::run(directory, &["add", "--all"])?;
     git::run(
         directory,
@@ -204,10 +218,10 @@ fn export(repo: &Repo, base: &str, reads: &[String], directory: &Path) -> Result
             "--quiet",
             "--no-verify",
             "-m",
-            &format!("chore: export the test author's read paths from {base}"),
+            &message,
         ],
     )?;
-    Ok(())
+    Ok(pinned)
 }
 
 fn pin_product(source: &Path, directory: &Path) -> Result<IsolatedProduct> {
@@ -463,6 +477,19 @@ pub fn check(repo: &Repo, base: Option<&str>) -> Result<RoleReport> {
     };
     if let Some(spec) = &spec {
         sessions(repo, spec, &merge_base, &commits, &mut findings)?;
+        if claimed == Some(Kind::Test) && !repo.path(&spec.lock()).is_file() {
+            findings.push(
+                Finding::new(
+                    SEPARATION,
+                    format!(
+                        "this test pull request for spec {} has no {}; prove the tests RED and commit the lock",
+                        spec.name,
+                        spec.lock()
+                    ),
+                )
+                .at(spec.lock()),
+            );
+        }
         if claimed == Some(Kind::Delivery) {
             delivery(repo, &roles, spec, &commits, &mut findings)?;
         }
@@ -1061,6 +1088,10 @@ commit_trailers:
                 VerifiedCommit::Missing,
             ),
             (
+                "~~~`markdown`\nLast implementer commit verified: `0123456789ab`\n~~~",
+                VerifiedCommit::Missing,
+            ),
+            (
                 "Last implementer commit verified: `1111111`\nLast implementer commit verified: `0123456789ab`",
                 VerifiedCommit::Ambiguous(vec!["1111111".into(), SHORT.into()]),
             ),
@@ -1295,6 +1326,10 @@ commit_trailers:
         assert_eq!(meta.base, base_sha);
         assert_eq!(meta.spec, "002-sign-in");
         let copied = meta.verify_product(&exported).unwrap();
+        assert_eq!(
+            copied.file_name().and_then(|name| name.to_str()),
+            Some("aperture")
+        );
         assert!(
             std::fs::symlink_metadata(&copied)
                 .unwrap()
@@ -1302,5 +1337,69 @@ commit_trailers:
                 .is_file()
         );
         assert!(started.notes.iter().any(|note| note.contains(&base_sha)));
+    }
+
+    #[test]
+    fn a_test_pull_request_without_acceptance_lock_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run_git = |args: &[&str]| {
+            let mut all = vec![
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            all.extend_from_slice(args);
+            git::run(root, &all).unwrap().trim().to_owned()
+        };
+        std::fs::create_dir_all(root.join("specs/002-sign-in")).unwrap();
+        std::fs::create_dir_all(root.join("quality")).unwrap();
+        std::fs::write(root.join("quality/roles.yaml"), ROLES_YAML).unwrap();
+        std::fs::write(
+            root.join("quality/review-rules.yaml"),
+            "spec_layout:\n  spec_headings: []\n  plan_headings: []\nscenario_tags: []\nobservable: []\nbanned_phrases: []\nrisk_rules: []\nanti_cheat:\n  code_extensions: [rs, ts]\n  test_paths: []\n  rules: []\n",
+        )
+        .unwrap();
+        run_git(&["init", "--quiet", "--initial-branch=main"]);
+        run_git(&["add", "--all"]);
+        run_git(&["commit", "--quiet", "-m", "chore: base"]);
+
+        run_git(&["checkout", "--quiet", "-b", "test/002-sign-in"]);
+        std::fs::create_dir_all(root.join("tests/acceptance/002-sign-in")).unwrap();
+        std::fs::write(
+            root.join("tests/acceptance/002-sign-in/ac-1.spec.ts"),
+            "test('@AC-1 x', async () => {});\n",
+        )
+        .unwrap();
+        run_git(&["add", "--all"]);
+        run_git(&[
+            "commit",
+            "--quiet",
+            "-m",
+            "test: add sign-in test\n\nSpec: 002\nRole: test-author\nSession: s1\nAgent: test\nModel: m1",
+        ]);
+        let repo = Repo::new(root.to_path_buf(), None);
+        let report = check(&repo, Some("main")).unwrap();
+        assert_eq!(report.kind, Some(Kind::Test));
+        assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
+        assert!(report.findings[0].message.contains("acceptance.lock"));
+
+        std::fs::write(root.join("specs/002-sign-in/acceptance.lock"), "{}\n").unwrap();
+        run_git(&["add", "--all"]);
+        run_git(&[
+            "commit",
+            "--quiet",
+            "-m",
+            "test: lock sign-in tests\n\nSpec: 002\nRole: test-author\nSession: s1\nAgent: test\nModel: m1",
+        ]);
+        let locked_report = check(&repo, Some("main")).unwrap();
+        assert!(
+            locked_report.findings.is_empty(),
+            "{:?}",
+            locked_report.findings
+        );
     }
 }

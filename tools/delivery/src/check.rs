@@ -21,8 +21,11 @@ pub const INTEGRITY: &str = "acceptance-integrity";
 pub const CHECKS: [&str; 4] = [STRUCTURE, GLOSSARY, TRACE, INTEGRITY];
 pub const UNLOCKED_SPECS: [&str; 1] = ["000-boot"];
 
-pub fn requires_lock(spec: &SpecDir, state: State) -> bool {
-    state == State::Delivered && !UNLOCKED_SPECS.contains(&spec.name.as_str())
+pub fn requires_lock(spec: &SpecDir, state: State, has_tests: bool, isolated: bool) -> bool {
+    if UNLOCKED_SPECS.contains(&spec.name.as_str()) {
+        return false;
+    }
+    state == State::Delivered || (!isolated && has_tests)
 }
 
 #[derive(Debug, Clone)]
@@ -82,13 +85,15 @@ impl<'a> Checker<'a> {
     pub fn check(&self, spec: &SpecDir) -> Result<SpecReport> {
         let doc = SpecDoc::load(self.repo, spec)?;
         let state = self.repo.state(spec);
+        let test_files = acceptance::files(self.repo, spec)?;
+        let has_tests = !test_files.is_empty();
         let cases = acceptance::cases(self.repo, spec)?;
         let mut findings = self.structure(&doc)?;
         findings.extend(self.glossary(&doc));
-        if state != State::Approved {
+        if state != State::Approved || has_tests {
             findings.extend(trace(&doc, &cases));
         }
-        if let Some(lock) = self.lock(spec, state, &mut findings) {
+        if let Some(lock) = self.lock(spec, state, has_tests, &mut findings) {
             findings.extend(self.integrity(&doc, &lock, &cases)?);
         }
         Ok(SpecReport {
@@ -100,21 +105,28 @@ impl<'a> Checker<'a> {
         })
     }
 
-    fn lock(&self, spec: &SpecDir, state: State, findings: &mut Vec<Finding>) -> Option<Lock> {
+    fn lock(
+        &self,
+        spec: &SpecDir,
+        state: State,
+        has_tests: bool,
+        findings: &mut Vec<Finding>,
+    ) -> Option<Lock> {
         match Lock::load(self.repo, spec) {
             Ok(Some(lock)) => Some(lock),
             Ok(None) => {
-                if requires_lock(spec, state) {
-                    findings.push(
-                        Finding::new(
-                            INTEGRITY,
-                            format!(
-                                "{} is missing; delivered spec {} requires an acceptance.lock",
-                                spec.lock(),
-                                spec.name
-                            ),
+                if requires_lock(spec, state, has_tests, self.repo.is_isolated()) {
+                    let why = if state == State::Delivered {
+                        format!("delivered spec {} requires an acceptance.lock", spec.name)
+                    } else {
+                        format!(
+                            "spec {} has acceptance tests without an acceptance.lock; prove them RED and commit the lock",
+                            spec.name
                         )
-                        .at(spec.lock()),
+                    };
+                    findings.push(
+                        Finding::new(INTEGRITY, format!("{} is missing; {why}", spec.lock()))
+                            .at(spec.lock()),
                     );
                 }
                 None
@@ -784,7 +796,7 @@ mod tests {
         let mut findings = Vec::new();
         assert!(
             checker
-                .lock(&boot, repo.state(&boot), &mut findings)
+                .lock(&boot, repo.state(&boot), true, &mut findings)
                 .is_none()
         );
         assert!(findings.is_empty(), "{findings:?}");
@@ -793,7 +805,7 @@ mod tests {
         let mut findings = Vec::new();
         assert!(
             checker
-                .lock(&delivery, repo.state(&delivery), &mut findings)
+                .lock(&delivery, repo.state(&delivery), true, &mut findings)
                 .is_none()
         );
         assert_eq!(findings.len(), 1);
@@ -804,16 +816,36 @@ mod tests {
         let mut findings = Vec::new();
         assert!(
             checker
-                .lock(&approved, repo.state(&approved), &mut findings)
+                .lock(&approved, repo.state(&approved), false, &mut findings)
                 .is_none()
         );
         assert!(findings.is_empty(), "{findings:?}");
+
+        let mut test_pr_findings = Vec::new();
+        assert!(
+            checker
+                .lock(
+                    &approved,
+                    repo.state(&approved),
+                    true,
+                    &mut test_pr_findings
+                )
+                .is_none()
+        );
+        assert_eq!(test_pr_findings.len(), 1);
+        assert_eq!(test_pr_findings[0].check, INTEGRITY);
+        assert!(
+            test_pr_findings[0].message.contains("acceptance tests"),
+            "{}",
+            test_pr_findings[0]
+        );
+        assert!(!requires_lock(&approved, State::Approved, true, true));
 
         let damaged = SpecDir::parse("003-damaged").unwrap();
         let mut findings = Vec::new();
         assert!(
             checker
-                .lock(&damaged, repo.state(&damaged), &mut findings)
+                .lock(&damaged, repo.state(&damaged), true, &mut findings)
                 .is_none()
         );
         assert_eq!(findings.len(), 1);

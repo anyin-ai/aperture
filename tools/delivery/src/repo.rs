@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::lock;
+use crate::{git, lock};
 
 pub const SPECS: &str = "specs";
 pub const ACCEPTANCE: &str = "tests/acceptance";
 pub const HARNESS: &str = "tests/acceptance/_harness";
 pub const ISOLATED_METADATA: &str = ".git/aperture/test-author.json";
-pub const ISOLATED_PRODUCT: &str = ".git/aperture/product";
+pub const ISOLATED_PRODUCT: &str = ".git/aperture/bin/aperture";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,6 +103,53 @@ impl IsolatedMetadata {
                 )));
             }
         }
+        self.verify_preparation_commit(repo)?;
+        Ok(())
+    }
+
+    fn verify_preparation_commit(&self, repo: &Repo) -> Result<()> {
+        let roots: Vec<String> = git::run(&repo.root, &["rev-list", "--max-parents=0", "HEAD"])
+            .map_err(|error| {
+                Error::new(format!(
+                    "{ISOLATED_METADATA}: cannot read the export preparation commit: {error}"
+                ))
+            })?
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let [root_sha] = roots.as_slice() else {
+            return Err(Error::new(format!(
+                "{ISOLATED_METADATA}: expected 1 export root commit, found {}",
+                roots.len()
+            )));
+        };
+        let commits = git::commits(&repo.root, root_sha)?;
+        let Some(root_commit) = commits.first() else {
+            return Err(Error::new(format!(
+                "{ISOLATED_METADATA}: cannot inspect export root commit {root_sha}"
+            )));
+        };
+        let check_trailer = |key: &str, expected: &str| -> Result<()> {
+            match root_commit.trailer(key) {
+                Some(actual) if actual == expected => Ok(()),
+                Some(actual) => Err(Error::new(format!(
+                    "{ISOLATED_METADATA}: {key} {expected:?} does not match the export root commit's recorded {key} {actual:?}"
+                ))),
+                None => Err(Error::new(format!(
+                    "{ISOLATED_METADATA}: export root commit {} has no {key} preparation trailer",
+                    root_commit.short()
+                ))),
+            }
+        };
+        check_trailer("Spec", &self.spec)?;
+        check_trailer("Base", &self.base)?;
+        let expected_product = self
+            .product
+            .as_ref()
+            .map_or("none", |product| product.sha256.as_str());
+        check_trailer("Product-Sha256", expected_product)?;
         Ok(())
     }
 
@@ -366,12 +413,26 @@ mod tests {
 
     #[test]
     fn isolated_discovery_and_metadata_validation_fail_closed() {
-        let dir = checkout(&["002-sign-in"]);
+        let dir = checkout(&["002-sign-in", "003-other"]);
         let root = dir.path();
         std::fs::create_dir_all(root.join("quality")).unwrap();
         std::fs::write(root.join("quality/roles.yaml"), "version: 1\n").unwrap();
         let valid_base = "a".repeat(40);
+        let run_git = |args: &[&str]| {
+            let mut all = vec![
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            all.extend_from_slice(args);
+            git::run(root, &all).unwrap()
+        };
+        run_git(&["init", "--quiet", "--initial-branch=main"]);
         let bin = root.join(ISOLATED_PRODUCT);
+        assert_eq!(bin.file_name().and_then(|n| n.to_str()), Some("aperture"));
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
         std::fs::write(&bin, "#!/bin/sh\necho ok\n").unwrap();
         #[cfg(unix)]
@@ -380,6 +441,15 @@ mod tests {
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let sha = lock::sha256(&bin).unwrap();
+        run_git(&["add", "--all"]);
+        run_git(&[
+            "commit",
+            "--quiet",
+            "-m",
+            &format!(
+                "chore: export\n\nSpec: 002-sign-in\nBase: {valid_base}\nProduct-Sha256: {sha}"
+            ),
+        ]);
         let meta = IsolatedMetadata {
             version: 1,
             role: "test-author".into(),
@@ -415,11 +485,19 @@ mod tests {
                 ..meta.clone()
             },
             IsolatedMetadata {
-                spec: "999-missing".into(),
+                spec: "003-other".into(),
+                ..meta.clone()
+            },
+            IsolatedMetadata {
+                base: "1".repeat(40),
                 ..meta.clone()
             },
             IsolatedMetadata {
                 base: "short".into(),
+                ..meta.clone()
+            },
+            IsolatedMetadata {
+                product: None,
                 ..meta.clone()
             },
             IsolatedMetadata {
@@ -432,7 +510,7 @@ mod tests {
             IsolatedMetadata {
                 product: Some(IsolatedProduct {
                     path: ISOLATED_PRODUCT.into(),
-                    sha256: "bad".into(),
+                    sha256: "0".repeat(64),
                 }),
                 ..meta.clone()
             },

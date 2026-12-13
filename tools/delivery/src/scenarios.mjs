@@ -1,6 +1,7 @@
-const { createRequire } = require("node:module");
-const path = require("node:path");
-const { pathToFileURL } = require("node:url");
+import { createRequire } from "node:module";
+import path from "node:path";
+import process from "node:process";
+import { pathToFileURL } from "node:url";
 
 const resolve = createRequire(path.resolve(process.argv[1], "package.json")).resolve;
 const load = (name) => import(pathToFileURL(resolve(name)).href);

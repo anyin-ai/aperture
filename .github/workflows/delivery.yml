@@ -117,9 +117,13 @@ jobs:
               "${grader[@]}" dev verify dependencies
               ;;
             red-proof)
-              specs=$(git diff --name-only "$MERGE_BASE" HEAD -- 'specs/*/acceptance.lock' | cut -d/ -f2)
+              changed=$(git diff --name-only "$MERGE_BASE" HEAD -- 'specs/*/acceptance.lock' 'tests/acceptance/')
+              specs=$(printf '%s\n' "$changed" | awk -F/ '
+                $1 == "specs" && $3 == "acceptance.lock" && $2 ~ /^[0-9]{3}-/ { print $2 }
+                $1 == "tests" && $2 == "acceptance" && $3 ~ /^[0-9]{3}-/ { print $3 }
+              ' | sort -u)
               if [ -z "$specs" ]; then
-                echo "No acceptance.lock changed."
+                echo "No acceptance.lock or spec acceptance tests changed."
                 exit 0
               fi
               pnpm --dir tests/acceptance exec playwright install --with-deps chromium

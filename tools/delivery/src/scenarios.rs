@@ -7,7 +7,7 @@ use serde::Deserialize;
 use crate::error::{Error, Result};
 use crate::markdown;
 
-const BRIDGE: &str = include_str!("scenarios.cjs");
+const BRIDGE: &str = include_str!("scenarios.mjs");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepKind {
@@ -140,6 +140,7 @@ pub fn feature_text(title: &str, spec: &str) -> String {
 pub fn parse(tooling: &Path, title: &str, spec: &str) -> Result<Parsed> {
     let acceptance = tooling.join(crate::repo::ACCEPTANCE);
     let mut child = Command::new("node")
+        .arg("--input-type=module")
         .arg("-e")
         .arg(BRIDGE)
         .arg(&acceptance)
