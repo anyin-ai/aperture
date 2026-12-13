@@ -69,6 +69,13 @@ jobs:
       CHECK: ${{ matrix.check }}
       MERGE_BASE: ${{ needs.grader.outputs.base }}
       BINDING: ${{ needs.grader.outputs.binding }}
+      COREPACK_ENV_FILE: "0"
+      COREPACK_ENABLE_PROJECT_SPEC: "0"
+      COREPACK_ENABLE_UNSAFE_CUSTOM_URLS: "0"
+      npm_config_manage_package_manager_versions: "false"
+      pnpm_config_manage_package_manager_versions: "false"
+      npm_config_ignore_pnpmfile: "true"
+      pnpm_config_ignore_pnpmfile: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,7 +97,9 @@ jobs:
       - name: Prepare the grader's checkout
         run: |
           chmod +x "$RUNNER_TEMP/bin/grader" "$RUNNER_TEMP/bin/product"
+          pm=$(git show "$MERGE_BASE:package.json" | node -e 'const fs = require("node:fs"); const pm = JSON.parse(fs.readFileSync(0, "utf8")).packageManager; if (typeof pm !== "string" || !/^pnpm@\d+\.\d+\.\d+(?:[+-][0-9A-Za-z.+-]+)?$/.test(pm)) { process.exit(1); } process.stdout.write(pm);')
           corepack enable
+          corepack prepare "$pm" --activate
           tooling="$GITHUB_WORKSPACE"
           if [ "$BINDING" = "true" ]; then
             tooling="$RUNNER_TEMP/tooling"

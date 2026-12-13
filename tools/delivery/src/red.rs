@@ -79,6 +79,37 @@ pub fn first_line(message: &str) -> String {
         .to_owned()
 }
 
+fn is_comparison_payload(line: &str) -> bool {
+    line.starts_with("Expected:")
+        || line.starts_with("Expected ")
+        || line.starts_with("Received:")
+        || line.starts_with("Received ")
+        || line.starts_with("- Expected")
+        || line.starts_with("+ Received")
+        || line.starts_with("Difference:")
+}
+
+fn matcher_signature(lines: &[&str]) -> Option<usize> {
+    let mut signature = None;
+    for (index, line) in lines.iter().enumerate() {
+        if signature.is_some() && is_comparison_payload(line) {
+            break;
+        }
+        if ASSERTION.is_match(line) && !MATCHER_ERROR.is_match(line) {
+            signature = Some(index);
+        }
+    }
+    signature
+}
+
+fn matcher_error_after_signature<'a>(lines: &[&'a str], signature: usize) -> Option<&'a str> {
+    lines[signature + 1..]
+        .iter()
+        .copied()
+        .find(|line| !line.is_empty())
+        .filter(|line| line.to_ascii_lowercase().starts_with("matcher error:"))
+}
+
 pub fn is_assertion(message: &str) -> bool {
     let cleaned = ANSI.replace_all(message, "");
     let lines: Vec<&str> = cleaned
@@ -86,17 +117,21 @@ pub fn is_assertion(message: &str) -> bool {
         .take_while(|line| !line.trim_start().starts_with("at "))
         .map(str::trim)
         .collect();
-    lines.iter().any(|line| ASSERTION.is_match(line))
-        && !lines.iter().any(|line| MATCHER_ERROR.is_match(line))
+    let Some(signature) = matcher_signature(&lines) else {
+        return false;
+    };
+    matcher_error_after_signature(&lines, signature).is_none()
 }
 
 fn error_summary(message: &str) -> String {
     let cleaned = ANSI.replace_all(message, "");
-    cleaned
+    let lines: Vec<&str> = cleaned
         .lines()
         .take_while(|line| !line.trim_start().starts_with("at "))
         .map(str::trim)
-        .find(|line| MATCHER_ERROR.is_match(line))
+        .collect();
+    matcher_signature(&lines)
+        .and_then(|signature| matcher_error_after_signature(&lines, signature))
         .map(str::to_owned)
         .unwrap_or_else(|| first_line(message))
 }
@@ -728,24 +763,38 @@ mod tests {
 
     #[test]
     fn an_assertion_with_a_custom_message_is_still_an_assertion() {
-        assert!(is_assertion(
-            "Error: aperture: unrecognized subcommand\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: 0\nReceived: 2"
-        ));
-        assert!(is_assertion(
-            "expect(received).toBe(expected) // Object.is equality\n\nExpected: \"ok\"\nReceived: \"TypeError: x is not a function\""
-        ));
-        assert!(is_assertion(
-            "expect(received).toBe(expected)\n\nExpected: \"ok\"\nReceived: \"Matcher error: from app\""
-        ));
+        for valid in [
+            "Error: aperture: unrecognized subcommand\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: 0\nReceived: 2",
+            "expect(received).toBe(expected) // Object.is equality\n\nExpected: \"ok\"\nReceived: \"TypeError: x is not a function\"",
+            "expect(received).toBe(expected)\n\nExpected: \"ok\"\nReceived: \"Matcher error: from app\"",
+            "Command output was wrong\nMatcher error: diagnostic from CLI\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\"",
+            "Matcher error: custom\n\nexpect(received).toHaveLength(expected)\n\nExpected length: 5\nReceived length: 3",
+            "expect(fake).toHaveLength(expected)\n\nMatcher error: fake from CLI\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\"",
+            "expect(foo).bar is not a function\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\"",
+            "Expected: 1\nMatcher error: from cli\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\"",
+            "expect(received).toContain(expected) // indexOf\n\nExpected substring: \"missing\"\nReceived string:    \"line1\nexpect(fake).toHaveLength(expected)\n\nMatcher error: from app\"",
+        ] {
+            assert!(is_assertion(valid), "should accept: {valid}");
+        }
         assert!(!is_assertion(
             "TypeError: Cannot read properties of undefined (reading '0')\n    at expect(file.ts:3)"
         ));
+
+        let custom_red = json!([
+            {"title": "When the developer runs \"frob launch\""},
+            {"title": "Then the output matches", "error": {"message": "Command output was wrong\nMatcher error: diagnostic from CLI\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\""}}
+        ]);
+        assert_eq!(
+            evaluate(&report(custom_red, "failed"), &enters())[0].verdict,
+            Verdict::Red
+        );
     }
 
     #[test]
     fn matcher_usage_and_configuration_errors_are_not_assertions() {
         for bad in [
             "expect(received).toHaveLength(expected)\n\nMatcher error: expected value must be a non-negative integer\n\nExpected has type:  number\nExpected has value: -1",
+            "expect(fake).toBe(1)\n\nexpect(received).toHaveLength(expected)\n\nMatcher error: expected value must be a non-negative integer\n\nExpected has type:  number\nExpected has value: -1",
             "expect(received).toBeInstanceOf(expected)\n\nMatcher error: expected value must be a function",
             "expect(received).toBeDefined()\n\nMatcher error: this matcher must not have an expected argument",
             "expect(...).toHaveBeenCalled is not a function",
