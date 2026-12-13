@@ -449,8 +449,18 @@ fn pnpm_version(version: &str) -> &str {
 
 fn pnpm_licences(root: &Path) -> std::result::Result<Value, String> {
     let output = Command::new("pnpm")
-        .args(["licenses", "list", "--json"])
+        .args([
+            "--config.ignore-pnpmfile=true",
+            "--config.manage-package-manager-versions=false",
+            "licenses",
+            "list",
+            "--json",
+        ])
         .current_dir(root)
+        .env("npm_config_ignore_pnpmfile", "true")
+        .env("pnpm_config_ignore_pnpmfile", "true")
+        .env("npm_config_manage_package_manager_versions", "false")
+        .env("pnpm_config_manage_package_manager_versions", "false")
         .output()
         .map_err(|error| format!("cannot run pnpm: {error}"))?;
     if !output.status.success() {

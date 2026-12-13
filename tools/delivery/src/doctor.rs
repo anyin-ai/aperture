@@ -51,6 +51,42 @@ fn output(program: &str, args: &[&str]) -> std::result::Result<String, String> {
     }
 }
 
+fn pnpm_version() -> std::result::Result<String, String> {
+    let empty = std::env::temp_dir().join(format!("aperture-doctor-pnpm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&empty);
+    std::fs::create_dir_all(&empty)
+        .map_err(|error| format!("cannot prepare empty pnpm probe dir: {error}"))?;
+    let empty_text = empty.to_string_lossy().into_owned();
+    let result = Command::new("pnpm")
+        .args([
+            "--dir",
+            &empty_text,
+            "--config.ignore-pnpmfile=true",
+            "--config.manage-package-manager-versions=false",
+            "--version",
+        ])
+        .env("npm_config_ignore_pnpmfile", "true")
+        .env("pnpm_config_ignore_pnpmfile", "true")
+        .env("npm_config_manage_package_manager_versions", "false")
+        .env("pnpm_config_manage_package_manager_versions", "false")
+        .output();
+    let _ = std::fs::remove_dir_all(&empty);
+    match result {
+        Err(error) => Err(format!("`pnpm` is not on the PATH ({error})")),
+        Ok(out) if out.status.success() => {
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        }
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let first = stderr
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("no output");
+            Err(format!("`pnpm --version` failed: {}", first.trim()))
+        }
+    }
+}
+
 fn docker_server(
     version: std::result::Result<String, String>,
 ) -> std::result::Result<String, String> {
@@ -136,7 +172,7 @@ pub fn run(repo: &Repo) -> Vec<Probe> {
         ),
         probe(
             "pnpm",
-            output("pnpm", &["--version"]),
+            pnpm_version(),
             "run `corepack enable` to get the pnpm version in package.json",
         ),
         probe(

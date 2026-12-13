@@ -17,6 +17,7 @@ use crate::repo::{self, IsolatedMetadata, Repo, SpecDir};
 use crate::spec::SpecDoc;
 
 pub const RED: &str = "red-proof";
+const REPORTER: &str = include_str!("red-reporter.mjs");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -59,6 +60,8 @@ impl Outcome {
 }
 
 static ANSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
+static STACK_FRAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*at\s+(?:.*\()?[^()\s]+:\d+(?::\d+)?\)?$").unwrap());
 static ASSERTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:Error: )?(?:Timed out \d+ms waiting for )?expect(?:\.[A-Za-z]+)?\(").unwrap()
 });
@@ -79,27 +82,25 @@ pub fn first_line(message: &str) -> String {
         .to_owned()
 }
 
-fn is_comparison_payload(line: &str) -> bool {
-    line.starts_with("Expected:")
-        || line.starts_with("Expected ")
-        || line.starts_with("Received:")
-        || line.starts_with("Received ")
-        || line.starts_with("- Expected")
-        || line.starts_with("+ Received")
-        || line.starts_with("Difference:")
-}
-
-fn matcher_signature(lines: &[&str]) -> Option<usize> {
-    let mut signature = None;
-    for (index, line) in lines.iter().enumerate() {
-        if signature.is_some() && is_comparison_payload(line) {
-            break;
-        }
-        if ASSERTION.is_match(line) && !MATCHER_ERROR.is_match(line) {
-            signature = Some(index);
+fn strip_custom_title(message: &str, title: &str) -> String {
+    let cleaned = ANSI.replace_all(message, "");
+    let mut rest = cleaned.trim_start();
+    if let Some(after) = rest.strip_prefix("Error:") {
+        rest = after.trim_start_matches([' ', '\t']);
+    }
+    if !title.is_empty() {
+        while let Some(after) = rest.strip_prefix(title) {
+            if !after.starts_with('\n') && !after.starts_with("\r\n") {
+                break;
+            }
+            let after = after.trim_start_matches(['\r', '\n']);
+            if after.is_empty() {
+                break;
+            }
+            rest = after;
         }
     }
-    signature
+    rest.to_owned()
 }
 
 fn matcher_error_after_signature<'a>(lines: &[&'a str], signature: usize) -> Option<&'a str> {
@@ -110,14 +111,59 @@ fn matcher_error_after_signature<'a>(lines: &[&'a str], signature: usize) -> Opt
         .filter(|line| line.to_ascii_lowercase().starts_with("matcher error:"))
 }
 
+fn classify_expect_diagnostic(diagnostic: &str) -> std::result::Result<(), String> {
+    let lines: Vec<&str> = diagnostic
+        .lines()
+        .take_while(|line| !STACK_FRAME.is_match(line))
+        .map(str::trim)
+        .collect();
+    let Some(first_index) = lines.iter().position(|line| !line.is_empty()) else {
+        return Err(String::new());
+    };
+    let first = lines[first_index];
+    if !ASSERTION.is_match(first) || MATCHER_ERROR.is_match(first) {
+        return Err(first.to_owned());
+    }
+    if let Some(error) = matcher_error_after_signature(&lines, first_index) {
+        return Err(error.to_owned());
+    }
+    Ok(())
+}
+
+fn unquoted_signature(lines: &[&str]) -> Option<usize> {
+    let mut signature = None;
+    let mut in_received_quote = false;
+    for (index, line) in lines.iter().enumerate() {
+        if in_received_quote {
+            if line.ends_with('"') {
+                in_received_quote = false;
+            }
+            continue;
+        }
+        if (line.starts_with("Received:") || line.starts_with("Received "))
+            && let Some((_, value)) = line.split_once(':')
+        {
+            let trimmed = value.trim();
+            if trimmed.starts_with('"') && trimmed.bytes().filter(|&b| b == b'"').count() % 2 == 1 {
+                in_received_quote = true;
+                continue;
+            }
+        }
+        if ASSERTION.is_match(line) && !MATCHER_ERROR.is_match(line) {
+            signature = Some(index);
+        }
+    }
+    signature
+}
+
 pub fn is_assertion(message: &str) -> bool {
     let cleaned = ANSI.replace_all(message, "");
     let lines: Vec<&str> = cleaned
         .lines()
-        .take_while(|line| !line.trim_start().starts_with("at "))
+        .take_while(|line| !STACK_FRAME.is_match(line))
         .map(str::trim)
         .collect();
-    let Some(signature) = matcher_signature(&lines) else {
+    let Some(signature) = unquoted_signature(&lines) else {
         return false;
     };
     matcher_error_after_signature(&lines, signature).is_none()
@@ -127,10 +173,10 @@ fn error_summary(message: &str) -> String {
     let cleaned = ANSI.replace_all(message, "");
     let lines: Vec<&str> = cleaned
         .lines()
-        .take_while(|line| !line.trim_start().starts_with("at "))
+        .take_while(|line| !STACK_FRAME.is_match(line))
         .map(str::trim)
         .collect();
-    matcher_signature(&lines)
+    unquoted_signature(&lines)
         .and_then(|signature| matcher_error_after_signature(&lines, signature))
         .map(str::to_owned)
         .unwrap_or_else(|| first_line(message))
@@ -208,7 +254,27 @@ fn verdict(result: &Value, what_enters: &[String]) -> Verdict {
     };
     let title = step["title"].as_str().unwrap_or_default().to_owned();
     let message = step["error"]["message"].as_str().unwrap_or_default();
-    if !is_assertion(message) {
+    if let Some(expect_step) = step.get("expectStep") {
+        if expect_step.is_null() {
+            return Verdict::NotAssertion {
+                step: title,
+                message: first_line(message),
+            };
+        }
+        let expect_title = expect_step["title"].as_str().unwrap_or_default();
+        let expect_message = expect_step["message"].as_str().unwrap_or(message);
+        let diagnostic = strip_custom_title(expect_message, expect_title);
+        if let Err(problem) = classify_expect_diagnostic(&diagnostic) {
+            return Verdict::NotAssertion {
+                step: title,
+                message: if problem.is_empty() {
+                    first_line(message)
+                } else {
+                    problem
+                },
+            };
+        }
+    } else if !is_assertion(message) {
         return Verdict::NotAssertion {
             step: title,
             message: error_summary(message),
@@ -284,25 +350,26 @@ impl Drop for Product {
 pub fn run(repo: &Repo, spec: &SpecDir, product: &Path) -> Result<Value> {
     let acceptance = repo.path(repo::ACCEPTANCE);
     let cli = lock::playwright_cli(&acceptance)?;
-    let output = std::env::temp_dir().join(format!(
-        "aperture-red-{}-{}.json",
-        spec.name,
-        std::process::id()
-    ));
+    let pid = std::process::id();
+    let output = std::env::temp_dir().join(format!("aperture-red-{}-{pid}.json", spec.name));
+    let reporter = std::env::temp_dir().join(format!("aperture-red-reporter-{pid}.mjs"));
+    crate::error::write(&reporter, REPORTER)?;
     let status = Command::new("node")
         .arg(&cli)
         .args([
             "test",
-            "--reporter=json",
+            &format!("--reporter={}", reporter.display()),
             "--pass-with-no-tests",
             &format!("{}/", spec.name),
         ])
         .current_dir(&acceptance)
-        .env("PLAYWRIGHT_JSON_OUTPUT_FILE", &output)
+        .env("APERTURE_RED_REPORT", &output)
         .env("ACCEPTANCE_SPEC", &spec.name)
         .env("ACCEPTANCE_APERTURE", product)
         .env_remove("CI")
-        .status()
+        .status();
+    let _ = std::fs::remove_file(&reporter);
+    let status = status
         .map_err(|error| Error::new(format!("cannot run node {}: {error}", cli.display())))?;
     let text = std::fs::read_to_string(&output).map_err(|error| {
         Error::new(format!(
@@ -773,21 +840,82 @@ mod tests {
             "expect(foo).bar is not a function\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\"",
             "Expected: 1\nMatcher error: from cli\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\"",
             "expect(received).toContain(expected) // indexOf\n\nExpected substring: \"missing\"\nReceived string:    \"line1\nexpect(fake).toHaveLength(expected)\n\nMatcher error: from app\"",
+            "Error: Failed\nat step 3\nmore info\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\"",
+            "Error: expect(fake).toHaveLength(expected)\n\nMatcher error: fake\n\nExpected: 1\nReceived: 2\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\"",
         ] {
             assert!(is_assertion(valid), "should accept: {valid}");
         }
         assert!(!is_assertion(
             "TypeError: Cannot read properties of undefined (reading '0')\n    at expect(file.ts:3)"
         ));
+        assert!(!is_assertion(
+            "Error: expect(fake).toBe(1)\n\nExpected: 1\nReceived: 2\n\nexpect(received).resolves.toBe()\n\nMatcher error: received value must be a promise or a function returning a promise\n\nReceived has type:  number\nReceived has value: 123"
+        ));
 
         let custom_red = json!([
             {"title": "When the developer runs \"frob launch\""},
-            {"title": "Then the output matches", "error": {"message": "Command output was wrong\nMatcher error: diagnostic from CLI\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\""}}
+            {
+                "title": "Then the output matches",
+                "error": {"message": "Error: expect(fake).toHaveLength(expected)\n\nMatcher error: fake\n\nExpected: 1\nReceived: 2\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\""},
+                "expectStep": {
+                    "title": "expect(fake).toHaveLength(expected)\n\nMatcher error: fake\n\nExpected: 1\nReceived: 2",
+                    "message": "Error: expect(fake).toHaveLength(expected)\n\nMatcher error: fake\n\nExpected: 1\nReceived: 2\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\""
+                }
+            }
         ]);
         assert_eq!(
             evaluate(&report(custom_red, "failed"), &enters())[0].verdict,
             Verdict::Red
         );
+
+        let multiline_at_red = json!([
+            {"title": "When the developer runs \"frob launch\""},
+            {
+                "title": "Then the output matches",
+                "error": {"message": "Error: Failed\nat step 3\nmore info\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\""},
+                "expectStep": {
+                    "title": "Failed\nat step 3\nmore info",
+                    "message": "Error: Failed\nat step 3\nmore info\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\""
+                }
+            }
+        ]);
+        assert_eq!(
+            evaluate(&report(multiline_at_red, "failed"), &enters())[0].verdict,
+            Verdict::Red
+        );
+
+        let invalid_promise = json!([
+            {"title": "When the developer runs \"frob launch\""},
+            {
+                "title": "Then the promise resolves",
+                "error": {"message": "Error: expect(fake).toBe(1)\n\nExpected: 1\nReceived: 2\n\nexpect(received).resolves.toBe()\n\nMatcher error: received value must be a promise or a function returning a promise"},
+                "expectStep": {
+                    "title": "expect(fake).toBe(1)\n\nExpected: 1\nReceived: 2",
+                    "message": "Error: expect(fake).toBe(1)\n\nExpected: 1\nReceived: 2\n\nexpect(received).resolves.toBe()\n\nMatcher error: received value must be a promise or a function returning a promise"
+                }
+            }
+        ]);
+        let promise_finding = evaluate(&report(invalid_promise, "failed"), &enters())[0]
+            .finding()
+            .unwrap();
+        assert!(
+            promise_finding.message.contains("Matcher error:")
+                && promise_finding.message.contains("not an assertion"),
+            "{promise_finding}"
+        );
+
+        let spoofed_throw = json!([
+            {"title": "When the developer runs \"frob launch\""},
+            {
+                "title": "Then it throws",
+                "error": {"message": "Error: expect(received).toBe(expected)\n\nExpected: 1\nReceived: 2"},
+                "expectStep": null
+            }
+        ]);
+        assert!(matches!(
+            evaluate(&report(spoofed_throw, "failed"), &enters())[0].verdict,
+            Verdict::NotAssertion { .. }
+        ));
     }
 
     #[test]

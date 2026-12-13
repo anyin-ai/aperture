@@ -4,7 +4,10 @@ load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 rust_library(
     name = "delivery",
     srcs = glob(["src/**/*.rs"]),
-    compile_data = ["src/scenarios.mjs"],
+    compile_data = [
+        "src/red-reporter.mjs",
+        "src/scenarios.mjs",
+    ],
     crate_name = "aperture_delivery",
     edition = "2024",
     visibility = ["//apps/cli:__pkg__"],

@@ -104,9 +104,9 @@ jobs:
           if [ "$BINDING" = "true" ]; then
             tooling="$RUNNER_TEMP/tooling"
             git worktree add --detach "$tooling" "$MERGE_BASE"
-            pnpm --dir "$tooling" install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --filter @aperture/acceptance
+            pnpm --config.ignore-pnpmfile=true --config.manage-package-manager-versions=false --dir "$tooling" install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --filter @aperture/acceptance
           fi
-          pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --filter @aperture/acceptance
+          pnpm --config.ignore-pnpmfile=true --config.manage-package-manager-versions=false install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --filter @aperture/acceptance
           echo "TOOLING=$tooling" >> "$GITHUB_ENV"
       - name: Run the check
         run: |
@@ -122,7 +122,7 @@ jobs:
               "${grader[@]}" dev role check --base "$MERGE_BASE"
               ;;
             dependencies)
-              pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
+              pnpm --config.ignore-pnpmfile=true --config.manage-package-manager-versions=false install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
               "${grader[@]}" dev verify dependencies
               ;;
             red-proof)
@@ -135,7 +135,7 @@ jobs:
                 echo "No acceptance.lock or spec acceptance tests changed."
                 exit 0
               fi
-              pnpm --dir tests/acceptance exec playwright install --with-deps chromium
+              pnpm --config.ignore-pnpmfile=true --config.manage-package-manager-versions=false --dir tests/acceptance exec playwright install --with-deps chromium
               failed=0
               for spec in $specs; do
                 if "${grader[@]}" dev spec lock "$spec" --base "$MERGE_BASE" --check; then
