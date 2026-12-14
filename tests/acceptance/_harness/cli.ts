@@ -25,6 +25,19 @@ export function apertureBinary(): string {
   return existsSync(launcher) ? launcher : "aperture";
 }
 
+function proofIsolationEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  const project = process.env["ACCEPTANCE_COMPOSE_PROJECT"];
+  if (project) {
+    env["COMPOSE_PROJECT_NAME"] = project;
+  }
+  const edgePort = process.env["ACCEPTANCE_EDGE_PORT"];
+  if (edgePort) {
+    env["APERTURE_EDGE_PORT"] = edgePort;
+  }
+  return env;
+}
+
 export function run(command: string, args: readonly string[], options: RunOptions = {}): Run {
   const inherited = Object.entries(process.env).filter(
     (entry): entry is [string, string] =>
@@ -32,7 +45,7 @@ export function run(command: string, args: readonly string[], options: RunOption
   );
   const result = spawnSync(command, args, {
     cwd: options.cwd ?? REPOSITORY,
-    env: { ...Object.fromEntries(inherited), ...options.env },
+    env: { ...Object.fromEntries(inherited), ...options.env, ...proofIsolationEnv() },
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });

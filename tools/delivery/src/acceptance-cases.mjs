@@ -253,6 +253,14 @@ function extractCases(file, text) {
       ts.forEachChild(node, (child) => visit(child, scope));
       return;
     }
+    if (ts.isForStatement(node)) {
+      const scope = new Map(env);
+      if (node.initializer && ts.isVariableDeclarationList(node.initializer)) {
+        recordDeclarationList(node.initializer, scope, sourceFile, text);
+      }
+      ts.forEachChild(node, (child) => visit(child, scope));
+      return;
+    }
     if (ts.isForOfStatement(node) || ts.isForInStatement(node)) {
       const scope = new Map(env);
       if (ts.isVariableDeclarationList(node.initializer)) {
@@ -261,6 +269,27 @@ function extractCases(file, text) {
         }
       }
       ts.forEachChild(node, (child) => visit(child, scope));
+      return;
+    }
+    if (ts.isCatchClause(node)) {
+      const scope = new Map(env);
+      if (node.variableDeclaration) {
+        bindPatternShadow(node.variableDeclaration.name, scope);
+      }
+      ts.forEachChild(node, (child) => visit(child, scope));
+      return;
+    }
+    if (ts.isCaseClause(node) || ts.isDefaultClause(node)) {
+      if (ts.isCaseClause(node)) {
+        visit(node.expression, env);
+      }
+      const scope = new Map(env);
+      for (const stmt of node.statements) {
+        if (ts.isVariableStatement(stmt)) {
+          recordDeclarationList(stmt.declarationList, scope, sourceFile, text);
+        }
+        visit(stmt, scope);
+      }
       return;
     }
     ts.forEachChild(node, (child) => visit(child, env));

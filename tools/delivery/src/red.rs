@@ -808,6 +808,91 @@ pub fn run(repo: &Repo, spec: &SpecDir, product: &Path) -> Result<Value> {
     run_with_cwd(repo, spec, product, None)
 }
 
+static PROOF_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn unique_compose_project() -> String {
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let seq = PROOF_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("aperture-red-{pid}-{nanos}-{seq}")
+}
+
+fn allocate_edge_port() -> Result<u16> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|error| Error::new(format!("cannot allocate isolated RED edge port: {error}")))?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| Error::new(format!("cannot inspect isolated RED edge port: {error}")))?
+        .port();
+    Ok(port)
+}
+
+struct ProofCompose {
+    project: String,
+    edge_port: u16,
+    compose_file: Option<PathBuf>,
+    cleanup_on_drop: bool,
+}
+
+impl ProofCompose {
+    fn new(product_cwd: Option<&Path>, cleanup_on_drop: bool) -> Result<Self> {
+        let compose_file = product_cwd
+            .map(|cwd| cwd.join("deploy/compose/compose.yaml"))
+            .filter(|path| path.is_file());
+        Ok(Self {
+            project: unique_compose_project(),
+            edge_port: allocate_edge_port()?,
+            compose_file,
+            cleanup_on_drop,
+        })
+    }
+
+    fn apply(&self, command: &mut Command) {
+        let port = self.edge_port.to_string();
+        command
+            .env("COMPOSE_PROJECT_NAME", &self.project)
+            .env("ACCEPTANCE_COMPOSE_PROJECT", &self.project)
+            .env("ACCEPTANCE_EDGE_PORT", &port);
+    }
+
+    fn cleanup(&self) {
+        let Ok(ps) = Command::new("docker")
+            .args([
+                "ps",
+                "-a",
+                "-q",
+                "--filter",
+                &format!("label=com.docker.compose.project={}", self.project),
+            ])
+            .output()
+        else {
+            return;
+        };
+        if !ps.status.success() || String::from_utf8_lossy(&ps.stdout).trim().is_empty() {
+            return;
+        }
+        let mut down = Command::new("docker");
+        down.arg("compose");
+        if let Some(compose_file) = &self.compose_file
+            && compose_file.is_file()
+        {
+            down.arg("-f").arg(compose_file);
+        }
+        down.args(["-p", &self.project, "down", "--volumes", "--remove-orphans"]);
+        let _ = down.status();
+    }
+}
+
+impl Drop for ProofCompose {
+    fn drop(&mut self) {
+        if self.cleanup_on_drop {
+            self.cleanup();
+        }
+    }
+}
+
 fn run_with_cwd(
     repo: &Repo,
     spec: &SpecDir,
@@ -816,6 +901,7 @@ fn run_with_cwd(
 ) -> Result<Value> {
     let acceptance = repo.path(repo::ACCEPTANCE);
     let cli = lock::playwright_cli(&acceptance)?;
+    let proof_compose = ProofCompose::new(product_cwd, true)?;
     let pid = std::process::id();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -838,6 +924,7 @@ fn run_with_cwd(
         .env("ACCEPTANCE_SPEC", &spec.name)
         .env("ACCEPTANCE_APERTURE", product)
         .env_remove("CI");
+    proof_compose.apply(&mut command);
     if let Some(cwd) = product_cwd {
         command.env("ACCEPTANCE_APERTURE_CWD", cwd);
     } else {
@@ -1333,6 +1420,21 @@ pub fn differences(committed: &Lock, proven: &Lock) -> Vec<String> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadedPolicy {
+    glossary_sha256: String,
+    rules_sha256: String,
+}
+
+impl LoadedPolicy {
+    fn from_sources(rules_text: &str, glossary_text: &str) -> Self {
+        Self {
+            glossary_sha256: lock::sha256_bytes(glossary_text.as_bytes()),
+            rules_sha256: lock::sha256_bytes(rules_text.as_bytes()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct InputSnapshot {
     runner: String,
     harness: BTreeMap<String, String>,
@@ -1344,16 +1446,21 @@ struct InputSnapshot {
 }
 
 impl InputSnapshot {
-    fn capture_before(exec_repo: &Repo, source_repo: &Repo, doc: &SpecDoc) -> Result<Self> {
-        Self::capture_inner(exec_repo, source_repo, doc, true, true)
+    fn capture_before(
+        exec_repo: &Repo,
+        source_repo: &Repo,
+        doc: &SpecDoc,
+        loaded_policy: Option<&LoadedPolicy>,
+    ) -> Result<Self> {
+        Self::capture_inner(exec_repo, source_repo, doc, true, true, loaded_policy)
     }
 
     fn capture_staged(exec_repo: &Repo, source_repo: &Repo, doc: &SpecDoc) -> Result<Self> {
-        Self::capture_inner(exec_repo, source_repo, doc, true, false)
+        Self::capture_inner(exec_repo, source_repo, doc, true, false, None)
     }
 
     fn capture_source(source_repo: &Repo, doc: &SpecDoc) -> Result<Self> {
-        Self::capture_inner(source_repo, source_repo, doc, false, false)
+        Self::capture_inner(source_repo, source_repo, doc, false, false, None)
     }
 
     fn capture_inner(
@@ -1362,6 +1469,7 @@ impl InputSnapshot {
         doc: &SpecDoc,
         is_staged: bool,
         use_loaded_doc: bool,
+        loaded_policy: Option<&LoadedPolicy>,
     ) -> Result<Self> {
         let runner = lock::runner_version(exec_repo)?;
         let harness = lock::harness(exec_repo)?;
@@ -1412,16 +1520,27 @@ impl InputSnapshot {
                 docs.insert(doc.dir.plan(), lock::sha256(&plan_path)?);
             }
         }
-        let glossary_path = doc_repo.path("docs/glossary.md");
-        if glossary_path.is_file() {
-            docs.insert("docs/glossary.md".to_owned(), lock::sha256(&glossary_path)?);
-        }
-        let rules_path = source_repo.tooling.join(crate::rules::REVIEW_RULES);
-        if rules_path.is_file() {
+        if let Some(policy) = loaded_policy {
+            docs.insert(
+                "docs/glossary.md".to_owned(),
+                policy.glossary_sha256.clone(),
+            );
             docs.insert(
                 crate::rules::REVIEW_RULES.to_owned(),
-                lock::sha256(&rules_path)?,
+                policy.rules_sha256.clone(),
             );
+        } else {
+            let glossary_path = doc_repo.path("docs/glossary.md");
+            if glossary_path.is_file() {
+                docs.insert("docs/glossary.md".to_owned(), lock::sha256(&glossary_path)?);
+            }
+            let rules_path = source_repo.tooling.join(crate::rules::REVIEW_RULES);
+            if rules_path.is_file() {
+                docs.insert(
+                    crate::rules::REVIEW_RULES.to_owned(),
+                    lock::sha256(&rules_path)?,
+                );
+            }
         }
         for entry in &doc.supersedes {
             if let Ok(target) = source_repo.resolve(&entry.spec) {
@@ -1617,15 +1736,7 @@ fn check_execution_hashes(
     findings
 }
 
-fn select_product_base(
-    repo: &Repo,
-    spec: &SpecDir,
-    trusted_base: &str,
-    check_only: bool,
-) -> Result<String> {
-    if !check_only {
-        return Ok(trusted_base.to_owned());
-    }
+fn select_product_base(repo: &Repo, spec: &SpecDir, trusted_base: &str) -> Result<String> {
     let Some(base_lock_text) = git::show_file(&repo.root, trusted_base, &spec.lock())? else {
         return Ok(trusted_base.to_owned());
     };
@@ -1705,11 +1816,15 @@ pub fn lock(
     } else {
         None
     };
-    let checker = Checker::new(repo)?;
+    let rules_text = crate::error::read(&repo.tooling.join(crate::rules::REVIEW_RULES))?;
+    let glossary_text = crate::error::read(&repo.path("docs/glossary.md"))?;
+    let loaded_policy = LoadedPolicy::from_sources(&rules_text, &glossary_text);
+    let checker = Checker::from_sources(repo, &rules_text, &glossary_text)?;
     let doc = SpecDoc::load(repo, spec)?;
     let staged_exec = StagedAcceptance::create(repo, spec)?;
     let exec_repo = staged_exec.repo(&repo.tooling);
-    let snapshot_before = InputSnapshot::capture_before(&exec_repo, repo, &doc)?;
+    let snapshot_before =
+        InputSnapshot::capture_before(&exec_repo, repo, &doc, Some(&loaded_policy))?;
     let cases = acceptance::cases(&exec_repo, spec)?;
     let mut findings = checker.structure(&doc)?;
     findings.extend(checker.glossary(&doc));
@@ -1743,7 +1858,7 @@ pub fn lock(
                 "no explicit --base and neither origin/main nor main exists; pass --base <ref>",
             )
         })?;
-        let product_base = select_product_base(repo, spec, &trusted_base, check_only)?;
+        let product_base = select_product_base(repo, spec, &trusted_base)?;
         let product = Product::at(repo, &product_base)?;
         let described = Some(product.description(&product_base));
         let report = run_with_cwd(
@@ -3058,7 +3173,13 @@ mod tests {
         let delivered_base = git(root, &["rev-parse", "HEAD"]);
 
         let repo = Repo::new(root.to_path_buf(), None);
-        let chosen = select_product_base(&repo, &spec, &delivered_base, true).unwrap();
+        let first_lock_spec = SpecDir::parse("003-new").unwrap();
+        assert_eq!(
+            select_product_base(&repo, &first_lock_spec, &delivered_base).unwrap(),
+            delivered_base
+        );
+
+        let chosen = select_product_base(&repo, &spec, &delivered_base).unwrap();
         assert_eq!(chosen, pre_feature);
 
         let shifted = Lock {
@@ -3070,9 +3191,120 @@ mod tests {
             serde_json::to_string_pretty(&shifted).unwrap(),
         )
         .unwrap();
-        let err = select_product_base(&repo, &spec, &delivered_base, true)
+        let err = select_product_base(&repo, &spec, &delivered_base)
             .unwrap_err()
             .to_string();
         assert!(err.contains("base"), "{err}");
+    }
+
+    #[test]
+    fn proof_compose_isolates_project_and_port_without_touching_docker() {
+        let first = ProofCompose::new(None, false).unwrap();
+        let second = ProofCompose::new(None, false).unwrap();
+        assert_ne!(first.project, second.project);
+        assert!(first.project.starts_with("aperture-red-"));
+        assert_ne!(first.project, "aperture");
+        assert_ne!(first.edge_port, 8080);
+
+        let mut command = Command::new("node");
+        first.apply(&mut command);
+        let envs: BTreeMap<String, String> = command
+            .get_envs()
+            .filter_map(|(key, value)| {
+                Some((
+                    key.to_string_lossy().into_owned(),
+                    value?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        assert_eq!(
+            envs.get("COMPOSE_PROJECT_NAME").map(String::as_str),
+            Some(first.project.as_str())
+        );
+        assert_eq!(
+            envs.get("ACCEPTANCE_COMPOSE_PROJECT").map(String::as_str),
+            Some(first.project.as_str())
+        );
+        assert_eq!(
+            envs.get("ACCEPTANCE_EDGE_PORT").map(String::as_str),
+            Some(first.edge_port.to_string().as_str())
+        );
+    }
+
+    #[test]
+    fn snapshot_before_records_loaded_policy_and_detects_post_load_rule_or_glossary_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(root.join("quality")).unwrap();
+        std::fs::create_dir_all(root.join("specs/007-red")).unwrap();
+        std::fs::create_dir_all(root.join("tests/acceptance/harness")).unwrap();
+        std::fs::create_dir_all(root.join("tests/acceptance/node_modules/@playwright/test"))
+            .unwrap();
+        std::fs::write(
+            root.join("tests/acceptance/node_modules/@playwright/test/package.json"),
+            r#"{"name":"@playwright/test","version":"1.65.2"}"#,
+        )
+        .unwrap();
+        let initial_glossary =
+            "# Glossary\n\n| Word | Meaning |\n| --- | --- |\n| Brand | A brand |\n";
+        let initial_rules = "spec_layout:\n  spec_headings: []\n  plan_headings: []\nscenario_tags: []\nobservable: []\nbanned_phrases: []\nrisk_rules: []\nanti_cheat:\n  code_extensions: []\n  test_paths: []\n  rules: []\n";
+        std::fs::write(root.join("docs/glossary.md"), initial_glossary).unwrap();
+        std::fs::write(root.join("quality/review-rules.yaml"), initial_rules).unwrap();
+        std::fs::write(root.join("specs/007-red/spec.md"), "# Spec 007\n").unwrap();
+
+        let repo = Repo::new(root.to_path_buf(), None);
+        let spec = SpecDir::parse("007-red").unwrap();
+        let rules_text =
+            crate::error::read(&repo.tooling.join(crate::rules::REVIEW_RULES)).unwrap();
+        let glossary_text = crate::error::read(&repo.path("docs/glossary.md")).unwrap();
+        let loaded_policy = LoadedPolicy::from_sources(&rules_text, &glossary_text);
+        let checker = Checker::from_sources(&repo, &rules_text, &glossary_text).unwrap();
+        assert!(checker.rules.scenario_tags.is_empty());
+        let doc = SpecDoc {
+            dir: spec,
+            text: "# Spec 007\n".to_owned(),
+            headings: vec![],
+            tier: None,
+            supersedes: vec![],
+            scenarios: vec![],
+            parse_errors: vec![],
+            plan: None,
+        };
+
+        std::fs::write(
+            root.join("quality/review-rules.yaml"),
+            initial_rules.replace("scenario_tags: []", "scenario_tags: [\"@AC-1\"]"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("docs/glossary.md"),
+            format!("{initial_glossary}| Workspace | A workspace |\n"),
+        )
+        .unwrap();
+
+        let before =
+            InputSnapshot::capture_before(&repo, &repo, &doc, Some(&loaded_policy)).unwrap();
+        assert_eq!(
+            before
+                .docs
+                .get(crate::rules::REVIEW_RULES)
+                .map(String::as_str),
+            Some(lock::sha256_bytes(rules_text.as_bytes()).as_str())
+        );
+        assert_eq!(
+            before.docs.get("docs/glossary.md").map(String::as_str),
+            Some(lock::sha256_bytes(glossary_text.as_bytes()).as_str())
+        );
+        let after = InputSnapshot::capture_source(&repo, &doc).unwrap();
+        let drift = before.drift(&after);
+        assert!(
+            drift.iter().any(|item| item.contains("review-rules.yaml")),
+            "{drift:?}"
+        );
+        assert!(
+            drift.iter().any(|item| item.contains("glossary.md")),
+            "{drift:?}"
+        );
     }
 }

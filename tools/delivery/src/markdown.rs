@@ -296,15 +296,19 @@ pub fn non_code_lines(text: &str) -> Vec<&str> {
         let trimmed_end = offset + trimmed.len();
         let mut cursor = offset;
         let mut touched = false;
+        let mut surviving: Option<(usize, usize)> = None;
         for range in &excluded {
             if range.end <= offset || range.start >= end {
                 continue;
             }
             touched = true;
             if range.start > cursor {
-                let seg = &text[cursor..range.start.min(trimmed_end)];
-                if !seg.trim().is_empty() {
-                    lines.push(seg);
+                let seg_end = range.start.min(trimmed_end);
+                if !text[cursor..seg_end].trim().is_empty() {
+                    surviving = Some(match surviving {
+                        Some((first, _)) => (first, seg_end),
+                        None => (cursor, seg_end),
+                    });
                 }
             }
             cursor = cursor.max(range.end);
@@ -314,10 +318,15 @@ pub fn non_code_lines(text: &str) -> Vec<&str> {
         }
         if !touched {
             lines.push(trimmed);
-        } else if cursor < trimmed_end {
-            let seg = &text[cursor..trimmed_end];
-            if !seg.trim().is_empty() {
-                lines.push(seg);
+        } else {
+            if cursor < trimmed_end && !text[cursor..trimmed_end].trim().is_empty() {
+                surviving = Some(match surviving {
+                    Some((first, _)) => (first, trimmed_end),
+                    None => (cursor, trimmed_end),
+                });
+            }
+            if let Some((first, last)) = surviving {
+                lines.push(&text[first..last]);
             }
         }
         offset = end;
@@ -515,6 +524,25 @@ mod tests {
         assert!(!lines.iter().any(|l| l.contains("badc0de")), "{lines:?}");
         assert!(!lines.iter().any(|l| l.contains("cafebabe")), "{lines:?}");
         assert!(lines.iter().any(|l| l.contains("1234567")), "{lines:?}");
+    }
+
+    #[test]
+    fn non_code_lines_preserve_physical_lines_across_inline_html_comments() {
+        let doc = concat!(
+            "Last implementer commit verified: 0123456<!--note-->-dirty.\n",
+            "Last implementer commit verified: <!--note-->0123456.\n",
+            "<!--\nmultiline hidden\n-->\n",
+            "<!-- lead -->after\n",
+        );
+        let lines = non_code_lines(doc);
+        assert_eq!(
+            lines,
+            vec![
+                "Last implementer commit verified: 0123456<!--note-->-dirty.",
+                "Last implementer commit verified: <!--note-->0123456.",
+                "after",
+            ]
+        );
     }
 
     #[test]

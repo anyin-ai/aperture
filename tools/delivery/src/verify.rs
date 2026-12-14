@@ -96,15 +96,32 @@ pub struct RowResult {
     pub result: String,
 }
 
-static OUTLINE_ROW: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\brow\s+(\d+)\b").unwrap());
+static OUTLINE_ROW_AFTER_TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:\s*[:\-]\s*|\s+)row\s+(\d+)\b").unwrap());
 
-fn outline_row_id(name: &str) -> Option<usize> {
-    let mut matches = OUTLINE_ROW.captures_iter(name);
-    let first = matches.next()?;
-    if matches.next().is_some() {
+fn is_tag_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'@')
+}
+
+fn outline_row_id(name: &str, tag: &str) -> Option<usize> {
+    if tag.is_empty() {
         return None;
     }
-    first[1].parse::<usize>().ok().filter(|&row| row > 0)
+    let bytes = name.as_bytes();
+    let step = tag.chars().next().map_or(1, char::len_utf8);
+    let mut start = 0;
+    while let Some(offset) = name[start..].find(tag) {
+        let pos = start + offset;
+        let end = pos + tag.len();
+        let before_ok = pos == 0 || !is_tag_char(bytes[pos - 1]);
+        let after_ok = end == bytes.len() || !is_tag_char(bytes[end]);
+        if before_ok && after_ok {
+            let captures = OUTLINE_ROW_AFTER_TAG.captures(&name[end..])?;
+            return captures[1].parse::<usize>().ok().filter(|&row| row > 0);
+        }
+        start = pos + step;
+    }
+    None
 }
 
 pub fn scenario_result(
@@ -136,11 +153,12 @@ pub fn scenario_result(
         return (result, rows);
     }
     let expected = expected.max(1);
+    let tag = key.rsplit_once(' ').map_or(key, |(_, tag)| tag);
     let mut by_row: BTreeMap<usize, &reports::JunitCase> = BTreeMap::new();
     let mut duplicates = Vec::new();
     let mut unknown = Vec::new();
     for case in runs {
-        match outline_row_id(&case.name) {
+        match outline_row_id(&case.name, tag) {
             Some(row) if row <= expected => {
                 if by_row.insert(row, *case).is_some() && !duplicates.contains(&row) {
                     duplicates.push(row);
@@ -426,17 +444,44 @@ fn verify_head_stable(root: &Path, head: &str) -> Result<()> {
 }
 
 fn verify_checkout_stable(repo: &Repo, head: &str) -> Result<()> {
-    verify_head_stable(&repo.root, head)?;
-    ensure_clean_checkout(repo)
+    ensure_clean_checkout(repo)?;
+    verify_head_stable(&repo.root, head)
+}
+
+fn snapshot_repo(repo: &Repo, head: &str) -> Result<(git::DetachedWorktree, Repo)> {
+    let snapshot = git::DetachedWorktree::at(&repo.root, head)?;
+    let root = snapshot.path().to_path_buf();
+    let tooling = if repo.tooling == repo.root {
+        #[cfg(unix)]
+        {
+            let source = repo.root.join(repo::ACCEPTANCE).join("node_modules");
+            let target = root.join(repo::ACCEPTANCE).join("node_modules");
+            if source.exists()
+                && target.symlink_metadata().is_err()
+                && target.parent().is_some_and(Path::is_dir)
+            {
+                let canonical =
+                    std::fs::canonicalize(&source).map_err(|error| Error::io(&source, &error))?;
+                std::os::unix::fs::symlink(&canonical, &target)
+                    .map_err(|error| Error::io(&target, &error))?;
+            }
+        }
+        None
+    } else {
+        Some(repo.tooling.clone())
+    };
+    Ok((snapshot, Repo::new(root, tooling)))
 }
 
 pub fn branch(repo: &Repo, options: &Options) -> Result<Scorecard> {
     let head = git::resolve(&repo.root, "HEAD")?;
     ensure_clean_checkout(repo)?;
     let base = pinned_merge_base(&repo.root, &head, options.base.as_deref())?;
-    let entries = vec![anti_cheat(repo, &base)?];
+    let (_snapshot, pinned) = snapshot_repo(repo, &head)?;
+    let entries = vec![anti_cheat(&pinned, &base)?];
+    let scorecard = Scorecard::new(&pinned, None, &head, &base, entries)?;
     verify_checkout_stable(repo, &head)?;
-    Scorecard::new(repo, None, &head, &base, entries)
+    Ok(scorecard)
 }
 
 pub fn spec(repo: &Repo, spec: &SpecDir, options: &Options) -> Result<Scorecard> {
@@ -447,10 +492,11 @@ pub fn spec(repo: &Repo, spec: &SpecDir, options: &Options) -> Result<Scorecard>
         Some(sha) => sha.clone(),
         None => pinned_merge_base(&repo.root, &head, options.base.as_deref())?,
     };
-    let doc = SpecDoc::load(repo, spec)?;
-    let state = repo.state(spec);
-    let thresholds = Thresholds::load(&repo.tooling)?;
-    let report = Checker::new(repo)?.check(spec)?;
+    let (_snapshot, pinned) = snapshot_repo(repo, &head)?;
+    let doc = SpecDoc::load(&pinned, spec)?;
+    let state = pinned.state(spec);
+    let thresholds = Thresholds::load(&pinned.tooling)?;
+    let report = Checker::new(&pinned)?.check(spec)?;
     let name = &spec.name;
     let findings = |checks: &[&str]| -> Vec<String> {
         report
@@ -501,28 +547,35 @@ pub fn spec(repo: &Repo, spec: &SpecDir, options: &Options) -> Result<Scorecard>
     }
     let integrity_clean = findings(&[check::INTEGRITY]).is_empty();
     entries.push(red_proof(
-        repo,
+        &pinned,
         spec,
         trusted_base.as_deref(),
         &base,
         state,
         integrity_clean,
     )?);
-    let roles = role::check(repo, Some(&base))?;
+    let roles = role::check(&pinned, Some(&base))?;
     entries.push(counted(
         SEPARATION,
         Route::Impl,
-        format!("aperture dev role check --base {base}"),
+        format!("aperture dev role check --base {}", shell_quote(&base)),
         roles.findings.iter().map(ToString::to_string).collect(),
     ));
-    entries.push(anti_cheat(repo, &base)?);
-    entries.push(acceptance_tests(repo, spec, &doc, state, &options.reports)?);
+    entries.push(anti_cheat(&pinned, &base)?);
+    entries.push(acceptance_tests(
+        &pinned,
+        spec,
+        &doc,
+        state,
+        &base,
+        &options.reports,
+    )?);
     entries.push(unit(&options.reports, state)?);
     entries.push(static_analysis(
         &options.reports,
         thresholds.static_analysis.max_errors,
         state,
-        &dependencies::check(repo)?,
+        &dependencies::check(&pinned)?,
     )?);
     entries.push(mutation(
         &options.reports,
@@ -530,11 +583,11 @@ pub fn spec(repo: &Repo, spec: &SpecDir, options: &Options) -> Result<Scorecard>
         doc.tier,
         name,
         state,
-        &changed_lines_at(repo, &base, &head)?,
+        &changed_lines_at(&pinned, &base, &head)?,
     )?);
-    verify_checkout_stable(repo, &head)?;
-    let mut scorecard = Scorecard::new(repo, Some(spec), &head, &base, entries)?;
+    let mut scorecard = Scorecard::new(&pinned, Some(spec), &head, &base, entries)?;
     scorecard.tier = doc.tier;
+    verify_checkout_stable(repo, &head)?;
     Ok(scorecard)
 }
 
@@ -548,8 +601,9 @@ fn red_proof(
 ) -> Result<Entry> {
     let rerun = |target: &str| {
         format!(
-            "aperture dev spec lock {} --check --base {target}",
-            spec.name
+            "aperture dev spec lock {} --check --base {}",
+            spec.name,
+            shell_quote(target)
         )
     };
     let rerun_base = trusted_base.unwrap_or(fallback_base);
@@ -753,7 +807,7 @@ fn changed_lines_at(repo: &Repo, base: &str, head: &str) -> Result<ChangedLines>
         return Ok(None);
     }
     let mut changed: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-    for line in git::diff_lines(&repo.root, base)?
+    for line in git::diff_lines_between(&repo.root, base, head)?
         .into_iter()
         .filter(|line| line.added)
     {
@@ -776,7 +830,7 @@ fn anti_cheat(repo: &Repo, base: &str) -> Result<Entry> {
     Ok(Entry::new(
         ANTI_CHEAT,
         Route::Impl,
-        format!("aperture dev verify branch --base {base}"),
+        format!("aperture dev verify branch --base {}", shell_quote(base)),
     )
     .measured(status, format!("{} hits", hits.len()), "0 hits")
     .with_evidence(hits.iter().map(anticheat::Hit::evidence).collect()))
@@ -836,6 +890,7 @@ fn direct_replacement<'a>(
     others: &'a [(SpecDoc, Lock)],
 ) -> DirectRetirement<'a> {
     let prefix = format!("{}/", target_spec.tests());
+    let mut matches = Vec::new();
     for (other_doc, lock) in others {
         for item in lock
             .retires
@@ -845,15 +900,20 @@ fn direct_replacement<'a>(
             let Some(item_tag) = item.scenario.rsplit_once(' ').map(|(_, tag)| tag) else {
                 continue;
             };
-            if item_tag != target_tag {
-                continue;
+            if item_tag == target_tag {
+                matches.push((other_doc, lock, item));
             }
+        }
+    }
+    match matches.as_slice() {
+        [] => DirectRetirement::None,
+        [(other_doc, lock, item)] => {
             let declared_tag = other_doc
                 .supersedes
                 .iter()
                 .find(|entry| target_spec.matches(&entry.spec) && entry.tag == target_tag)
                 .and_then(|entry| entry.replaced_by.as_deref());
-            return match (item.replacement.as_deref(), declared_tag) {
+            match (item.replacement.as_deref(), declared_tag) {
                 (Some(file), Some(tag)) => {
                     if lock
                         .tests
@@ -878,10 +938,20 @@ fn direct_replacement<'a>(
                     "missing declared replacement scenario or file in {}",
                     other_doc.dir.name
                 )),
-            };
+            }
+        }
+        many => {
+            let specs: Vec<&str> = many
+                .iter()
+                .map(|(other_doc, _, _)| other_doc.dir.name.as_str())
+                .collect();
+            DirectRetirement::Invalid(format!(
+                "ambiguous retirement of {} {target_tag}: claimed by {}",
+                target_spec.slug,
+                specs.join(", ")
+            ))
         }
     }
-    DirectRetirement::None
 }
 
 fn terminal_replacement<'a>(
@@ -900,46 +970,35 @@ fn terminal_replacement<'a>(
     TerminalReplacement::Circular
 }
 
-fn replacement_targets_from(spec: &SpecDir, others: &[(SpecDoc, Lock)]) -> Vec<String> {
+fn retired_tags_for(spec: &SpecDir, others: &[(SpecDoc, Lock)]) -> BTreeSet<String> {
     let prefix = format!("{}/", spec.tests());
-    let acceptance_prefix = format!("{}/", repo::ACCEPTANCE);
-    let mut targets = BTreeSet::new();
-    for (other_doc, lock) in others {
+    let mut tags = BTreeSet::new();
+    for (_, lock) in others {
         for item in lock
             .retires
             .iter()
             .filter(|item| item.file.starts_with(&prefix))
         {
-            let Some(target_tag) = item.scenario.rsplit_once(' ').map(|(_, tag)| tag) else {
-                continue;
-            };
-            let declared_tag = other_doc
-                .supersedes
-                .iter()
-                .find(|entry| spec.matches(&entry.spec) && entry.tag == target_tag)
-                .and_then(|entry| entry.replaced_by.as_deref());
-            if let (Some(file), Some(tag)) = (item.replacement.as_deref(), declared_tag)
-                && lock
-                    .tests
-                    .iter()
-                    .any(|test| test.file == file && test.scenario == tag)
-                && other_doc.scenario(tag).is_some()
-                && let TerminalReplacement::Active(terminal) = terminal_replacement(
-                    ActiveReplacement {
-                        spec: &other_doc.dir,
-                        doc: other_doc,
-                        tag: tag.to_owned(),
-                        file: file.to_owned(),
-                    },
-                    others,
-                )
-            {
-                let rel = terminal
-                    .file
-                    .strip_prefix(&acceptance_prefix)
-                    .unwrap_or(&terminal.file);
-                targets.insert(rel.to_owned());
+            if let Some((_, tag)) = item.scenario.rsplit_once(' ') {
+                tags.insert(tag.to_owned());
             }
+        }
+    }
+    tags
+}
+
+fn replacement_targets_from(spec: &SpecDir, others: &[(SpecDoc, Lock)]) -> Vec<String> {
+    let acceptance_prefix = format!("{}/", repo::ACCEPTANCE);
+    let mut targets = BTreeSet::new();
+    for target_tag in retired_tags_for(spec, others) {
+        if let DirectRetirement::Active(first) = direct_replacement(spec, &target_tag, others)
+            && let TerminalReplacement::Active(terminal) = terminal_replacement(first, others)
+        {
+            let rel = terminal
+                .file
+                .strip_prefix(&acceptance_prefix)
+                .unwrap_or(&terminal.file);
+            targets.insert(rel.to_owned());
         }
     }
     targets.into_iter().collect()
@@ -983,7 +1042,12 @@ fn escape_playwright_regex(target: &str) -> String {
     escaped
 }
 
-fn format_acceptance_rerun(spec: &SpecDir, replacements: &[String]) -> String {
+fn format_acceptance_rerun(
+    spec: &SpecDir,
+    replacements: &[String],
+    base: &str,
+    reports: &Path,
+) -> String {
     let mut args = vec![shell_quote(&escape_playwright_regex(&format!(
         "{}/",
         spec.name
@@ -993,17 +1057,19 @@ fn format_acceptance_rerun(spec: &SpecDir, replacements: &[String]) -> String {
             .iter()
             .map(|target| shell_quote(&escape_playwright_regex(target))),
     );
+    let base_arg = shell_quote(base);
+    let reports_arg = shell_quote(&reports.to_string_lossy());
     format!(
-        "mkdir -p reports/reruns && run=$(mktemp -d \"$PWD/reports/reruns/{name}.XXXXXX\") && mkdir -p \"$run/acceptance\" && for d in unit sarif mutation; do if [ -d \"$PWD/reports/$d\" ]; then ln -s \"$PWD/reports/$d\" \"$run/$d\"; fi; done && (PLAYWRIGHT_JUNIT_OUTPUT_FILE=\"$run/acceptance/junit.xml\" pnpm --dir {acceptance} exec playwright test {targets} --reporter=junit; rc=$?; if [ -s \"$run/acceptance/junit.xml\" ]; then aperture dev verify spec {name} --json --reports \"$run\"; vrc=$?; if [ \"$rc\" -ne 0 ]; then exit \"$rc\"; fi; exit \"$vrc\"; else if [ \"$rc\" -ne 0 ]; then exit \"$rc\"; fi; exit 1; fi)",
+        "reports={reports_arg} && case \"$reports\" in /*) ;; *) reports=\"$PWD/$reports\" ;; esac && mkdir -p \"$reports/reruns\" && run=$(mktemp -d \"$reports/reruns/{name}.XXXXXX\") && mkdir -p \"$run/acceptance\" && for d in unit sarif mutation; do if [ -d \"$reports/$d\" ]; then ln -s \"$reports/$d\" \"$run/$d\"; fi; done && (PLAYWRIGHT_JUNIT_OUTPUT_FILE=\"$run/acceptance/junit.xml\" pnpm --dir {acceptance} exec playwright test {targets} --reporter=junit; rc=$?; if [ -s \"$run/acceptance/junit.xml\" ]; then aperture dev verify spec {name} --base {base_arg} --json --reports \"$run\"; vrc=$?; if [ \"$rc\" -ne 0 ]; then exit \"$rc\"; fi; exit \"$vrc\"; else if [ \"$rc\" -ne 0 ]; then exit \"$rc\"; fi; exit 1; fi)",
         acceptance = repo::ACCEPTANCE,
         name = spec.name,
         targets = args.join(" ")
     )
 }
 
-fn acceptance_rerun(repo: &Repo, spec: &SpecDir) -> Result<String> {
+fn acceptance_rerun(repo: &Repo, spec: &SpecDir, base: &str, reports: &Path) -> Result<String> {
     let replacements = active_replacement_targets(repo, spec)?;
-    Ok(format_acceptance_rerun(spec, &replacements))
+    Ok(format_acceptance_rerun(spec, &replacements, base, reports))
 }
 
 fn acceptance_tests(
@@ -1011,10 +1077,11 @@ fn acceptance_tests(
     spec: &SpecDir,
     doc: &SpecDoc,
     state: State,
+    base: &str,
     reports: &Path,
 ) -> Result<Entry> {
     let dir = reports.join("acceptance");
-    let rerun = acceptance_rerun(repo, spec)?;
+    let rerun = acceptance_rerun(repo, spec, base, reports)?;
     let entry = Entry::new(ACCEPTANCE_TESTS, Route::Impl, rerun);
     let threshold = "every scenario's test passes";
     if state == State::Approved {
@@ -1126,107 +1193,120 @@ fn retirements(
     spec: &SpecDir,
     cases: &[reports::JunitCase],
 ) -> Result<Vec<RetiredResult>> {
-    let prefix = format!("{}/", spec.tests());
     let others = delivered_others(repo, spec)?;
+    Ok(retirements_from(spec, &others, cases))
+}
+
+fn retirements_from(
+    spec: &SpecDir,
+    others: &[(SpecDoc, Lock)],
+    cases: &[reports::JunitCase],
+) -> Vec<RetiredResult> {
+    let prefix = format!("{}/", spec.tests());
     let mut retired = Vec::new();
-    for (other_doc, lock) in &others {
-        let other = &other_doc.dir;
+    for (other_doc, lock) in others {
         for item in lock
             .retires
             .iter()
-            .filter(|item| item.file.starts_with(&prefix))
+            .filter(|item| item.file.starts_with(&prefix) && !item.scenario.contains(' '))
         {
-            let target_tag = item.scenario.rsplit_once(' ').map(|(_, tag)| tag);
-            let declared_tag = target_tag.and_then(|tag| {
-                other_doc
-                    .supersedes
-                    .iter()
-                    .find(|entry| spec.matches(&entry.spec) && entry.tag == tag)
-                    .and_then(|entry| entry.replaced_by.as_deref())
-            });
-            let (replacement, run, result) = match (item.replacement.as_deref(), declared_tag) {
-                (Some(file), Some(tag)) => {
-                    let locked_matches = lock
-                        .tests
-                        .iter()
-                        .any(|test| test.file == file && test.scenario == tag);
-                    match other_doc.scenario(tag).filter(|_| locked_matches) {
-                        None => (
-                            item.replacement.clone(),
-                            false,
-                            format!(
-                                "replacement declaration mismatch for {} ({file} {tag})",
-                                other.name
-                            ),
-                        ),
-                        Some(_) => {
-                            let first = ActiveReplacement {
-                                spec: other,
-                                doc: other_doc,
-                                tag: tag.to_owned(),
-                                file: file.to_owned(),
-                            };
-                            match terminal_replacement(first, &others) {
-                                TerminalReplacement::Circular => (
-                                    item.replacement.clone(),
-                                    false,
-                                    format!(
-                                        "circular retirement chain starting at {} ({file} {tag})",
-                                        other.name
-                                    ),
-                                ),
-                                TerminalReplacement::Invalid(reason) => (
-                                    item.replacement.clone(),
-                                    false,
-                                    format!(
-                                        "invalid retirement chain starting at {} ({file} {tag}): {reason}",
-                                        other.name
-                                    ),
-                                ),
-                                TerminalReplacement::Active(terminal) => {
-                                    let scenario = terminal
-                                        .doc
-                                        .scenario(&terminal.tag)
-                                        .expect("terminal replacement scenario validated");
-                                    let runs: Vec<&reports::JunitCase> = cases
-                                        .iter()
-                                        .filter(|case| {
-                                            case_file(case) == terminal.file
-                                                && contains_exact(&case.name, &terminal.tag)
-                                        })
-                                        .collect();
-                                    let expected = if scenario.outline {
-                                        scenario.examples.max(1)
-                                    } else {
-                                        1
-                                    };
-                                    let key = format!("{} {}", terminal.spec.slug, terminal.tag);
-                                    let (outcome, _) =
-                                        scenario_result(&key, scenario.outline, expected, &runs);
-                                    let executed =
-                                        runs.iter().any(|case| case.result != CaseResult::Skipped);
-                                    (Some(terminal.file), executed, outcome)
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => (
-                    item.replacement.clone(),
-                    false,
-                    "missing declared replacement scenario or file".to_owned(),
-                ),
-            };
             retired.push(RetiredResult {
                 scenario: item.scenario.clone(),
-                retired_by: other.slug.clone(),
-                replacement,
-                run,
-                result,
+                retired_by: other_doc.dir.slug.clone(),
+                replacement: item.replacement.clone(),
+                run: false,
+                result: "missing declared replacement scenario or file".to_owned(),
             });
         }
     }
-    Ok(retired)
+    for target_tag in retired_tags_for(spec, others) {
+        let scenario_key = format!("{} {target_tag}", spec.slug);
+        match direct_replacement(spec, &target_tag, others) {
+            DirectRetirement::None => {}
+            DirectRetirement::Invalid(reason) => {
+                let mut claimers = Vec::new();
+                let mut single_replacement = None;
+                for (other_doc, lock) in others {
+                    for item in lock
+                        .retires
+                        .iter()
+                        .filter(|item| item.file.starts_with(&prefix))
+                    {
+                        if item.scenario.rsplit_once(' ').map(|(_, tag)| tag)
+                            == Some(target_tag.as_str())
+                        {
+                            claimers.push(other_doc.dir.slug.as_str());
+                            single_replacement = item.replacement.clone();
+                        }
+                    }
+                }
+                let replacement = if claimers.len() == 1 {
+                    single_replacement
+                } else {
+                    None
+                };
+                retired.push(RetiredResult {
+                    scenario: scenario_key,
+                    retired_by: claimers.join(", "),
+                    replacement,
+                    run: false,
+                    result: reason,
+                });
+            }
+            DirectRetirement::Active(first) => {
+                let retired_by = first.spec.slug.clone();
+                let first_spec_name = first.spec.name.clone();
+                let first_file = first.file.clone();
+                let first_tag = first.tag.clone();
+                let (replacement, run, result) = match terminal_replacement(first, others) {
+                    TerminalReplacement::Circular => (
+                        Some(first_file.clone()),
+                        false,
+                        format!(
+                            "circular retirement chain starting at {first_spec_name} ({first_file} {first_tag})"
+                        ),
+                    ),
+                    TerminalReplacement::Invalid(reason) => (
+                        Some(first_file.clone()),
+                        false,
+                        format!(
+                            "invalid retirement chain starting at {first_spec_name} ({first_file} {first_tag}): {reason}"
+                        ),
+                    ),
+                    TerminalReplacement::Active(terminal) => {
+                        let scenario = terminal
+                            .doc
+                            .scenario(&terminal.tag)
+                            .expect("terminal replacement scenario validated");
+                        let runs: Vec<&reports::JunitCase> = cases
+                            .iter()
+                            .filter(|case| {
+                                case_file(case) == terminal.file
+                                    && contains_exact(&case.name, &terminal.tag)
+                            })
+                            .collect();
+                        let expected = if scenario.outline {
+                            scenario.examples.max(1)
+                        } else {
+                            1
+                        };
+                        let key = format!("{} {}", terminal.spec.slug, terminal.tag);
+                        let (outcome, _) = scenario_result(&key, scenario.outline, expected, &runs);
+                        let executed = runs.iter().any(|case| case.result != CaseResult::Skipped);
+                        (Some(terminal.file), executed, outcome)
+                    }
+                };
+                retired.push(RetiredResult {
+                    scenario: scenario_key,
+                    retired_by,
+                    replacement,
+                    run,
+                    result,
+                });
+            }
+        }
+    }
+    retired
 }
 
 fn relative(repo: &Repo, path: &Path) -> String {
@@ -1983,11 +2063,11 @@ mod tests {
         };
         let targets = replacement_targets_from(&good, &[(sup_doc, sup_lock)]);
         assert_eq!(targets, ["011-superseder/ac-1-rep.spec.ts"]);
-        let rerun = format_acceptance_rerun(&good, &targets);
+        let rerun = format_acceptance_rerun(&good, &targets, "main", Path::new("reports"));
         assert!(!rerun.contains("rm -rf"), "{rerun}");
         assert!(
             rerun.contains(
-                "mkdir -p reports/reruns && run=$(mktemp -d \"$PWD/reports/reruns/001-good.XXXXXX\")"
+                "reports='reports' && case \"$reports\" in /*) ;; *) reports=\"$PWD/$reports\" ;; esac && mkdir -p \"$reports/reruns\" && run=$(mktemp -d \"$reports/reruns/001-good.XXXXXX\")"
             ),
             "{rerun}"
         );
@@ -1997,6 +2077,7 @@ mod tests {
         );
         assert!(
             rerun.contains("PLAYWRIGHT_JUNIT_OUTPUT_FILE=\"$run/acceptance/junit.xml\"")
+                && rerun.contains("--base 'main'")
                 && rerun.contains("--reports \"$run\""),
             "{rerun}"
         );
@@ -2006,10 +2087,29 @@ mod tests {
     fn acceptance_rerun_shell_quotes_targets_including_apostrophes() {
         let good = SpecDir::parse("001-good").unwrap();
         let targets = vec!["011-sup/it's a test.spec.ts".to_owned()];
-        let rerun = format_acceptance_rerun(&good, &targets);
+        let rerun = format_acceptance_rerun(&good, &targets, "main", Path::new("reports"));
         assert!(!rerun.contains("rm -rf"), "{rerun}");
         assert!(
             rerun.contains("'001-good/' '011-sup/it'\\''s a test\\.spec\\.ts' --reporter=junit"),
+            "{rerun}"
+        );
+    }
+
+    #[test]
+    fn acceptance_rerun_preserves_custom_base_and_quoted_reports_path() {
+        let good = SpecDir::parse("001-good").unwrap();
+        let rerun = format_acceptance_rerun(
+            &good,
+            &[],
+            "release/it's-1",
+            Path::new("/tmp/my evidence/it's here"),
+        );
+        assert!(
+            rerun.contains("reports='/tmp/my evidence/it'\\''s here'"),
+            "{rerun}"
+        );
+        assert!(
+            rerun.contains("aperture dev verify spec 001-good --base 'release/it'\\''s-1' --json --reports \"$run\""),
             "{rerun}"
         );
     }
@@ -2062,14 +2162,31 @@ mod tests {
     }
 
     #[test]
-    fn outline_rejects_ambiguous_multi_row_title() {
+    fn outline_parses_row_id_after_scenario_tag_and_ignores_description_rows() {
         let cases = [
-            case_named("@AC-3 row 1 and row 2", CaseResult::Passed),
-            case_named("@AC-3 row 2", CaseResult::Passed),
+            case_named("@AC-3 row 1 displays the label row 9", CaseResult::Passed),
+            case_named("@AC-3 row 2 mentions row 1", CaseResult::Passed),
         ];
         let runs: Vec<_> = cases.iter().collect();
+        let (result, rows) = scenario_result("good @AC-3", true, 2, &runs);
+        assert_eq!(result, "passed");
+        assert_eq!(rows.iter().map(|r| r.row).collect::<Vec<_>>(), vec![1, 2]);
+
+        let description_only = [
+            case_named("@AC-3 displays the label row 1", CaseResult::Passed),
+            case_named("@AC-3 row 2", CaseResult::Passed),
+        ];
+        let runs: Vec<_> = description_only.iter().collect();
         let (result, _) = scenario_result("good @AC-3", true, 2, &runs);
         assert!(result.contains("unknown outline row"), "{result}");
+
+        let duplicate = [
+            case_named("@AC-3 row 1 first", CaseResult::Passed),
+            case_named("@AC-3 row 1 second", CaseResult::Passed),
+        ];
+        let runs: Vec<_> = duplicate.iter().collect();
+        let (result, _) = scenario_result("good @AC-3", true, 2, &runs);
+        assert!(result.contains("duplicate outline row"), "{result}");
     }
 
     #[test]
@@ -2265,10 +2382,139 @@ mod tests {
     }
 
     #[test]
+    fn dirty_checked_paths_and_staleness_detect_staged_edit_restored_in_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("specs/001-good")).unwrap();
+        std::fs::write(root.join("specs/001-good/spec.md"), "# 001\n").unwrap();
+        git::run(root, &["init", "--quiet", "--initial-branch=main"]).unwrap();
+        git::run(root, &["add", "--all"]).unwrap();
+        git::run(
+            root,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "init",
+            ],
+        )
+        .unwrap();
+        let head = git::resolve(root, "HEAD").unwrap();
+        let repo = Repo::new(root.to_path_buf(), None);
+        let spec = SpecDir::parse("001-good").unwrap();
+        let card = Scorecard {
+            spec: Some(spec.name.clone()),
+            state: Some("approved".into()),
+            tier: Some(1),
+            commit: head.clone(),
+            base: head.clone(),
+            environment: "local".into(),
+            status: Status::Pass,
+            entries: vec![],
+        };
+        assert!(card.staleness(&repo, &spec, &head).unwrap().is_none());
+
+        std::fs::write(root.join("specs/001-good/spec.md"), "# staged\n").unwrap();
+        git::run(root, &["add", "specs/001-good/spec.md"]).unwrap();
+        std::fs::write(root.join("specs/001-good/spec.md"), "# 001\n").unwrap();
+
+        assert_eq!(
+            dirty_checked_paths(&repo).unwrap(),
+            ["specs/001-good/spec.md"]
+        );
+        assert!(ensure_clean_checkout(&repo).is_err());
+        let stale = card.staleness(&repo, &spec, &head).unwrap();
+        assert!(
+            stale.as_deref().is_some_and(|msg| msg.contains("dirty")),
+            "{stale:?}"
+        );
+    }
+
+    #[test]
+    fn changed_lines_at_reads_pinned_head_not_live_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git::run(root, &["init", "--quiet", "--initial-branch=main"]).unwrap();
+        let commit = |msg: &str| {
+            git::run(root, &["add", "--all"]).unwrap();
+            git::run(
+                root,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@localhost",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--quiet",
+                    "-m",
+                    msg,
+                ],
+            )
+            .unwrap();
+            git::resolve(root, "HEAD").unwrap()
+        };
+        std::fs::write(root.join("base.rs"), "fn base() {}\n").unwrap();
+        let a = commit("a");
+        std::fs::write(root.join("feat.rs"), "fn feat() {}\n").unwrap();
+        let b = commit("b");
+        std::fs::write(root.join("later.rs"), "fn later() {}\n").unwrap();
+        let _c = commit("c");
+
+        let repo = Repo::new(root.to_path_buf(), None);
+        let changed = changed_lines_at(&repo, &a, &b).unwrap().unwrap();
+        assert!(changed.contains_key("feat.rs"), "{changed:?}");
+        assert!(!changed.contains_key("later.rs"), "{changed:?}");
+    }
+
+    #[test]
+    fn verify_checkout_stable_rejects_head_movement_to_clean_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("specs/001-good")).unwrap();
+        std::fs::write(root.join("specs/001-good/spec.md"), "# 001\n").unwrap();
+        git::run(root, &["init", "--quiet", "--initial-branch=main"]).unwrap();
+        let commit = |msg: &str| {
+            git::run(root, &["add", "--all"]).unwrap();
+            git::run(
+                root,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@localhost",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--quiet",
+                    "-m",
+                    msg,
+                ],
+            )
+            .unwrap();
+            git::resolve(root, "HEAD").unwrap()
+        };
+        let a = commit("a");
+        let repo = Repo::new(root.to_path_buf(), None);
+        std::fs::write(root.join("specs/001-good/verification.md"), "# ok\n").unwrap();
+        let _b = commit("b");
+
+        let err = verify_checkout_stable(&repo, &a).unwrap_err();
+        assert!(err.to_string().contains("HEAD moved"), "{err}");
+    }
+
+    #[test]
     fn acceptance_rerun_escapes_regex_metacharacters_in_targets() {
         let good = SpecDir::parse("001-good").unwrap();
         let targets = vec!["011-sup/note[1].spec.ts".to_owned()];
-        let rerun = format_acceptance_rerun(&good, &targets);
+        let rerun = format_acceptance_rerun(&good, &targets, "main", Path::new("reports"));
         assert!(
             rerun.contains("'001-good/' '011-sup/note\\[1\\]\\.spec\\.ts' --reporter=junit"),
             "{rerun}"
@@ -2278,9 +2524,13 @@ mod tests {
     #[test]
     fn acceptance_rerun_preserves_other_reports_and_verifies_junit_on_failure() {
         let good = SpecDir::parse("001-good").unwrap();
-        let rerun = format_acceptance_rerun(&good, &[]);
+        let rerun = format_acceptance_rerun(&good, &[], "abc123", Path::new("/tmp/evidence"));
         assert!(
-            rerun.contains("for d in unit sarif mutation; do if [ -d \"$PWD/reports/$d\" ]; then ln -s \"$PWD/reports/$d\" \"$run/$d\"; fi; done"),
+            rerun.contains("reports='/tmp/evidence' && case \"$reports\" in /*) ;; *) reports=\"$PWD/$reports\" ;; esac"),
+            "{rerun}"
+        );
+        assert!(
+            rerun.contains("for d in unit sarif mutation; do if [ -d \"$reports/$d\" ]; then ln -s \"$reports/$d\" \"$run/$d\"; fi; done"),
             "{rerun}"
         );
         assert!(
@@ -2288,7 +2538,7 @@ mod tests {
             "{rerun}"
         );
         assert!(
-            rerun.contains("rc=$?; if [ -s \"$run/acceptance/junit.xml\" ]; then aperture dev verify spec 001-good --json --reports \"$run\"; vrc=$?; if [ \"$rc\" -ne 0 ]; then exit \"$rc\"; fi; exit \"$vrc\"; else if [ \"$rc\" -ne 0 ]; then exit \"$rc\"; fi; exit 1; fi"),
+            rerun.contains("rc=$?; if [ -s \"$run/acceptance/junit.xml\" ]; then aperture dev verify spec 001-good --base 'abc123' --json --reports \"$run\"; vrc=$?; if [ \"$rc\" -ne 0 ]; then exit \"$rc\"; fi; exit \"$vrc\"; else if [ \"$rc\" -ne 0 ]; then exit \"$rc\"; fi; exit 1; fi"),
             "{rerun}"
         );
     }
@@ -2383,5 +2633,137 @@ mod tests {
             }
             TerminalReplacement::Circular => panic!("expected invalid chain, got circular"),
         }
+    }
+
+    #[test]
+    fn ambiguous_retirement_chain_is_rejected_at_start_and_hops() {
+        let a = SpecDir::parse("001-good").unwrap();
+        let b = SpecDir::parse("011-superseder").unwrap();
+        let c = SpecDir::parse("012-branch-c").unwrap();
+        let d = SpecDir::parse("013-branch-d").unwrap();
+        let make_spec = |dir: SpecDir,
+                         supersedes: &str,
+                         tag: &str,
+                         file: &str,
+                         retired: crate::lock::Retired| {
+            let doc = SpecDoc::from_parts(
+                dir.clone(),
+                format!("# {}\n\n## Supersedes\n\n- {supersedes}\n", dir.number),
+                None,
+                crate::scenarios::Parsed {
+                    scenarios: vec![crate::scenarios::Scenario {
+                        title: dir.slug.clone(),
+                        line: 10,
+                        tags: vec![tag.into()],
+                        outline: false,
+                        examples: 0,
+                        steps: vec![],
+                    }],
+                    errors: vec![],
+                },
+            );
+            let lock = Lock {
+                version: 1,
+                spec: dir.name,
+                base: "a".repeat(40),
+                runner: "@playwright/test 1.65.2".into(),
+                harness: BTreeMap::new(),
+                tests: vec![crate::lock::LockedTest {
+                    file: file.into(),
+                    scenario: tag.into(),
+                    sha256: "b".repeat(64),
+                }],
+                retires: vec![retired],
+                support: BTreeMap::new(),
+            };
+            (doc, lock)
+        };
+
+        let b_pair = make_spec(
+            b,
+            "`good @AC-1`. Replaced by `@AC-1`.",
+            "@AC-1",
+            "tests/acceptance/011-superseder/ac-1-b.spec.ts",
+            crate::lock::Retired {
+                scenario: "good @AC-1".into(),
+                file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
+                sha256: "c".repeat(64),
+                replacement: Some("tests/acceptance/011-superseder/ac-1-b.spec.ts".into()),
+            },
+        );
+        let c_pair = make_spec(
+            c.clone(),
+            "`superseder @AC-1`. Replaced by `@AC-2`.",
+            "@AC-2",
+            "tests/acceptance/012-branch-c/ac-2.spec.ts",
+            crate::lock::Retired {
+                scenario: "superseder @AC-1".into(),
+                file: "tests/acceptance/011-superseder/ac-1-b.spec.ts".into(),
+                sha256: "b".repeat(64),
+                replacement: Some("tests/acceptance/012-branch-c/ac-2.spec.ts".into()),
+            },
+        );
+        let d_pair = make_spec(
+            d.clone(),
+            "`superseder @AC-1`. Replaced by `@AC-3`.",
+            "@AC-3",
+            "tests/acceptance/013-branch-d/ac-3.spec.ts",
+            crate::lock::Retired {
+                scenario: "superseder @AC-1".into(),
+                file: "tests/acceptance/011-superseder/ac-1-b.spec.ts".into(),
+                sha256: "b".repeat(64),
+                replacement: Some("tests/acceptance/013-branch-d/ac-3.spec.ts".into()),
+            },
+        );
+        let hop_conflict = vec![b_pair, c_pair, d_pair];
+        assert!(replacement_targets_from(&a, &hop_conflict).is_empty());
+        let passing_c = [reports::JunitCase {
+            classname: "012-branch-c/ac-2.spec.ts".into(),
+            name: "@AC-2".into(),
+            result: CaseResult::Passed,
+        }];
+        let retired = retirements_from(&a, &hop_conflict, &passing_c);
+        assert_eq!(retired.len(), 1);
+        assert!(!retired[0].replaced());
+        assert!(
+            retired[0].result.contains("ambiguous retirement"),
+            "{:?}",
+            retired[0]
+        );
+
+        let c_direct = make_spec(
+            c,
+            "`good @AC-1`. Replaced by `@AC-2`.",
+            "@AC-2",
+            "tests/acceptance/012-branch-c/ac-2.spec.ts",
+            crate::lock::Retired {
+                scenario: "good @AC-1".into(),
+                file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
+                sha256: "c".repeat(64),
+                replacement: Some("tests/acceptance/012-branch-c/ac-2.spec.ts".into()),
+            },
+        );
+        let d_direct = make_spec(
+            d,
+            "`good @AC-1`. Replaced by `@AC-3`.",
+            "@AC-3",
+            "tests/acceptance/013-branch-d/ac-3.spec.ts",
+            crate::lock::Retired {
+                scenario: "good @AC-1".into(),
+                file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
+                sha256: "c".repeat(64),
+                replacement: Some("tests/acceptance/013-branch-d/ac-3.spec.ts".into()),
+            },
+        );
+        let start_conflict = vec![c_direct, d_direct];
+        assert!(replacement_targets_from(&a, &start_conflict).is_empty());
+        let retired = retirements_from(&a, &start_conflict, &passing_c);
+        assert_eq!(retired.len(), 1);
+        assert!(!retired[0].replaced());
+        assert!(
+            retired[0].result.contains("ambiguous retirement"),
+            "{:?}",
+            retired[0]
+        );
     }
 }

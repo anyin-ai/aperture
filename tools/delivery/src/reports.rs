@@ -63,6 +63,26 @@ pub fn junit(path: &Path) -> Result<Vec<JunitCase>> {
         .map_err(|error| Error::new(format!("{}: {error}", path.display())))
 }
 
+struct SuiteCounts {
+    tag: String,
+    declared_failures: usize,
+    declared_errors: usize,
+    failed_cases: usize,
+}
+
+fn validate_suite_counts(counts: &SuiteCounts) -> std::result::Result<(), String> {
+    let declared = counts
+        .declared_failures
+        .saturating_add(counts.declared_errors);
+    if counts.failed_cases < declared {
+        return Err(format!(
+            "JUnit <{}> declares {} failure(s) and {} error(s), but only {} failed testcase(s) were parsed",
+            counts.tag, counts.declared_failures, counts.declared_errors, counts.failed_cases
+        ));
+    }
+    Ok(())
+}
+
 pub fn parse_junit(xml: &str) -> std::result::Result<Vec<JunitCase>, String> {
     let trimmed = xml.trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
@@ -75,6 +95,7 @@ pub fn parse_junit(xml: &str) -> std::result::Result<Vec<JunitCase>, String> {
     let mut cases = Vec::new();
     let mut current: Option<JunitCase> = None;
     let mut stack: Vec<String> = Vec::new();
+    let mut suite_stack: Vec<SuiteCounts> = Vec::new();
     let mut saw_root = false;
     loop {
         let event = reader.read_event().map_err(|error| error.to_string())?;
@@ -94,7 +115,19 @@ pub fn parse_junit(xml: &str) -> std::result::Result<Vec<JunitCase>, String> {
                 if tag == "testcase"
                     && let Some(case) = current.take()
                 {
+                    if matches!(case.result, CaseResult::Failed(_))
+                        && let Some(suite) = suite_stack.last_mut()
+                    {
+                        suite.failed_cases += 1;
+                    }
                     cases.push(case);
+                } else if matches!(tag, "testsuites" | "testsuite")
+                    && let Some(counts) = suite_stack.pop()
+                {
+                    validate_suite_counts(&counts)?;
+                    if let Some(parent) = suite_stack.last_mut() {
+                        parent.failed_cases += counts.failed_cases;
+                    }
                 }
                 (None, false)
             }
@@ -149,6 +182,27 @@ pub fn parse_junit(xml: &str) -> std::result::Result<Vec<JunitCase>, String> {
             stack.push(tag.to_owned());
         }
         match tag {
+            "testsuites" | "testsuite" => {
+                let parse_count = |key: &str| -> std::result::Result<usize, String> {
+                    match attrs.iter().find(|(k, _)| k == key) {
+                        None => Ok(0),
+                        Some((_, raw)) => raw.trim().parse::<usize>().map_err(|_| {
+                            format!("invalid JUnit <{tag}> `{key}` attribute {raw:?}")
+                        }),
+                    }
+                };
+                let counts = SuiteCounts {
+                    tag: tag.to_owned(),
+                    declared_failures: parse_count("failures")?,
+                    declared_errors: parse_count("errors")?,
+                    failed_cases: 0,
+                };
+                if empty {
+                    validate_suite_counts(&counts)?;
+                } else {
+                    suite_stack.push(counts);
+                }
+            }
             "testcase" => {
                 if current.is_some() {
                     return Err("nested <testcase> element in JUnit XML".to_owned());
@@ -309,7 +363,7 @@ fn resolve_sarif_component<'a>(
         let rules = extensions
             .get(ext_idx)
             .map(|(_, rules)| *rules)
-            .unwrap_or(&[]);
+            .ok_or_else(|| format!("{context}.toolComponent.index {ext_idx} is out of bounds"))?;
         return Ok((SarifComponent::Extension(ext_idx), rules));
     }
     if let Some(guid_val) = tc.get("guid") {
@@ -380,9 +434,12 @@ fn resolve_descriptor_ref<'a>(
             .ok_or_else(|| format!("{context}.index must be an integer"))?;
         if idx >= 0 {
             let index = idx as usize;
+            let rule = rules
+                .get(index)
+                .ok_or_else(|| format!("{context}.index {index} is out of bounds"))?;
             return Ok((
                 component,
-                rules.get(index).map(|rule| ResolvedSarifRule {
+                Some(ResolvedSarifRule {
                     component,
                     index,
                     rule,
@@ -440,9 +497,12 @@ fn resolve_sarif_rule<'a>(
             .ok_or_else(|| format!("{context}.ruleIndex must be an integer"))?;
         if idx >= 0 {
             let index = idx as usize;
+            let rule = driver_rules
+                .get(index)
+                .ok_or_else(|| format!("{context}.ruleIndex {index} is out of bounds"))?;
             return Ok((
                 SarifComponent::Driver,
-                driver_rules.get(index).map(|rule| ResolvedSarifRule {
+                Some(ResolvedSarifRule {
                     component: SarifComponent::Driver,
                     index,
                     rule,
@@ -1056,6 +1116,30 @@ mod tests {
     }
 
     #[test]
+    fn junit_rejects_unaccounted_suite_failures_and_errors() {
+        for bad in [
+            r#"<testsuite name="s" errors="1"><testcase name="ok"/></testsuite>"#,
+            r#"<testsuite name="s" failures="1"><testcase name="ok"/></testsuite>"#,
+            r#"<testsuite name="s" failures="1" errors="1"><testcase name="a"><failure message="x"/></testcase></testsuite>"#,
+            r#"<testsuite name="s" errors="1"/>"#,
+            r#"<testsuites errors="1"><testsuite name="s"><testcase name="ok"/></testsuite></testsuites>"#,
+            r#"<testsuite name="s" errors="abc"><testcase name="ok"/></testsuite>"#,
+            r#"<testsuite name="s" failures="-1"><testcase name="ok"/></testsuite>"#,
+        ] {
+            assert!(parse_junit(bad).is_err(), "expected error for {bad}");
+        }
+
+        for good in [
+            r#"<testsuite name="s"><testcase name="ok"/></testsuite>"#,
+            r#"<testsuite name="s" failures="0" errors="0"><testcase name="ok"/></testsuite>"#,
+            r#"<testsuite name="s" errors="1"><testcase name="a"><error message="boom"/></testcase></testsuite>"#,
+            r#"<testsuites failures="1" errors="1"><testsuite name="s" failures="1" errors="1"><testcase name="a"><failure message="f"/></testcase><testcase name="b"><error message="e"/></testcase></testsuite></testsuites>"#,
+        ] {
+            assert!(parse_junit(good).is_ok(), "expected ok for {good}");
+        }
+    }
+
+    #[test]
     fn sarif_rejects_failed_invocations_and_resolves_rule_severities() {
         let failed_inv: Value = serde_json::from_str(
             r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"clippy"}},"invocations":[{"executionSuccessful":false}],"results":[]}]}"#,
@@ -1192,6 +1276,34 @@ mod tests {
         )
         .unwrap();
         assert!(parse_sarif(&oob_inv).is_err());
+    }
+
+    #[test]
+    fn sarif_rejects_out_of_range_rule_and_component_indexes() {
+        for bad in [
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint","rules":[{"id":"r0","defaultConfiguration":{"level":"error"}}]}},"results":[{"ruleIndex":1,"message":{"text":"stale"}}]}]}"#,
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint","rules":[{"id":"r0","defaultConfiguration":{"level":"error"}}]}},"results":[{"rule":{"index":1},"message":{"text":"stale"}}]}]}"#,
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint"},"extensions":[{"name":"ext","rules":[{"id":"e0","defaultConfiguration":{"level":"error"}}]}]},"results":[{"rule":{"index":0,"toolComponent":{"index":1}},"message":{"text":"stale ext"}}]}]}"#,
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint"},"extensions":[{"name":"ext","rules":[{"id":"e0","defaultConfiguration":{"level":"error"}}]}]},"results":[{"rule":{"index":1,"toolComponent":{"index":0}},"message":{"text":"stale ext rule"}}]}]}"#,
+        ] {
+            let v: Value = serde_json::from_str(bad).unwrap();
+            assert!(parse_sarif(&v).is_err(), "expected error for {bad}");
+        }
+
+        let valid: Value = serde_json::from_str(
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint","rules":[{"id":"r0","defaultConfiguration":{"level":"error"}}]},"extensions":[{"name":"ext","rules":[{"id":"e0","defaultConfiguration":{"level":"error"}}]}]},"results":[
+              {"ruleIndex":-1,"ruleId":"unindexed","message":{"text":"default warning"}},
+              {"rule":{"index":-1,"toolComponent":{"index":-1}},"ruleId":"unindexed","message":{"text":"default warning 2"}},
+              {"ruleIndex":0,"message":{"text":"driver rule"}},
+              {"rule":{"index":0,"toolComponent":{"index":0}},"message":{"text":"ext rule"}}
+            ]}]}"#,
+        )
+        .unwrap();
+        let parsed = parse_sarif(&valid).unwrap();
+        assert_eq!(
+            parsed.iter().map(|r| r.level.as_str()).collect::<Vec<_>>(),
+            ["warning", "warning", "error", "error"]
+        );
     }
 
     #[test]

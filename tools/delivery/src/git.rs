@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::error::{Error, Result};
@@ -184,19 +184,81 @@ pub fn diff_paths_between(root: &Path, from: &str, to: &str) -> Result<Vec<Strin
 }
 
 pub fn dirty_paths(root: &Path) -> Result<Vec<String>> {
-    let mut paths = nul_paths(&run(
+    let mut paths: BTreeSet<String> = BTreeSet::new();
+    for staged in nul_paths(&run(
         root,
-        &["diff", "--name-only", "--no-renames", "-z", "HEAD"],
-    )?);
+        &[
+            "diff",
+            "--cached",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            "HEAD",
+        ],
+    )?) {
+        paths.insert(staged);
+    }
+    for unstaged in nul_paths(&run(root, &["diff", "--name-only", "--no-renames", "-z"])?) {
+        paths.insert(unstaged);
+    }
     for untracked in nul_paths(&run(
         root,
         &["ls-files", "--others", "--exclude-standard", "-z"],
     )?) {
-        if !paths.contains(&untracked) {
-            paths.push(untracked);
+        paths.insert(untracked);
+    }
+    Ok(paths.into_iter().collect())
+}
+
+pub struct DetachedWorktree {
+    root: PathBuf,
+    _parent: tempfile::TempDir,
+    worktree: PathBuf,
+}
+
+impl DetachedWorktree {
+    pub fn at(root: &Path, rev: &str) -> Result<Self> {
+        let parent = tempfile::Builder::new()
+            .prefix("aperture-snapshot-")
+            .tempdir()
+            .map_err(|error| {
+                Error::new(format!(
+                    "cannot allocate private snapshot worktree parent directory: {error}"
+                ))
+            })?;
+        let hooks = format!("core.hooksPath={}", parent.path().display());
+        let worktree = parent.path().join("worktree");
+        let snapshot = Self {
+            root: root.to_path_buf(),
+            _parent: parent,
+            worktree,
+        };
+        let path = snapshot.worktree.to_string_lossy().into_owned();
+        run(
+            &snapshot.root,
+            &[
+                "-c", &hooks, "worktree", "add", "--force", "--detach", &path, rev,
+            ],
+        )?;
+        Ok(snapshot)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.worktree
+    }
+
+    fn remove(&self) {
+        if self.worktree.exists() {
+            let path = self.worktree.to_string_lossy().into_owned();
+            let _ = run(&self.root, &["worktree", "remove", "--force", &path]);
         }
     }
-    Ok(paths)
+}
+
+impl Drop for DetachedWorktree {
+    fn drop(&mut self) {
+        self.remove();
+    }
 }
 
 pub fn merge_base(root: &Path, base: Option<&str>) -> Result<String> {
@@ -345,8 +407,12 @@ pub struct DiffLine {
 }
 
 pub fn diff_lines(root: &Path, base: &str) -> Result<Vec<DiffLine>> {
+    diff_lines_between(root, base, "HEAD")
+}
+
+pub fn diff_lines_between(root: &Path, from: &str, to: &str) -> Result<Vec<DiffLine>> {
     let mut lines = Vec::new();
-    for path in diff_paths(root, base)? {
+    for path in diff_paths_between(root, from, to)? {
         let patch = run(
             root,
             &[
@@ -358,8 +424,8 @@ pub fn diff_lines(root: &Path, base: &str) -> Result<Vec<DiffLine>> {
                 "--no-ext-diff",
                 "--no-renames",
                 "-U0",
-                base,
-                "HEAD",
+                from,
+                to,
                 "--",
                 &path,
             ],
@@ -778,5 +844,52 @@ mod tests {
         assert!(out.status.success());
         let resolved = std::fs::canonicalize(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
         assert_eq!(resolved, top_b);
+    }
+
+    #[test]
+    fn dirty_paths_detects_staged_edit_even_when_working_tree_matches_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git_in(root, &["init", "--quiet", "--initial-branch=main"]);
+        write_file(root, "spec.md", "v1\n");
+        git_in(root, &["add", "--all"]);
+        git_in(root, &["commit", "--quiet", "-m", "init"]);
+        assert!(dirty_paths(root).unwrap().is_empty());
+
+        write_file(root, "spec.md", "v2\n");
+        git_in(root, &["add", "spec.md"]);
+        write_file(root, "spec.md", "v1\n");
+        assert_eq!(dirty_paths(root).unwrap(), ["spec.md"]);
+    }
+
+    #[test]
+    fn detached_worktree_isolates_reads_from_live_head_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git_in(root, &["init", "--quiet", "--initial-branch=main"]);
+        write_file(root, "spec.md", "v1\n");
+        git_in(root, &["add", "--all"]);
+        git_in(root, &["commit", "--quiet", "-m", "first"]);
+        let first = resolve(root, "HEAD").unwrap();
+
+        let snapshot = DetachedWorktree::at(root, &first).unwrap();
+        let snapshot_path = snapshot.path().to_path_buf();
+
+        write_file(root, "spec.md", "v2\n");
+        git_in(root, &["add", "--all"]);
+        git_in(root, &["commit", "--quiet", "-m", "second"]);
+        let second = resolve(root, "HEAD").unwrap();
+        assert_ne!(first, second);
+
+        assert_eq!(resolve(&snapshot_path, "HEAD").unwrap(), first);
+        assert_eq!(
+            std::fs::read_to_string(snapshot_path.join("spec.md")).unwrap(),
+            "v1\n"
+        );
+
+        drop(snapshot);
+        assert!(!snapshot_path.exists());
+        let list = run(root, &["worktree", "list", "--porcelain"]).unwrap();
+        assert_eq!(list.matches("worktree ").count(), 1, "{list}");
     }
 }

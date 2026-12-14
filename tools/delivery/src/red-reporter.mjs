@@ -13,6 +13,20 @@ const ts = (() => {
 })();
 
 const TEST_MODIFIERS = new Set(["only", "skip", "fixme", "fail"]);
+const COMPARISON_OPERATORS = new Set(
+  ts
+    ? [
+        ts.SyntaxKind.EqualsEqualsToken,
+        ts.SyntaxKind.ExclamationEqualsToken,
+        ts.SyntaxKind.EqualsEqualsEqualsToken,
+        ts.SyntaxKind.ExclamationEqualsEqualsToken,
+        ts.SyntaxKind.LessThanToken,
+        ts.SyntaxKind.LessThanEqualsToken,
+        ts.SyntaxKind.GreaterThanToken,
+        ts.SyntaxKind.GreaterThanEqualsToken,
+      ]
+    : [],
+);
 
 function unwrapExpr(expr) {
   let current = expr;
@@ -157,6 +171,28 @@ function extractRootIdentifier(expr) {
   return current && ts.isIdentifier(current) ? current.text : null;
 }
 
+function collectComparisonRoots(expr, leafExtractor, out) {
+  const current = unwrapExpr(expr);
+  if (!current) {
+    return;
+  }
+  if (ts.isBinaryExpression(current) && COMPARISON_OPERATORS.has(current.operatorToken.kind)) {
+    collectComparisonRoots(current.left, leafExtractor, out);
+    collectComparisonRoots(current.right, leafExtractor, out);
+    return;
+  }
+  const root = leafExtractor(current);
+  if (root) {
+    out.push(root);
+  }
+}
+
+function extractRootIdentifiers(expr) {
+  const roots = [];
+  collectComparisonRoots(expr, extractRootIdentifier, roots);
+  return roots;
+}
+
 function isSimpleObjectDestructuringMatch(nameNode, targetName) {
   if (!ts.isObjectBindingPattern(nameNode)) {
     return false;
@@ -221,11 +257,18 @@ function extractAliasRootIdentifier(expr) {
   return current && ts.isIdentifier(current) ? current.text : null;
 }
 
-function resolveWhenBinding(
+function extractAliasRootIdentifiers(expr) {
+  const roots = [];
+  collectComparisonRoots(expr, extractAliasRootIdentifier, roots);
+  return roots;
+}
+
+function resolveBindingObservesWhen(
   sourceFile,
   testCallback,
   anchorNode,
   rootName,
+  targetWhen,
   visitedDecls = new Set(),
 ) {
   const anchorStart = anchorNode.getStart(sourceFile);
@@ -234,7 +277,7 @@ function resolveWhenBinding(
     if (ts.isFunctionLike(current)) {
       for (const param of current.parameters ?? []) {
         if (bindingDeclaresName(param.name, rootName)) {
-          return null;
+          return false;
         }
       }
     }
@@ -243,7 +286,7 @@ function resolveWhenBinding(
       current.variableDeclaration &&
       bindingDeclaresName(current.variableDeclaration.name, rootName)
     ) {
-      return null;
+      return false;
     }
     if (ts.isBlock(current)) {
       let matchedDecl = null;
@@ -260,13 +303,13 @@ function resolveWhenBinding(
                 bindingDeclaresName(decl.name, rootName),
               )
             ) {
-              return null;
+              return false;
             }
           } else if (
             (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) &&
             stmt.name?.text === rootName
           ) {
-            return null;
+            return false;
           }
           continue;
         }
@@ -276,7 +319,7 @@ function resolveWhenBinding(
             const decl = stmt.declarationList.declarations[j];
             if (bindingDeclaresName(decl.name, rootName)) {
               if (decl.getEnd() > anchorStart) {
-                return null;
+                return false;
               }
               matchedDecl = decl;
               matchedIsConst = isConst;
@@ -290,34 +333,37 @@ function resolveWhenBinding(
           (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) &&
           stmt.name?.text === rootName
         ) {
-          return null;
+          return false;
         }
       }
       if (matchedDecl) {
         if (!matchedIsConst || !matchedDecl.initializer || visitedDecls.has(matchedDecl)) {
-          return null;
+          return false;
         }
         if (
           !ts.isIdentifier(matchedDecl.name) &&
           !isSimpleObjectDestructuringMatch(matchedDecl.name, rootName)
         ) {
-          return null;
+          return false;
         }
         const directWhen = unwrapWhenCall(matchedDecl.initializer);
         if (directWhen) {
-          return directWhen;
+          return directWhen === targetWhen;
         }
-        const aliasRoot = extractAliasRootIdentifier(matchedDecl.initializer);
-        if (!aliasRoot) {
-          return null;
+        const aliasRoots = extractAliasRootIdentifiers(matchedDecl.initializer);
+        if (aliasRoots.length === 0) {
+          return false;
         }
         visitedDecls.add(matchedDecl);
-        return resolveWhenBinding(
-          sourceFile,
-          testCallback,
-          matchedDecl.initializer,
-          aliasRoot,
-          visitedDecls,
+        return aliasRoots.some((aliasRoot) =>
+          resolveBindingObservesWhen(
+            sourceFile,
+            testCallback,
+            matchedDecl.initializer,
+            aliasRoot,
+            targetWhen,
+            visitedDecls,
+          ),
         );
       }
     }
@@ -326,15 +372,25 @@ function resolveWhenBinding(
     }
     current = current.parent;
   }
-  return null;
+  return false;
 }
 
 function findNearestWhenBefore(sourceFile, testCallback, expectCall) {
   const expectStart = expectCall.getStart(sourceFile);
+  const ancestors = new Set();
+  for (let current = expectCall; current; current = current.parent) {
+    ancestors.add(current);
+    if (current === testCallback) {
+      break;
+    }
+  }
   let nearest = null;
   let nearestStart = -1;
   function visit(node) {
     if (node !== testCallback && ts.isCallExpression(node) && isTestCallee(node.expression)) {
+      return;
+    }
+    if (ts.isFunctionLike(node) && !ancestors.has(node)) {
       return;
     }
     if (ts.isCallExpression(node)) {
@@ -368,16 +424,14 @@ function observesNearestWhen(sourceFile, testLocation, expectLocation) {
   if (!expectCall || expectCall.arguments.length === 0) {
     return false;
   }
-  const rootName = extractRootIdentifier(expectCall.arguments[0]);
-  if (!rootName) {
-    return false;
-  }
-  const resolvedWhen = resolveWhenBinding(sourceFile, testCallback, expectCall, rootName);
-  if (!resolvedWhen) {
-    return false;
-  }
   const nearestWhen = findNearestWhenBefore(sourceFile, testCallback, expectCall);
-  return nearestWhen === resolvedWhen;
+  if (!nearestWhen) {
+    return false;
+  }
+  const rootNames = extractRootIdentifiers(expectCall.arguments[0]);
+  return rootNames.some((rootName) =>
+    resolveBindingObservesWhen(sourceFile, testCallback, expectCall, rootName, nearestWhen),
+  );
 }
 
 function sha256File(filePath) {

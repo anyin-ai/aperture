@@ -403,61 +403,148 @@ function loadLock(path: string): Lock | null {
   }
 }
 
-function unwrapParens(expr: ts.Expression): ts.Expression {
+function unwrapExpr(expr: ts.Expression): ts.Expression {
   let current = expr;
-  while (ts.isParenthesizedExpression(current)) {
+  while (
+    ts.isParenthesizedExpression(current) ||
+    ts.isAsExpression(current) ||
+    ts.isSatisfiesExpression(current) ||
+    ts.isTypeAssertionExpression(current) ||
+    ts.isNonNullExpression(current)
+  ) {
     current = current.expression;
   }
   return current;
 }
 
 function isTestCallee(expr: ts.Expression): boolean {
-  const target = unwrapParens(expr);
+  const target = unwrapExpr(expr);
   if (ts.isIdentifier(target)) {
     return target.text === "test";
   }
   if (ts.isPropertyAccessExpression(target)) {
-    const base = unwrapParens(target.expression);
+    const base = unwrapExpr(target.expression);
     return ts.isIdentifier(base) && base.text === "test" && TEST_MODIFIERS.has(target.name.text);
   }
   return false;
 }
 
 function isDescribeCallee(expr: ts.Expression): boolean {
-  const target = unwrapParens(expr);
+  const target = unwrapExpr(expr);
   if (ts.isIdentifier(target)) {
     return target.text === "describe";
   }
   if (ts.isPropertyAccessExpression(target)) {
-    const base = unwrapParens(target.expression);
+    const base = unwrapExpr(target.expression);
     if (ts.isIdentifier(base) && base.text === "test" && target.name.text === "describe") {
       return true;
     }
-    if (
-      ts.isPropertyAccessExpression(base) &&
-      ts.isIdentifier(unwrapParens(base.expression)) &&
-      (unwrapParens(base.expression) as ts.Identifier).text === "test" &&
-      base.name.text === "describe" &&
-      DESCRIBE_MODIFIERS.has(target.name.text)
-    ) {
-      return true;
+    if (ts.isPropertyAccessExpression(base)) {
+      const root = unwrapExpr(base.expression);
+      if (
+        ts.isIdentifier(root) &&
+        root.text === "test" &&
+        base.name.text === "describe" &&
+        DESCRIBE_MODIFIERS.has(target.name.text)
+      ) {
+        return true;
+      }
     }
   }
   return false;
 }
 
-function titleChunks(node: ts.Expression | undefined): string[] | null {
+function evalStaticString(
+  expr: ts.Expression,
+  scope: ReadonlyMap<string, string | null>,
+): string | null {
+  const unwrapped = unwrapExpr(expr);
+  if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
+    return unwrapped.text;
+  }
+  if (ts.isIdentifier(unwrapped)) {
+    const value = scope.get(unwrapped.text);
+    return typeof value === "string" ? value : null;
+  }
+  if (ts.isTemplateExpression(unwrapped)) {
+    let out = unwrapped.head.text;
+    for (const span of unwrapped.templateSpans) {
+      const part = evalStaticString(span.expression, scope);
+      if (part === null) {
+        return null;
+      }
+      out += part + span.literal.text;
+    }
+    return out;
+  }
+  if (
+    ts.isBinaryExpression(unwrapped) &&
+    unwrapped.operatorToken.kind === ts.SyntaxKind.PlusToken
+  ) {
+    const left = evalStaticString(unwrapped.left, scope);
+    if (left === null) {
+      return null;
+    }
+    const right = evalStaticString(unwrapped.right, scope);
+    if (right === null) {
+      return null;
+    }
+    return left + right;
+  }
+  return null;
+}
+
+function titleChunks(
+  node: ts.Expression | undefined,
+  scope: ReadonlyMap<string, string | null>,
+): string[] | null {
   if (!node) {
     return null;
   }
-  const unwrapped = unwrapParens(node);
-  if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
-    return [unwrapped.text];
+  const resolved = evalStaticString(node, scope);
+  if (resolved !== null) {
+    return [resolved];
   }
+  const unwrapped = unwrapExpr(node);
   if (ts.isTemplateExpression(unwrapped)) {
-    return [unwrapped.head.text, ...unwrapped.templateSpans.map((span) => span.literal.text)];
+    const chunks = [unwrapped.head.text];
+    for (const span of unwrapped.templateSpans) {
+      const part = evalStaticString(span.expression, scope);
+      if (part !== null) {
+        chunks[chunks.length - 1] += part + span.literal.text;
+      } else {
+        chunks.push(span.literal.text);
+      }
+    }
+    return chunks;
   }
   return null;
+}
+
+function bindPatternShadow(name: ts.BindingName, scope: Map<string, string | null>): void {
+  if (ts.isIdentifier(name)) {
+    scope.set(name.text, null);
+  } else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+    for (const elem of name.elements) {
+      if (ts.isBindingElement(elem)) {
+        bindPatternShadow(elem.name, scope);
+      }
+    }
+  }
+}
+
+function recordDeclarationList(
+  list: ts.VariableDeclarationList,
+  scope: Map<string, string | null>,
+): void {
+  const isConst = (list.flags & ts.NodeFlags.Const) !== 0;
+  for (const decl of list.declarations) {
+    if (isConst && ts.isIdentifier(decl.name) && decl.initializer) {
+      scope.set(decl.name.text, evalStaticString(decl.initializer, scope));
+    } else {
+      bindPatternShadow(decl.name, scope);
+    }
+  }
 }
 
 interface FileTestCase {
@@ -475,11 +562,15 @@ function extractFileTests(fileAbs: string): FileTestCase[] {
   const source = ts.createSourceFile(fileAbs, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const results: FileTestCase[] = [];
 
-  function visit(node: ts.Node, describeStack: readonly (readonly string[] | null)[]): void {
+  function visit(
+    node: ts.Node,
+    describeStack: readonly (readonly string[] | null)[],
+    env: ReadonlyMap<string, string | null>,
+  ): void {
     if (ts.isCallExpression(node)) {
       if (isDescribeCallee(node.expression)) {
         if (node.arguments.length >= 2) {
-          const chunks = titleChunks(node.arguments[0]);
+          const chunks = titleChunks(node.arguments[0], env);
           const nextStack =
             chunks === null
               ? [...describeStack, null]
@@ -487,12 +578,12 @@ function extractFileTests(fileAbs: string): FileTestCase[] {
                 ? [...describeStack, chunks]
                 : describeStack;
           for (const arg of node.arguments.slice(1)) {
-            visit(arg, nextStack);
+            visit(arg, nextStack, env);
           }
           return;
         }
       } else if (isTestCallee(node.expression)) {
-        const ownTitleChunks = titleChunks(node.arguments[0]);
+        const ownTitleChunks = titleChunks(node.arguments[0], env);
         if (ownTitleChunks === null || describeStack.some((entry) => entry === null)) {
           results.push({ titlePathChunks: null, ownTitleChunks });
         } else {
@@ -503,10 +594,67 @@ function extractFileTests(fileAbs: string): FileTestCase[] {
         }
       }
     }
-    ts.forEachChild(node, (child) => visit(child, describeStack));
+    if (ts.isSourceFile(node) || ts.isBlock(node) || ts.isModuleBlock(node)) {
+      const scope = new Map(env);
+      for (const stmt of node.statements) {
+        if (ts.isVariableStatement(stmt)) {
+          recordDeclarationList(stmt.declarationList, scope);
+        }
+        visit(stmt, describeStack, scope);
+      }
+      return;
+    }
+    if (ts.isFunctionLike(node)) {
+      const scope = new Map(env);
+      for (const param of node.parameters) {
+        bindPatternShadow(param.name, scope);
+      }
+      ts.forEachChild(node, (child) => visit(child, describeStack, scope));
+      return;
+    }
+    if (ts.isForStatement(node)) {
+      const scope = new Map(env);
+      if (node.initializer && ts.isVariableDeclarationList(node.initializer)) {
+        recordDeclarationList(node.initializer, scope);
+      }
+      ts.forEachChild(node, (child) => visit(child, describeStack, scope));
+      return;
+    }
+    if (ts.isForOfStatement(node) || ts.isForInStatement(node)) {
+      const scope = new Map(env);
+      if (ts.isVariableDeclarationList(node.initializer)) {
+        for (const decl of node.initializer.declarations) {
+          bindPatternShadow(decl.name, scope);
+        }
+      }
+      ts.forEachChild(node, (child) => visit(child, describeStack, scope));
+      return;
+    }
+    if (ts.isCatchClause(node)) {
+      const scope = new Map(env);
+      if (node.variableDeclaration) {
+        bindPatternShadow(node.variableDeclaration.name, scope);
+      }
+      ts.forEachChild(node, (child) => visit(child, describeStack, scope));
+      return;
+    }
+    if (ts.isCaseClause(node) || ts.isDefaultClause(node)) {
+      if (ts.isCaseClause(node)) {
+        visit(node.expression, describeStack, env);
+      }
+      const scope = new Map(env);
+      for (const stmt of node.statements) {
+        if (ts.isVariableStatement(stmt)) {
+          recordDeclarationList(stmt.declarationList, scope);
+        }
+        visit(stmt, describeStack, scope);
+      }
+      return;
+    }
+    ts.forEachChild(node, (child) => visit(child, describeStack, env));
   }
 
-  visit(source, []);
+  visit(source, [], new Map());
   return results;
 }
 
@@ -569,11 +717,128 @@ function hasActiveTestForTag(fileAbs: string, tag: string): boolean {
   );
 }
 
+function resolveRetiredScenarioKey(all: readonly SpecFolder[], scenario: string): string | null {
+  const space = scenario.lastIndexOf(" ");
+  if (space <= 0) {
+    return null;
+  }
+  const targetRef = scenario.slice(0, space);
+  const targetTag = scenario.slice(space + 1);
+  if (!AC_TAG.test(targetTag)) {
+    return null;
+  }
+  const target = resolveSpec(all, targetRef);
+  return target ? `${target.name} ${targetTag}` : null;
+}
+
+function validateRetirementEntry(
+  repository: string,
+  acceptance: string,
+  all: readonly SpecFolder[],
+  spec: SpecFolder,
+  lock: Lock,
+  specText: string,
+  supersedes: readonly Supersede[],
+  entry: RetiredEntry,
+): CandidateRetirement | null {
+  const { scenario, file, sha256: expectedSha, replacement } = entry;
+  if (
+    typeof scenario !== "string" ||
+    typeof file !== "string" ||
+    typeof expectedSha !== "string" ||
+    typeof replacement !== "string" ||
+    replacement.length === 0
+  ) {
+    return null;
+  }
+  const space = scenario.lastIndexOf(" ");
+  if (space <= 0) {
+    return null;
+  }
+  const targetRef = scenario.slice(0, space);
+  const targetTag = scenario.slice(space + 1);
+  if (!AC_TAG.test(targetTag)) {
+    return null;
+  }
+  const target = resolveSpec(all, targetRef);
+  if (!target || target.name === spec.name || replacement === file) {
+    return null;
+  }
+  const declared = supersedes.find(
+    (sup) => resolveSpec(all, sup.spec)?.name === target.name && sup.tag === targetTag,
+  );
+  if (!declared?.replacedBy) {
+    return null;
+  }
+  const targetSpecPath = join(repository, "specs", target.name, "spec.md");
+  if (!existsSync(targetSpecPath)) {
+    return null;
+  }
+  const targetSpecText = readFileSync(targetSpecPath, "utf8");
+  if (!hasScenarioTag(targetSpecText, targetTag)) {
+    return null;
+  }
+  if (!isWithinPrefix(file, `tests/acceptance/${target.name}`)) {
+    return null;
+  }
+  const retiredAbs = join(repository, file);
+  if (!existsSync(retiredAbs) || sha256(retiredAbs) !== expectedSha) {
+    return null;
+  }
+  const targetLock = loadLock(join(repository, "specs", target.name, "acceptance.lock"));
+  if (!targetLock && target.name !== "000-boot") {
+    return null;
+  }
+  if (
+    targetLock &&
+    !(targetLock.tests ?? []).some(
+      (locked) =>
+        locked.file === file && locked.scenario === targetTag && locked.sha256 === expectedSha,
+    )
+  ) {
+    return null;
+  }
+  if (
+    !hasScenarioTag(specText, declared.replacedBy) ||
+    !isWithinPrefix(replacement, `tests/acceptance/${spec.name}`)
+  ) {
+    return null;
+  }
+  const replacementLocked = (lock.tests ?? []).find(
+    (locked) => locked.file === replacement && locked.scenario === declared.replacedBy,
+  );
+  if (!replacementLocked) {
+    return null;
+  }
+  const replacementAbs = join(repository, replacementLocked.file);
+  if (!existsSync(replacementAbs) || sha256(replacementAbs) !== replacementLocked.sha256) {
+    return null;
+  }
+  if (!hasActiveTestForTag(replacementAbs, declared.replacedBy)) {
+    return null;
+  }
+  const relFile = relative(acceptance, retiredAbs).split(sep).join("/");
+  return {
+    targetSpec: target.name,
+    targetTag,
+    targetFile: file,
+    replacementSpec: spec.name,
+    replacementTag: declared.replacedBy,
+    replacementFile: replacementLocked.file,
+    relFile,
+    retiredAbs,
+  };
+}
+
 function resolveTerminalReplacement(
   start: CandidateRetirement,
   graph: ReadonlyMap<string, readonly CandidateRetirement[]>,
+  invalidContinuations: ReadonlySet<string>,
 ): TerminalReplacement | null {
   const startKey = `${start.targetSpec} ${start.targetTag}`;
+  if (invalidContinuations.has(startKey)) {
+    return null;
+  }
   const startEdges = graph.get(startKey);
   if (!startEdges || startEdges.length !== 1) {
     return null;
@@ -586,7 +851,7 @@ function resolveTerminalReplacement(
   };
   while (true) {
     const currentKey = `${current.spec} ${current.tag}`;
-    if (visited.has(currentKey)) {
+    if (visited.has(currentKey) || invalidContinuations.has(currentKey)) {
       return null;
     }
     visited.add(currentKey);
@@ -632,103 +897,57 @@ export function retiredCases(repository: string): RetiredCase[] {
   const acceptance = join(repository, "tests", "acceptance");
   const all = specs(repository);
   const candidates: CandidateRetirement[] = [];
+  const invalidContinuations = new Set<string>();
 
   for (const spec of all.filter((item) => item.state === "delivered")) {
     const lock = loadLock(join(repository, "specs", spec.name, "acceptance.lock"));
     const specPath = join(repository, "specs", spec.name, "spec.md");
-    if (!lock || !existsSync(specPath)) {
+    if (!existsSync(specPath)) {
+      if (lock) {
+        for (const entry of lock.retires ?? []) {
+          const targetKey = resolveRetiredScenarioKey(all, entry.scenario);
+          if (targetKey) {
+            invalidContinuations.add(targetKey);
+          }
+        }
+      }
       continue;
     }
     const specText = readFileSync(specPath, "utf8");
     const supersedes = parseSupersedes(specText);
-    for (const entry of lock.retires ?? []) {
-      const { scenario, file, sha256: expectedSha, replacement } = entry;
-      if (
-        typeof scenario !== "string" ||
-        typeof file !== "string" ||
-        typeof expectedSha !== "string" ||
-        typeof replacement !== "string" ||
-        replacement.length === 0
-      ) {
+    const validTargetsForSpec = new Set<string>();
+
+    if (lock) {
+      for (const entry of lock.retires ?? []) {
+        const targetKey = resolveRetiredScenarioKey(all, entry.scenario);
+        const candidate = validateRetirementEntry(
+          repository,
+          acceptance,
+          all,
+          spec,
+          lock,
+          specText,
+          supersedes,
+          entry,
+        );
+        if (candidate) {
+          candidates.push(candidate);
+          validTargetsForSpec.add(`${candidate.targetSpec} ${candidate.targetTag}`);
+        } else if (targetKey) {
+          invalidContinuations.add(targetKey);
+        }
+      }
+    }
+
+    for (const sup of supersedes) {
+      const target = resolveSpec(all, sup.spec);
+      if (!target) {
         continue;
       }
-      const space = scenario.lastIndexOf(" ");
-      if (space <= 0) {
-        continue;
+      const key = `${target.name} ${sup.tag}`;
+      if (!validTargetsForSpec.has(key)) {
+        invalidContinuations.add(key);
       }
-      const targetRef = scenario.slice(0, space);
-      const targetTag = scenario.slice(space + 1);
-      if (!AC_TAG.test(targetTag)) {
-        continue;
-      }
-      const target = resolveSpec(all, targetRef);
-      if (!target || target.name === spec.name || replacement === file) {
-        continue;
-      }
-      const declared = supersedes.find(
-        (sup) => resolveSpec(all, sup.spec)?.name === target.name && sup.tag === targetTag,
-      );
-      if (!declared?.replacedBy) {
-        continue;
-      }
-      const targetSpecPath = join(repository, "specs", target.name, "spec.md");
-      if (!existsSync(targetSpecPath)) {
-        continue;
-      }
-      const targetSpecText = readFileSync(targetSpecPath, "utf8");
-      if (!hasScenarioTag(targetSpecText, targetTag)) {
-        continue;
-      }
-      if (!isWithinPrefix(file, `tests/acceptance/${target.name}`)) {
-        continue;
-      }
-      const retiredAbs = join(repository, file);
-      if (!existsSync(retiredAbs) || sha256(retiredAbs) !== expectedSha) {
-        continue;
-      }
-      const targetLock = loadLock(join(repository, "specs", target.name, "acceptance.lock"));
-      if (!targetLock && target.name !== "000-boot") {
-        continue;
-      }
-      if (
-        targetLock &&
-        !(targetLock.tests ?? []).some(
-          (locked) =>
-            locked.file === file && locked.scenario === targetTag && locked.sha256 === expectedSha,
-        )
-      ) {
-        continue;
-      }
-      if (
-        !hasScenarioTag(specText, declared.replacedBy) ||
-        !isWithinPrefix(replacement, `tests/acceptance/${spec.name}`)
-      ) {
-        continue;
-      }
-      const replacementLocked = (lock.tests ?? []).find(
-        (locked) => locked.file === replacement && locked.scenario === declared.replacedBy,
-      );
-      if (!replacementLocked) {
-        continue;
-      }
-      const replacementAbs = join(repository, replacementLocked.file);
-      if (!existsSync(replacementAbs) || sha256(replacementAbs) !== replacementLocked.sha256) {
-        continue;
-      }
-      if (!hasActiveTestForTag(replacementAbs, declared.replacedBy)) {
-        continue;
-      }
-      const relFile = relative(acceptance, retiredAbs).split(sep).join("/");
-      candidates.push({
-        targetSpec: target.name,
-        targetTag,
-        targetFile: file,
-        replacementSpec: spec.name,
-        replacementTag: declared.replacedBy,
-        replacementFile: replacementLocked.file,
-        relFile,
-        retiredAbs,
-      });
     }
   }
 
@@ -742,7 +961,7 @@ export function retiredCases(repository: string): RetiredCase[] {
 
   const cases: RetiredCase[] = [];
   for (const candidate of candidates) {
-    const terminalReplacement = resolveTerminalReplacement(candidate, graph);
+    const terminalReplacement = resolveTerminalReplacement(candidate, graph, invalidContinuations);
     if (!terminalReplacement) {
       continue;
     }

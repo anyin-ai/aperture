@@ -4,10 +4,10 @@
   "base": "b4ab1253fa5c944181b1cbb6ad1a888f075a3975",
   "runner": "@playwright/test 1.65.2",
   "harness": {
-    "tests/acceptance/_harness/cli.ts": "bc5885f089ce2cf4dd5c2390df343209d7505253d4b6f4655619bbdfe68d8006",
+    "tests/acceptance/_harness/cli.ts": "20f39356a0da6b179f67799ae8fcedf3961c8dfe34693762928dd7586d495fb8",
     "tests/acceptance/_harness/index.ts": "f4a1f5adccf5a22f4386600d2adbde942de61af1c2f7bb0b4d844d44a0efa33a",
     "tests/acceptance/_harness/steps.ts": "79332edf5e01adfddf428adcaedb6c441a4c212b0e3147b57b91ee29cd4d2c1c",
-    "tests/acceptance/_harness/suite.ts": "7158909288ced02d9e01665593617b7e7c2d43a3a7d880ccc0be87291429cca2"
+    "tests/acceptance/_harness/suite.ts": "1e692ae7b111bb7f8ac7fbd7e88c5cdb61af6303721ef7c1d7c5255955e79621"
   },
   "tests": [
     {

@@ -1,11 +1,13 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use regex::Regex;
 use serde::Serialize;
 
+use crate::check::Disputes;
 use crate::error::{Error, Result};
 use crate::git::{self, DiffLine};
-use crate::repo::Repo;
+use crate::lock::{self, Lock};
+use crate::repo::{Repo, SpecDir};
 use crate::rules::{AntiCheat, Globs, LineKind, ReviewRules, Scope};
 
 pub const ANTI_CHEAT: &str = "anti-cheat";
@@ -39,10 +41,20 @@ struct Compiled<'a> {
 
 pub fn run(repo: &Repo, base: &str) -> Result<Vec<Hit>> {
     let rules = ReviewRules::load(&repo.tooling)?;
-    scan(&rules.anti_cheat, &git::diff_lines(&repo.root, base)?)
+    let lines = git::diff_lines(&repo.root, base)?;
+    let repaired = approved_repairs(repo, base, &lines)?;
+    scan_with_repairs(&rules.anti_cheat, &lines, &repaired)
 }
 
 pub fn scan(config: &AntiCheat, lines: &[DiffLine]) -> Result<Vec<Hit>> {
+    scan_with_repairs(config, lines, &BTreeSet::new())
+}
+
+fn scan_with_repairs(
+    config: &AntiCheat,
+    lines: &[DiffLine],
+    approved_repairs: &BTreeSet<String>,
+) -> Result<Vec<Hit>> {
     let tests = Globs::new(&config.test_paths)?;
     let ignored = Globs::new(&config.ignore_paths)?;
     let compile = |pattern: &str| {
@@ -131,12 +143,28 @@ pub fn scan(config: &AntiCheat, lines: &[DiffLine]) -> Result<Vec<Hit>> {
                         .entry((line.path.as_str(), line.text.trim()))
                         .or_default() += 1;
                 }
+                let mut unmatched_removed = Vec::new();
                 for line in relevant
                     .iter()
                     .filter(|line| !line.added && in_scope(line) && matches(line))
                 {
                     if let Some(remaining) =
                         added_moves.get_mut(&(line.path.as_str(), line.text.trim()))
+                        && *remaining > 0
+                    {
+                        *remaining -= 1;
+                        continue;
+                    }
+                    unmatched_removed.push(*line);
+                }
+                let mut repair_replacements: BTreeMap<&str, usize> = BTreeMap::new();
+                for ((path, _), remaining) in added_moves {
+                    if remaining > 0 && approved_repairs.contains(path) {
+                        *repair_replacements.entry(path).or_default() += remaining;
+                    }
+                }
+                for line in unmatched_removed {
+                    if let Some(remaining) = repair_replacements.get_mut(line.path.as_str())
                         && *remaining > 0
                     {
                         *remaining -= 1;
@@ -157,6 +185,60 @@ pub fn scan(config: &AntiCheat, lines: &[DiffLine]) -> Result<Vec<Hit>> {
         (&a.path, a.line, a.removed, &a.rule).cmp(&(&b.path, b.line, b.removed, &b.rule))
     });
     Ok(hits)
+}
+
+fn approved_repairs(repo: &Repo, base: &str, lines: &[DiffLine]) -> Result<BTreeSet<String>> {
+    let mut by_spec: BTreeMap<SpecDir, BTreeSet<&str>> = BTreeMap::new();
+    for line in lines.iter().filter(|line| !line.added) {
+        let Some(rest) = line.path.strip_prefix("tests/acceptance/") else {
+            continue;
+        };
+        let Some((folder, _)) = rest.split_once('/') else {
+            continue;
+        };
+        let Some(spec) = SpecDir::parse(folder) else {
+            continue;
+        };
+        by_spec.entry(spec).or_default().insert(line.path.as_str());
+    }
+    if by_spec.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let dirty: BTreeSet<String> = git::dirty_paths(&repo.root)?.into_iter().collect();
+    let mut approved = BTreeSet::new();
+    for (spec, paths) in by_spec {
+        if dirty.contains(&spec.disputes()) || dirty.contains(&spec.lock()) {
+            continue;
+        }
+        let Some(base_disputes_text) = git::show_file(&repo.root, base, &spec.disputes())? else {
+            continue;
+        };
+        let base_disputes = Disputes::parse(&base_disputes_text);
+        let head_disputes = Disputes::load(repo, &spec)?;
+        let Some(lock) = Lock::load(repo, &spec)? else {
+            continue;
+        };
+        if lock.spec != spec.name {
+            continue;
+        }
+        for path in paths {
+            if dirty.contains(path)
+                || !base_disputes.accepted(path)
+                || !head_disputes.accepted(path)
+            {
+                continue;
+            }
+            let Some(locked) = lock.tests.iter().find(|entry| entry.file == path) else {
+                continue;
+            };
+            let disk_path = repo.path(path);
+            if !disk_path.is_file() || lock::sha256(&disk_path)? != locked.sha256 {
+                continue;
+            }
+            approved.insert(path.to_owned());
+        }
+    }
+    Ok(approved)
 }
 
 pub fn self_comparison(text: &str) -> bool {
@@ -581,5 +663,91 @@ mod tests {
         ] {
             assert!(!self_comparison(text), "{text}");
         }
+    }
+
+    #[test]
+    fn an_approved_repair_may_replace_a_removed_assertion_one_for_one() {
+        let path = "tests/acceptance/001-good/ac-1.spec.ts";
+        let lines = [
+            line(
+                path,
+                5,
+                "expect(result.stderr).toContain(\"hello\");",
+                false,
+            ),
+            line(path, 5, "expect(result.stdout).toContain(\"hello\");", true),
+        ];
+        let approved = BTreeSet::from([path.to_owned()]);
+        assert!(
+            scan_with_repairs(&config(), &lines, &approved)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_approved_repair_still_flags_net_removals_vacuous_swaps_and_skip_markers() {
+        let path = "tests/acceptance/001-good/ac-1.spec.ts";
+        let approved = BTreeSet::from([path.to_owned()]);
+
+        let net_removal = [
+            line(
+                path,
+                5,
+                "expect(result.stderr).toContain(\"hello\");",
+                false,
+            ),
+            line(path, 6, "expect(result.status).toBe(0);", false),
+            line(path, 5, "expect(result.stdout).toContain(\"hello\");", true),
+        ];
+        let hits = scan_with_repairs(&config(), &net_removal, &approved).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(hits[0].removed);
+        assert_eq!(hits[0].rule, "weakened-assertion");
+
+        let vacuous_swap = [
+            line(
+                path,
+                5,
+                "expect(result.stderr).toContain(\"hello\");",
+                false,
+            ),
+            line(path, 5, "expect(true).toBe(true);", true),
+        ];
+        let rules: Vec<_> = scan_with_repairs(&config(), &vacuous_swap, &approved)
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.rule)
+            .collect();
+        assert_eq!(rules, ["trivial-assertion", "weakened-assertion"]);
+
+        let marker = concat!("test.", "skip(\"@AC-1 x\", async () => {");
+        let skip_added = [line(path, 4, marker, true)];
+        let hits = scan_with_repairs(&config(), &skip_added, &approved).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].rule, "skip-marker");
+    }
+
+    #[test]
+    fn an_approved_repair_does_not_authorize_other_files() {
+        let approved = BTreeSet::from(["tests/acceptance/001-good/ac-1.spec.ts".to_owned()]);
+        let lines = [
+            line(
+                "tests/acceptance/001-good/ac-2.spec.ts",
+                5,
+                "expect(result.stderr).toContain(\"hello\");",
+                false,
+            ),
+            line(
+                "tests/acceptance/001-good/ac-2.spec.ts",
+                5,
+                "expect(result.stdout).toContain(\"hello\");",
+                true,
+            ),
+        ];
+        let hits = scan_with_repairs(&config(), &lines, &approved).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(hits[0].removed);
+        assert_eq!(hits[0].rule, "weakened-assertion");
     }
 }

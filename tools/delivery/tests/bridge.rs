@@ -6,6 +6,7 @@ use aperture_delivery::acceptance;
 use aperture_delivery::check::{self, Checker};
 use aperture_delivery::lock::{self, Lock, LockedTest, Retired};
 use aperture_delivery::repo::{Repo, SpecDir};
+use aperture_delivery::spec::SpecDoc;
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -92,6 +93,44 @@ fn bridge_ignores_template_substitution_tags_and_resolves_constant_titles() {
                 "@AC-5 ${dynamicFlag ? \"a\" : \"b\"}".into(),
                 vec!["@AC-5".into()],
             ),
+        ]
+    );
+}
+
+#[test]
+fn bridge_masks_shadowed_bindings_in_for_and_catch_scopes() {
+    let dir = tempfile::tempdir().unwrap();
+    let test_dir = dir.path().join("tests/acceptance/001-good");
+    std::fs::create_dir_all(&test_dir).unwrap();
+    let text = concat!(
+        "const title = \"@AC-1\";\n",
+        "const kept = \"@AC-9\";\n",
+        "for (let title = \"@AC-2\", i = 0; i < 1; i++) {\n",
+        "  test(title, async () => {});\n",
+        "  test(kept, async () => {});\n",
+        "}\n",
+        "try {\n",
+        "  throw new Error();\n",
+        "} catch (title) {\n",
+        "  test(title, async () => {});\n",
+        "  test(kept, async () => {});\n",
+        "}\n",
+        "test(title, async () => {});\n",
+    );
+    std::fs::write(test_dir.join("scopes.spec.ts"), text).unwrap();
+
+    let repo = repo_with_tooling(dir.path());
+    let spec = SpecDir::parse("001-good").unwrap();
+    let cases = acceptance::cases(&repo, &spec).unwrap();
+    let tags: Vec<Vec<String>> = cases.into_iter().map(|case| case.tags).collect();
+    assert_eq!(
+        tags,
+        vec![
+            Vec::<String>::new(),
+            vec!["@AC-9".to_owned()],
+            Vec::<String>::new(),
+            vec!["@AC-9".to_owned()],
+            vec!["@AC-1".to_owned()],
         ]
     );
 }
@@ -278,6 +317,16 @@ fn suite_matches_rust_heading_fence_grammar_and_validates_lock_shape() {
     .write(&repo, &SpecDir::parse("002-b").unwrap())
     .unwrap();
 
+    let spec_a_doc = SpecDoc::load(&repo, &SpecDir::parse("001-a").unwrap()).unwrap();
+    let spec_b_doc = SpecDoc::load(&repo, &SpecDir::parse("002-b").unwrap()).unwrap();
+    assert!(spec_a_doc.scenario("@AC-1").is_some());
+    assert!(spec_b_doc.scenario("@AC-1").is_some());
+    assert_eq!(spec_b_doc.supersedes.len(), 1);
+    let sup = &spec_b_doc.supersedes[0];
+    assert_eq!(sup.spec, "001-a");
+    assert_eq!(sup.tag, "@AC-1");
+    assert_eq!(sup.replaced_by.as_deref(), Some("@AC-1"));
+
     let suite = workspace_root().join("tests/acceptance/_harness/suite.ts");
     let output = Command::new("node")
         .arg("--input-type=module")
@@ -295,8 +344,12 @@ fn suite_matches_rust_heading_fence_grammar_and_validates_lock_shape() {
     let retired: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let arr = retired.as_array().unwrap();
     assert_eq!(arr.len(), 1, "{retired}");
-    assert_eq!(arr[0]["file"], "001-a/ac-1.spec.ts");
-    assert_eq!(arr[0]["tag"], "@AC-1");
+    assert_eq!(arr[0]["file"], format!("{}/ac-1.spec.ts", sup.spec));
+    assert_eq!(arr[0]["tag"], sup.tag);
+    assert_eq!(
+        arr[0]["terminalReplacement"]["tag"],
+        sup.replaced_by.as_deref().unwrap()
+    );
 }
 
 #[test]
@@ -460,4 +513,213 @@ fn suite_ends_quoted_fences_and_ignores_multiline_html_comments() {
     assert_eq!(arr.len(), 1, "{retired}");
     assert_eq!(arr[0]["file"], "005-e/ac-1.spec.ts");
     assert_eq!(arr[0]["tag"], "@AC-1");
+}
+
+#[test]
+fn bridge_and_suite_resolve_const_and_concat_titles_with_shadowing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for spec in ["001-old", "002-new"] {
+        std::fs::create_dir_all(root.join(format!("specs/{spec}"))).unwrap();
+        std::fs::create_dir_all(root.join(format!("tests/acceptance/{spec}"))).unwrap();
+        std::fs::write(root.join(format!("specs/{spec}/verification.md")), "pass\n").unwrap();
+    }
+
+    let write_test = |rel: &str, body: &str| {
+        std::fs::write(root.join(rel), body).unwrap();
+        lock::sha256(&root.join(rel)).unwrap()
+    };
+
+    let f1 = "tests/acceptance/001-old/ac-1.spec.ts";
+    let f2 = "tests/acceptance/001-old/ac-2.spec.ts";
+    let f3 = "tests/acceptance/001-old/ac-3.spec.ts";
+    let f4 = "tests/acceptance/001-old/ac-4.spec.ts";
+    let f5 = "tests/acceptance/001-old/ac-5.spec.ts";
+    let rep = "tests/acceptance/002-new/ac-1.spec.ts";
+
+    let s1 = write_test(
+        f1,
+        "const title = \"@AC-1 const title\";\ntest(title, async () => {});\n",
+    );
+    let s2 = write_test(
+        f2,
+        "const tag = \"@AC-2\";\nconst suite = \"grp\";\ntest.describe(suite, () => {\n  test(tag + \" concat\", async () => {});\n});\n",
+    );
+    let s3 = write_test(
+        f3,
+        "let mutable = \"@AC-3 mutable\";\ntest(mutable, async () => {});\n",
+    );
+    let s4 = write_test(
+        f4,
+        "const title = \"@AC-4 outer\";\nfor (let title = \"@AC-4 loop\", i = 0; i < 1; i++) {\n  test(title, async () => {});\n}\n",
+    );
+    let s5 = write_test(
+        f5,
+        "let dyn = \"x\";\ntest(\"@AC-5\" + dyn, async () => {});\n",
+    );
+    let s_rep = write_test(
+        rep,
+        "const repTag = \"@AC-1\";\ntest(repTag + \" replacement\", async () => {});\n",
+    );
+
+    std::fs::write(
+        root.join("specs/001-old/spec.md"),
+        "# 001\n\n## Scenarios\n\n```gherkin\n@AC-1 @persona-developer\nScenario: one\n@AC-2 @persona-developer\nScenario: two\n@AC-3 @persona-developer\nScenario: three\n@AC-4 @persona-developer\nScenario: four\n@AC-5 @persona-developer\nScenario: five\n```\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("specs/002-new/spec.md"),
+        concat!(
+            "# 002\n\n## Supersedes\n\n",
+            "- `001-old @AC-1`. Replaced by `@AC-1`.\n",
+            "- `001-old @AC-2`. Replaced by `@AC-1`.\n",
+            "- `001-old @AC-3`. Replaced by `@AC-1`.\n",
+            "- `001-old @AC-4`. Replaced by `@AC-1`.\n",
+            "- `001-old @AC-5`. Replaced by `@AC-1`.\n\n",
+            "## Scenarios\n\n```gherkin\n@AC-1 @persona-developer\nScenario: rep\n```\n",
+        ),
+    )
+    .unwrap();
+
+    let repo = repo_with_tooling(root);
+    Lock {
+        version: 1,
+        spec: "001-old".into(),
+        base: "a".repeat(40),
+        runner: "@playwright/test 1.65.2".into(),
+        harness: BTreeMap::new(),
+        tests: vec![
+            LockedTest {
+                file: f1.into(),
+                scenario: "@AC-1".into(),
+                sha256: s1.clone(),
+            },
+            LockedTest {
+                file: f2.into(),
+                scenario: "@AC-2".into(),
+                sha256: s2.clone(),
+            },
+            LockedTest {
+                file: f3.into(),
+                scenario: "@AC-3".into(),
+                sha256: s3.clone(),
+            },
+            LockedTest {
+                file: f4.into(),
+                scenario: "@AC-4".into(),
+                sha256: s4.clone(),
+            },
+            LockedTest {
+                file: f5.into(),
+                scenario: "@AC-5".into(),
+                sha256: s5.clone(),
+            },
+        ],
+        retires: vec![],
+        support: BTreeMap::new(),
+    }
+    .write(&repo, &SpecDir::parse("001-old").unwrap())
+    .unwrap();
+
+    Lock {
+        version: 1,
+        spec: "002-new".into(),
+        base: "a".repeat(40),
+        runner: "@playwright/test 1.65.2".into(),
+        harness: BTreeMap::new(),
+        tests: vec![LockedTest {
+            file: rep.into(),
+            scenario: "@AC-1".into(),
+            sha256: s_rep,
+        }],
+        retires: vec![
+            Retired {
+                scenario: "001-old @AC-1".into(),
+                file: f1.into(),
+                sha256: s1,
+                replacement: Some(rep.into()),
+            },
+            Retired {
+                scenario: "001-old @AC-2".into(),
+                file: f2.into(),
+                sha256: s2,
+                replacement: Some(rep.into()),
+            },
+            Retired {
+                scenario: "001-old @AC-3".into(),
+                file: f3.into(),
+                sha256: s3,
+                replacement: Some(rep.into()),
+            },
+            Retired {
+                scenario: "001-old @AC-4".into(),
+                file: f4.into(),
+                sha256: s4,
+                replacement: Some(rep.into()),
+            },
+            Retired {
+                scenario: "001-old @AC-5".into(),
+                file: f5.into(),
+                sha256: s5,
+                replacement: Some(rep.into()),
+            },
+        ],
+        support: BTreeMap::new(),
+    }
+    .write(&repo, &SpecDir::parse("002-new").unwrap())
+    .unwrap();
+
+    let old_cases = acceptance::cases(&repo, &SpecDir::parse("001-old").unwrap()).unwrap();
+    let old_tags: Vec<(&str, Vec<&str>)> = old_cases
+        .iter()
+        .map(|case| {
+            (
+                case.file.as_str(),
+                case.tags.iter().map(String::as_str).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        old_tags,
+        vec![
+            (f1, vec!["@AC-1"]),
+            (f2, vec!["@AC-2"]),
+            (f3, vec![]),
+            (f4, vec![]),
+            (f5, vec![]),
+        ]
+    );
+    let new_cases = acceptance::cases(&repo, &SpecDir::parse("002-new").unwrap()).unwrap();
+    assert_eq!(new_cases.len(), 1);
+    assert_eq!(new_cases[0].tags, vec!["@AC-1"]);
+
+    let suite = workspace_root().join("tests/acceptance/_harness/suite.ts");
+    let output = Command::new("node")
+        .arg("--input-type=module")
+        .arg("-e")
+        .arg("import { pathToFileURL } from 'node:url'; const m = await import(pathToFileURL(process.argv[1]).href); console.log(JSON.stringify(m.retiredCases(process.argv[2])));")
+        .arg(&suite)
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let retired: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let arr = retired.as_array().unwrap();
+    assert_eq!(arr.len(), 2, "{retired}");
+    assert_eq!(arr[0]["file"], "001-old/ac-1.spec.ts");
+    assert_eq!(arr[0]["tag"], "@AC-1");
+    assert_eq!(
+        arr[0]["titlePathChunks"],
+        serde_json::json!([["@AC-1 const title"]])
+    );
+    assert_eq!(arr[1]["file"], "001-old/ac-2.spec.ts");
+    assert_eq!(arr[1]["tag"], "@AC-2");
+    assert_eq!(
+        arr[1]["titlePathChunks"],
+        serde_json::json!([["grp"], ["@AC-2 concat"]])
+    );
 }
