@@ -165,8 +165,6 @@ pub fn plan_template(title: &str, headings: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
 
     #[test]
@@ -202,13 +200,12 @@ mod tests {
     fn test_repo() -> (TempDir, Repo) {
         let temp = TempDir::new().unwrap();
         std::fs::create_dir_all(temp.path().join(SPECS)).unwrap();
-        let tooling = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .to_path_buf();
-        let repo = Repo::new(temp.path().to_path_buf(), Some(tooling));
+        crate::error::write(
+            &temp.path().join(crate::rules::REVIEW_RULES),
+            "spec_layout:\n  spec_headings:\n    - Outcome\n    - Risk tier\n    - Scenarios\n  plan_headings:\n    - What enters\n    - Order of work\nscenario_tags: []\nobservable: []\nbanned_phrases: []\nrisk_rules: []\nanti_cheat:\n  code_extensions: []\n  test_paths: []\n  rules: []\n",
+        )
+        .unwrap();
+        let repo = Repo::new(temp.path().to_path_buf(), None);
         (temp, repo)
     }
 
