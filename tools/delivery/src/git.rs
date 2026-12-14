@@ -78,8 +78,30 @@ pub fn trusted_base(root: &Path, base: Option<&str>) -> Result<Option<String>> {
     ))
 }
 
-pub fn is_shallow(root: &Path) -> bool {
-    run(root, &["rev-parse", "--is-shallow-repository"]).is_ok_and(|output| output.trim() == "true")
+pub fn is_shallow(root: &Path) -> Result<bool> {
+    Ok(run(root, &["rev-parse", "--is-shallow-repository"])?.trim() == "true")
+}
+
+pub fn base_locked_specs(root: &Path, base: &str) -> Result<Vec<String>> {
+    let output = run(
+        root,
+        &["ls-tree", "-r", "--name-only", "-z", base, "--", "specs"],
+    )?;
+    let mut specs = Vec::new();
+    for path in nul_paths(&output) {
+        let mut parts = path.split('/');
+        if parts.next() == Some("specs")
+            && let Some(folder) = parts.next()
+            && parts.next() == Some("acceptance.lock")
+            && parts.next().is_none()
+            && crate::repo::SpecDir::parse(folder).is_some()
+            && !specs.iter().any(|existing| existing == folder)
+        {
+            specs.push(folder.to_owned());
+        }
+    }
+    specs.sort();
+    Ok(specs)
 }
 
 pub fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> bool {

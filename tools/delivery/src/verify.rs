@@ -585,6 +585,18 @@ fn red_proof(
                     )
                     .with_evidence(reasons)
             }
+            crate::red::ReuseDecision::Unverifiable { reasons } => {
+                Entry::new(RED, Route::Test, rerun(rerun_base))
+                    .measured(
+                        Status::Fail,
+                        format!(
+                            "cannot verify RED reuse ({} inspection errors)",
+                            reasons.len()
+                        ),
+                        "every test RED at its lock's base",
+                    )
+                    .with_evidence(reasons)
+            }
         },
     )
 }

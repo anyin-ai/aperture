@@ -740,6 +740,88 @@ pub enum ReuseDecision {
     NeedsFresh {
         reasons: Vec<String>,
     },
+    Unverifiable {
+        reasons: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedSelection {
+    pub needs_fresh: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+pub fn select_for_ci(repo: &Repo, trusted_base: &str) -> Result<RedSelection> {
+    let base_locked = git::base_locked_specs(&repo.root, trusted_base)?;
+    let candidate_specs = repo.specs()?;
+    let candidate_names: BTreeSet<&str> = candidate_specs
+        .iter()
+        .map(|spec| spec.name.as_str())
+        .collect();
+    for locked_name in &base_locked {
+        if check::UNLOCKED_SPECS.contains(&locked_name.as_str()) {
+            continue;
+        }
+        if !candidate_names.contains(locked_name.as_str()) {
+            return Err(Error::new(format!(
+                "previously locked spec {locked_name} (specs/{locked_name}/acceptance.lock at base {}) was deleted from the candidate; locked specs cannot be silently removed",
+                short_sha(trusted_base)
+            )));
+        }
+    }
+
+    let mut needs_fresh = Vec::new();
+    let mut notes = Vec::new();
+    for dir in candidate_specs {
+        if crate::role::BOOTSTRAP_SPECS.contains(&dir.name.as_str()) {
+            let state = repo.state(&dir);
+            let has_tests = !acceptance::files(repo, &dir)?.is_empty();
+            match Lock::load(repo, &dir) {
+                Ok(None) if check::requires_lock(&dir, state, has_tests, repo.is_isolated()) => {
+                    return Err(Error::new(format!(
+                        "{} is missing for bootstrap spec {}",
+                        dir.lock(),
+                        dir.name
+                    )));
+                }
+                Err(error) => return Err(error),
+                Ok(_) => {
+                    notes.push(format!(
+                        "Spec {} is a bootstrap spec exempt from the RED gate (ADR 0009).",
+                        dir.name
+                    ));
+                    continue;
+                }
+            }
+        }
+        match assess_reuse(repo, &dir, Some(trusted_base), None)? {
+            ReuseDecision::NotNeeded => {
+                notes.push(format!("Spec {} needs no RED proof yet.", dir.name));
+            }
+            ReuseDecision::Reusable { .. } => {
+                notes.push(format!(
+                    "Spec {} reuses prior RED proof (trusted ancestry at merge base {trusted_base}, relevant inputs unchanged).",
+                    dir.name
+                ));
+            }
+            ReuseDecision::MissingRequired { reasons } | ReuseDecision::NeedsFresh { reasons } => {
+                notes.push(format!(
+                    "Spec {} requires fresh RED proof: {}",
+                    dir.name,
+                    reasons.join("; ")
+                ));
+                needs_fresh.push(dir.name);
+            }
+            ReuseDecision::Unverifiable { reasons } => {
+                return Err(Error::new(format!(
+                    "cannot verify RED reuse for spec {}: {}",
+                    dir.name,
+                    reasons.join("; ")
+                )));
+            }
+        }
+    }
+    Ok(RedSelection { needs_fresh, notes })
 }
 
 pub fn assess_reuse(
@@ -767,26 +849,33 @@ pub fn assess_reuse(
             });
         }
         Err(error) => {
-            return Ok(ReuseDecision::NeedsFresh {
+            return Ok(ReuseDecision::Unverifiable {
                 reasons: vec![error.to_string()],
             });
         }
     };
 
+    let mut unverifiable = Vec::new();
     let mut reasons = Vec::new();
     let Some(base) = trusted_base else {
-        reasons.push(
+        unverifiable.push(
             "no explicit --base and neither origin/main nor main exists; cannot establish trusted RED ancestry"
                 .to_owned(),
         );
-        return Ok(ReuseDecision::NeedsFresh { reasons });
+        return Ok(ReuseDecision::Unverifiable {
+            reasons: unverifiable,
+        });
     };
 
-    if git::is_shallow(&repo.root) {
-        reasons.push(
+    match git::is_shallow(&repo.root) {
+        Ok(true) => reasons.push(
             "shallow Git repository cannot verify trusted RED ancestry and unchanged relevant inputs"
                 .to_owned(),
-        );
+        ),
+        Ok(false) => {}
+        Err(error) => unverifiable.push(format!(
+            "cannot verify repository depth for RED reuse: {error}"
+        )),
     }
     if !lock_on_base {
         reasons.push(format!(
@@ -805,7 +894,15 @@ pub fn assess_reuse(
         ));
     }
 
-    let dirty = git::dirty_paths(&repo.root).unwrap_or_default();
+    let dirty = match git::dirty_paths(&repo.root) {
+        Ok(paths) => Some(paths),
+        Err(error) => {
+            unverifiable.push(format!(
+                "cannot inspect working-tree changes for RED reuse: {error}"
+            ));
+            None
+        }
+    };
     if lock_on_base {
         match git::last_commit_touching(&repo.root, base, &spec.lock()) {
             Ok(Some(lock_commit)) => {
@@ -833,7 +930,7 @@ pub fn assess_reuse(
                                 ));
                             }
                         }
-                        Err(error) => reasons.push(format!(
+                        Err(error) => unverifiable.push(format!(
                             "cannot check relevant RED inputs between {} and {}: {error}",
                             short_sha(&lock.base),
                             short_sha(&lock_commit)
@@ -842,9 +939,11 @@ pub fn assess_reuse(
                 }
                 match git::diff_paths_between(&repo.root, &lock_commit, "HEAD") {
                     Ok(mut changed) => {
-                        for path in &dirty {
-                            if !changed.contains(path) {
-                                changed.push(path.clone());
+                        if let Some(dirty) = &dirty {
+                            for path in dirty {
+                                if !changed.contains(path) {
+                                    changed.push(path.clone());
+                                }
                             }
                         }
                         let relevant: Vec<String> = changed
@@ -859,18 +958,18 @@ pub fn assess_reuse(
                             ));
                         }
                     }
-                    Err(error) => reasons.push(format!(
+                    Err(error) => unverifiable.push(format!(
                         "cannot check relevant RED inputs since {}: {error}",
                         short_sha(&lock_commit)
                     )),
                 }
             }
-            Ok(None) => reasons.push(format!(
+            Ok(None) => unverifiable.push(format!(
                 "cannot find the commit introducing {} in base {}",
                 spec.lock(),
                 short_sha(base)
             )),
-            Err(error) => reasons.push(format!(
+            Err(error) => unverifiable.push(format!(
                 "cannot inspect history for {} in base {}: {error}",
                 spec.lock(),
                 short_sha(base)
@@ -879,9 +978,11 @@ pub fn assess_reuse(
     } else {
         match git::diff_paths_between(&repo.root, base, "HEAD") {
             Ok(mut changed) => {
-                for path in &dirty {
-                    if !changed.contains(path) {
-                        changed.push(path.clone());
+                if let Some(dirty) = &dirty {
+                    for path in dirty {
+                        if !changed.contains(path) {
+                            changed.push(path.clone());
+                        }
                     }
                 }
                 let relevant: Vec<String> = changed
@@ -896,7 +997,7 @@ pub fn assess_reuse(
                     ));
                 }
             }
-            Err(error) => reasons.push(format!(
+            Err(error) => unverifiable.push(format!(
                 "cannot check changed RED inputs against {base}: {error}"
             )),
         }
@@ -921,12 +1022,16 @@ pub fn assess_reuse(
             installed, lock.runner
         )),
         Ok(_) => {}
-        Err(error) => reasons.push(format!(
+        Err(error) => unverifiable.push(format!(
             "cannot verify installed runner against lock: {error}"
         )),
     }
 
-    if reasons.is_empty() {
+    if !unverifiable.is_empty() {
+        Ok(ReuseDecision::Unverifiable {
+            reasons: unverifiable,
+        })
+    } else if reasons.is_empty() {
         Ok(ReuseDecision::Reusable {
             base: lock.base,
             runner: lock.runner,
@@ -941,7 +1046,7 @@ fn base_advance_allowed(repo: &Repo, spec: &SpecDir, committed: &Lock, proven_ba
     if committed.base == proven_base {
         return true;
     }
-    if git::is_shallow(&repo.root)
+    if !matches!(git::is_shallow(&repo.root), Ok(false))
         || !is_commit_sha(&committed.base)
         || !git::is_ancestor(&repo.root, &committed.base, proven_base)
     {

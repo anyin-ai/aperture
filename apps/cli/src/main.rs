@@ -70,6 +70,12 @@ enum Dev {
     #[cfg(feature = "development")]
     #[command(about = "Check that the tools the delivery checks need are installed and running")]
     Doctor,
+    #[cfg(feature = "development")]
+    #[command(hide = true, name = "_ci-red-select")]
+    CiRedSelect {
+        #[arg(long, value_name = "REF")]
+        base: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -152,6 +158,11 @@ fn main() -> ExitCode {
         ),
         #[cfg(feature = "development")]
         Dev::Doctor => development::run(development::Command::Doctor, &settings.delivery.tooling),
+        #[cfg(feature = "development")]
+        Dev::CiRedSelect { base } => development::run(
+            development::Command::CiRedSelect { base },
+            &settings.delivery.tooling,
+        ),
     }
 }
 

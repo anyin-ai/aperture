@@ -138,9 +138,9 @@ jobs:
               "${grader[@]}" dev verify dependencies
               ;;
             red-proof)
-              specs=$("${grader[@]}" dev spec lock --all --check --base "$MERGE_BASE" --needs-fresh)
+              specs=$("${grader[@]}" dev _ci-red-select --base "$MERGE_BASE")
               if [ -z "$specs" ]; then
-                echo "All specs qualify for RED reuse (trusted ancestry and unchanged relevant inputs) or need no lock yet."
+                echo "All specs qualify for RED reuse (trusted ancestry and unchanged relevant inputs), are bootstrap-exempt, or need no lock yet."
                 exit 0
               fi
               pnpm --config.ignore-pnpmfile=true --config.manage-package-manager-versions=false --dir tests/acceptance exec playwright install --with-deps chromium
@@ -149,12 +149,7 @@ jobs:
                 if "${grader[@]}" dev spec lock "$spec" --base "$MERGE_BASE" --check; then
                   continue
                 fi
-                case "$spec" in
-                  000-boot | 001-delivery-tooling)
-                    echo "::warning::$spec is a bootstrap spec, which has no RED gate (ADR 0009)."
-                    ;;
-                  *) failed=1 ;;
-                esac
+                failed=1
               done
               exit "$failed"
               ;;
