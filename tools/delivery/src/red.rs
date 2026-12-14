@@ -894,26 +894,39 @@ impl ProofCompose {
 
     fn probe_labeled_resources(&self, docker: &Path) -> Result<bool> {
         let filter = format!("label=com.docker.compose.project={}", self.project);
+        let mut first_error = None;
         for args in [
             &["ps", "-a", "-q", "--filter", filter.as_str()][..],
             &["network", "ls", "-q", "--filter", filter.as_str()][..],
             &["volume", "ls", "-q", "--filter", filter.as_str()][..],
         ] {
-            let output = Command::new(docker).args(args).output().map_err(|error| {
-                Error::new(format!(
-                    "cannot inspect Docker resources for RED proof Compose project {}: {error}",
-                    self.project
-                ))
-            })?;
+            let output = match Command::new(docker).args(args).output() {
+                Ok(output) => output,
+                Err(error) => {
+                    first_error.get_or_insert_with(|| {
+                        Error::new(format!(
+                            "cannot inspect Docker resources for RED proof Compose project {}: {error}",
+                            self.project
+                        ))
+                    });
+                    continue;
+                }
+            };
             if !output.status.success() {
-                return Err(Error::new(format!(
-                    "failed to inspect Docker resources for RED proof Compose project {} ({})",
-                    self.project, output.status
-                )));
+                first_error.get_or_insert_with(|| {
+                    Error::new(format!(
+                        "failed to inspect Docker resources for RED proof Compose project {} ({})",
+                        self.project, output.status
+                    ))
+                });
+                continue;
             }
             if !String::from_utf8_lossy(&output.stdout).trim().is_empty() {
                 return Ok(true);
             }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
         }
         Ok(false)
     }
@@ -3749,6 +3762,57 @@ mod tests {
         unavailable_before.cleanup_with(missing).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn proof_compose_continues_probing_after_partial_query_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let make_fake_docker = |name: &str, body: &str| -> (PathBuf, PathBuf) {
+            let log = dir.path().join(format!("{name}.log"));
+            let script = dir.path().join(format!("{name}.sh"));
+            let content = format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n{body}\n",
+                log.display()
+            );
+            std::fs::write(&script, content).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+            (script, log)
+        };
+
+        let (ok_empty, _) = make_fake_docker("ok-empty", "exit 0");
+        let (ps_fails_net_found, net_log) = make_fake_docker(
+            "ps-fails-net-found",
+            "if [ \"$1\" = \"ps\" ]; then exit 1; elif [ \"$1\" = \"network\" ]; then echo net-1; fi",
+        );
+        let (ps_fails_rest_empty, empty_log) = make_fake_docker(
+            "ps-fails-rest-empty",
+            "if [ \"$1\" = \"ps\" ]; then exit 1; fi",
+        );
+
+        let mut proof = ProofCompose::new(None, false).unwrap();
+        proof.record_before_probe(&ok_empty);
+        assert!(proof.docker_available_before);
+
+        proof.cleanup_with(&ps_fails_net_found).unwrap();
+        let net_calls = std::fs::read_to_string(&net_log).unwrap();
+        assert!(
+            net_calls.contains(&format!(
+                "compose -p {} down --volumes --remove-orphans",
+                proof.project
+            )),
+            "{net_calls}"
+        );
+
+        let err = proof
+            .cleanup_with(&ps_fails_rest_empty)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(&proof.project), "{err}");
+        let empty_calls = std::fs::read_to_string(&empty_log).unwrap();
+        assert!(!empty_calls.contains("compose "), "{empty_calls}");
+    }
+
     #[test]
     fn cross_check_outcomes_enforces_declared_outline_row_cardinality() {
         let scenarios = vec![
@@ -3911,12 +3975,13 @@ mod tests {
         std::fs::write(root.join("specs/007-red/spec.md"), "# Spec\n").unwrap();
 
         #[cfg(unix)]
-        {
+        let _outside = {
             let outside = tempfile::tempdir().unwrap();
             let secret = outside.path().join("secret.txt");
             std::fs::write(&secret, "do-not-copy\n").unwrap();
             std::os::unix::fs::symlink(&secret, root.join("docs/escape.txt")).unwrap();
-        }
+            outside
+        };
 
         let repo = Repo::new(root.to_path_buf(), None);
         let spec = SpecDir::parse("007-red").unwrap();
@@ -3943,7 +4008,12 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert!(!staged.root.join("docs/escape.txt").exists());
+            assert_eq!(
+                std::fs::symlink_metadata(staged.root.join("docs/escape.txt"))
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::NotFound
+            );
             let mode = std::fs::metadata(staged.root.join("AGENTS.md"))
                 .unwrap()
                 .permissions()

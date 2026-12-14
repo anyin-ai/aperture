@@ -41,7 +41,7 @@ struct Compiled<'a> {
 }
 
 impl Compiled<'_> {
-    fn matches(&self, path: &str, text: &str) -> bool {
+    fn matches(&self, path: &str, text: &str, masked_rust_line: Option<&str>) -> bool {
         let pattern_hit = match &self.unless {
             None => self.pattern.is_match(text),
             Some(unless) => self.pattern.find_iter(text).any(|found| {
@@ -53,7 +53,10 @@ impl Compiled<'_> {
         pattern_hit
             || (self.rule.id == SUPPRESSION_WITHOUT_REASON
                 && path_extension(path) == "rs"
-                && unreasoned_cfg_attr_allow(text))
+                && match masked_rust_line {
+                    Some(masked) => unreasoned_cfg_attr_allow_masked(masked),
+                    None => unreasoned_cfg_attr_allow(text),
+                })
     }
 }
 
@@ -71,27 +74,13 @@ fn has_regex_literals(path: &str) -> bool {
 }
 
 fn unreasoned_cfg_attr_allow(text: &str) -> bool {
+    unreasoned_cfg_attr_allow_masked(&mask_rust_source(text))
+}
+
+fn unreasoned_cfg_attr_allow_masked(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if let Some(end) = skip_rust_raw_string(bytes, i) {
-            i = end;
-            continue;
-        }
-        if bytes[i] == b'"' {
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' {
-                    i = (i + 2).min(bytes.len());
-                } else if bytes[i] == b'"' {
-                    i += 1;
-                    break;
-                } else {
-                    i += 1;
-                }
-            }
-            continue;
-        }
         if bytes[i] != b'#' {
             i += 1;
             continue;
@@ -136,6 +125,138 @@ fn unreasoned_cfg_attr_allow(text: &str) -> bool {
         i = text.len() - tail.len();
     }
     false
+}
+
+fn mask_rust_lines(source: &str) -> Vec<String> {
+    mask_rust_source(source)
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())
+        .collect()
+}
+
+fn mask_rust_source(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let push_masked = |out: &mut Vec<u8>, byte: u8| {
+        if byte == b'\n' || byte == b'\r' {
+            out.push(byte);
+        } else {
+            out.push(b' ');
+        }
+    };
+    while i < bytes.len() {
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                push_masked(&mut out, bytes[i]);
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let mut depth = 1usize;
+            push_masked(&mut out, bytes[i]);
+            push_masked(&mut out, bytes[i + 1]);
+            i += 2;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    push_masked(&mut out, bytes[i]);
+                    push_masked(&mut out, bytes[i + 1]);
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    push_masked(&mut out, bytes[i]);
+                    push_masked(&mut out, bytes[i + 1]);
+                    i += 2;
+                } else {
+                    push_masked(&mut out, bytes[i]);
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if let Some(end) = skip_rust_raw_string(bytes, i) {
+            for &byte in &bytes[i..end] {
+                push_masked(&mut out, byte);
+            }
+            i = end;
+            continue;
+        }
+        let is_prefixed_string = (bytes[i] == b'b' || bytes[i] == b'c')
+            && bytes.get(i + 1) == Some(&b'"')
+            && !(i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'));
+        if bytes[i] == b'"' || is_prefixed_string {
+            if is_prefixed_string {
+                push_masked(&mut out, bytes[i]);
+                i += 1;
+            }
+            push_masked(&mut out, bytes[i]);
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    push_masked(&mut out, bytes[i]);
+                    i += 1;
+                    if i < bytes.len() {
+                        push_masked(&mut out, bytes[i]);
+                        i += 1;
+                    }
+                } else if bytes[i] == b'"' {
+                    push_masked(&mut out, bytes[i]);
+                    i += 1;
+                    break;
+                } else {
+                    push_masked(&mut out, bytes[i]);
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if let Some(end) = skip_rust_char_literal(source, i) {
+            for &byte in &bytes[i..end] {
+                push_masked(&mut out, byte);
+            }
+            i = end;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).expect("masked Rust source preserves UTF-8")
+}
+
+fn skip_rust_char_literal(source: &str, start: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let quote_pos = match bytes[start] {
+        b'\'' => start,
+        b'b' if bytes.get(start + 1) == Some(&b'\'')
+            && !(start > 0
+                && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_')) =>
+        {
+            start + 1
+        }
+        _ => return None,
+    };
+    let rest = &source[quote_pos + 1..];
+    if let Some(after_slash) = rest.strip_prefix('\\') {
+        let escaped = after_slash.chars().next()?;
+        if escaped == '\n' || escaped == '\r' {
+            return None;
+        }
+        let mut pos = quote_pos + 2 + escaped.len_utf8();
+        while pos < bytes.len() && bytes[pos] != b'\n' && bytes[pos] != b'\r' {
+            if bytes[pos] == b'\'' {
+                return Some(pos + 1);
+            }
+            pos += 1;
+        }
+        return None;
+    }
+    let ch = rest.chars().next()?;
+    if ch != '\'' && ch != '\n' && ch != '\r' && rest[ch.len_utf8()..].starts_with('\'') {
+        return Some(quote_pos + 1 + ch.len_utf8() + 1);
+    }
+    None
 }
 
 fn skip_rust_raw_string(bytes: &[u8], start: usize) -> Option<usize> {
@@ -190,9 +311,34 @@ fn has_rust_reason(args: &str) -> bool {
 
 pub fn run(repo: &Repo, base: &str) -> Result<Vec<Hit>> {
     let rules = ReviewRules::load(&repo.tooling)?;
-    let lines = git::diff_lines(&repo.root, base)?;
+    let head = git::resolve(&repo.root, "HEAD")?;
+    let lines = git::diff_lines_between(&repo.root, base, &head)?;
     let repaired = approved_repairs(repo, base, &lines)?;
-    scan_with_repairs(&rules.anti_cheat, &lines, &repaired)
+    let rust_masked = masked_rust_head_lines(repo, &head, &lines)?;
+    scan_with_context(&rules.anti_cheat, &lines, &repaired, &rust_masked)
+}
+
+fn masked_rust_head_lines(
+    repo: &Repo,
+    head: &str,
+    lines: &[DiffLine],
+) -> Result<BTreeMap<String, Vec<String>>> {
+    let mut paths: BTreeSet<&str> = BTreeSet::new();
+    for line in lines {
+        if line.added && path_extension(&line.path) == "rs" {
+            paths.insert(line.path.as_str());
+        }
+    }
+    let mut masked = BTreeMap::new();
+    for path in paths {
+        let source = git::show_file(&repo.root, head, path)?.ok_or_else(|| {
+            Error::new(format!(
+                "cannot read committed Rust source {path} at {head}"
+            ))
+        })?;
+        masked.insert(path.to_owned(), mask_rust_lines(&source));
+    }
+    Ok(masked)
 }
 
 pub fn scan(config: &AntiCheat, lines: &[DiffLine]) -> Result<Vec<Hit>> {
@@ -203,6 +349,15 @@ fn scan_with_repairs(
     config: &AntiCheat,
     lines: &[DiffLine],
     approved_repairs: &BTreeSet<String>,
+) -> Result<Vec<Hit>> {
+    scan_with_context(config, lines, approved_repairs, &BTreeMap::new())
+}
+
+fn scan_with_context(
+    config: &AntiCheat,
+    lines: &[DiffLine],
+    approved_repairs: &BTreeSet<String>,
+    rust_masked: &BTreeMap<String, Vec<String>>,
 ) -> Result<Vec<Hit>> {
     let tests = Globs::new(&config.test_paths)?;
     let ignored = Globs::new(&config.ignore_paths)?;
@@ -229,12 +384,21 @@ fn scan_with_repairs(
                 && !ignored.matches(&line.path)
         })
         .collect();
+    let masked_rust_line = |line: &DiffLine| -> Option<&str> {
+        if !line.added || path_extension(&line.path) != "rs" {
+            return None;
+        }
+        rust_masked
+            .get(&line.path)
+            .and_then(|file_lines| line.line.checked_sub(1).and_then(|idx| file_lines.get(idx)))
+            .map(String::as_str)
+    };
     let is_test = |line: &DiffLine| tests.matches(&line.path);
     let flagged = |line: &DiffLine| {
         rules.iter().any(|other| {
             other.rule.lines == LineKind::Added
                 && other.rule.applies_to != Scope::Product
-                && other.matches(&line.path, &line.text)
+                && other.matches(&line.path, &line.text, masked_rust_line(line))
         })
     };
     let vacuous = |line: &DiffLine| {
@@ -263,7 +427,8 @@ fn scan_with_repairs(
             Scope::Test => tests.matches(&line.path),
             Scope::Product => !tests.matches(&line.path),
         };
-        let matches = |line: &DiffLine| compiled.matches(&line.path, &line.text);
+        let matches =
+            |line: &DiffLine| compiled.matches(&line.path, &line.text, masked_rust_line(line));
         match rule.lines {
             LineKind::Added => {
                 for line in relevant
@@ -1138,6 +1303,55 @@ mod tests {
                     SELF_COMPARISON.to_owned()
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn conditional_rust_allows_ignore_multiline_literal_context_and_report_real_code() {
+        let attr = concat!("#[", "cfg_attr(test, allow(dead_code))]");
+        let source =
+            format!("let fixture = r#\"\n{attr}\n\"#;\n/*\n{attr}\n*/\n{attr}\nfn demo() {{}}\n");
+        let rust_masked = BTreeMap::from([("src/a.rs".to_owned(), mask_rust_lines(&source))]);
+        let lines = [
+            line("src/a.rs", 2, attr, true),
+            line("src/a.rs", 5, attr, true),
+            line("src/a.rs", 7, attr, true),
+        ];
+        let hits = scan_with_context(&config(), &lines, &BTreeSet::new(), &rust_masked).unwrap();
+        let found: Vec<_> = hits
+            .iter()
+            .map(|hit| (hit.line, hit.rule.as_str()))
+            .collect();
+        assert_eq!(found, [(7, SUPPRESSION_WITHOUT_REASON)]);
+    }
+
+    #[test]
+    fn conditional_rust_allows_ignore_strings_inside_cfg_attr_while_flagging_real_allows() {
+        let doc_only = concat!(
+            "#[",
+            "cfg_attr(test, doc = \"allow(dead_code)\")] fn demo() {}"
+        );
+        let doc_raw = concat!(
+            "#[",
+            "cfg_attr(test, doc = r#\"allow(dead_code)\"#)] fn demo() {}"
+        );
+        let doc_and_real = concat!(
+            "#[",
+            "cfg_attr(test, doc = \"allow(dead_code)\", allow(unused))]"
+        );
+        let after_char_quote = concat!("let q = '\"'; #[", "cfg_attr(test, allow(dead_code))]");
+        let lines = [
+            line("src/a.rs", 1, doc_only, true),
+            line("src/b.rs", 1, doc_raw, true),
+            line("src/c.rs", 1, doc_and_real, true),
+            line("src/d.rs", 1, after_char_quote, true),
+        ];
+        let hits = scan(&config(), &lines).unwrap();
+        let paths: Vec<_> = hits.iter().map(|hit| hit.path.as_str()).collect();
+        assert_eq!(paths, ["src/c.rs", "src/d.rs"]);
+        assert!(
+            hits.iter()
+                .all(|hit| hit.rule == SUPPRESSION_WITHOUT_REASON)
         );
     }
 }

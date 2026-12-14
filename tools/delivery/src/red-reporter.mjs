@@ -266,7 +266,34 @@ function isSafeToStringRadix(arg) {
   return Number.isInteger(radix) && radix >= 2 && radix <= 36;
 }
 
+function parseNonNegativeIntegerLiteral(arg) {
+  const unwrapped = unwrapExpr(arg);
+  if (!unwrapped || !ts.isNumericLiteral(unwrapped)) {
+    return null;
+  }
+  const value = Number(unwrapped.text);
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function isSafeSliceCall(call) {
+  if (call.arguments.length === 0) {
+    return true;
+  }
+  if (call.arguments.length === 1) {
+    return parseNonNegativeIntegerLiteral(call.arguments[0]) !== null;
+  }
+  if (call.arguments.length === 2) {
+    const start = parseNonNegativeIntegerLiteral(call.arguments[0]);
+    const end = parseNonNegativeIntegerLiteral(call.arguments[1]);
+    return start !== null && end !== null && end > start;
+  }
+  return false;
+}
+
 function isSafeAliasAccessorCall(call, methodName) {
+  if (methodName === "slice") {
+    return isSafeSliceCall(call);
+  }
   if (!SAFE_ALIAS_ACCESSOR_METHODS.has(methodName)) {
     return false;
   }

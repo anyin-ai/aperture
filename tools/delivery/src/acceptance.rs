@@ -69,6 +69,26 @@ pub fn files(repo: &Repo, spec: &SpecDir) -> Result<Vec<String>> {
     Ok(found)
 }
 
+fn is_excluded_dir(name: &str) -> bool {
+    matches!(name, "fixtures" | "node_modules")
+}
+
+fn is_spec_file(name: &str) -> bool {
+    name.ends_with(".spec.ts")
+}
+
+fn is_eligible_path(file: &str) -> bool {
+    if file.is_empty() || file.contains('\\') || !is_spec_file(file) {
+        return false;
+    }
+    file.split('/').all(|component| {
+        !component.is_empty()
+            && component != "."
+            && component != ".."
+            && !is_excluded_dir(component)
+    })
+}
+
 fn walk(root: &Path, dir: &Path, found: &mut Vec<String>) -> Result<()> {
     let entries = std::fs::read_dir(dir).map_err(|error| Error::io(dir, &error))?;
     for entry in entries {
@@ -76,10 +96,10 @@ fn walk(root: &Path, dir: &Path, found: &mut Vec<String>) -> Result<()> {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if path.is_dir() {
-            if name != "fixtures" && name != "node_modules" {
+            if !is_excluded_dir(&name) {
                 walk(root, &path, found)?;
             }
-        } else if name.ends_with(".spec.ts") {
+        } else if is_spec_file(&name) {
             found.push(relative(root, &path));
         }
     }
@@ -95,13 +115,23 @@ pub fn relative(root: &Path, path: &Path) -> String {
 
 pub fn cases(repo: &Repo, spec: &SpecDir) -> Result<Vec<TestCase>> {
     let paths = files(repo, spec)?;
-    if paths.is_empty() {
-        return Ok(Vec::new());
+    cases_in_files(repo, &paths)
+}
+
+pub fn cases_in_files(repo: &Repo, files: &[String]) -> Result<Vec<TestCase>> {
+    let mut inputs = Vec::with_capacity(files.len());
+    for file in files {
+        if !is_eligible_path(file) {
+            continue;
+        }
+        let text = crate::error::read(&repo.path(file))?;
+        inputs.push(FileInput {
+            file: file.clone(),
+            text,
+        });
     }
-    let mut inputs = Vec::with_capacity(paths.len());
-    for file in paths {
-        let text = crate::error::read(&repo.path(&file))?;
-        inputs.push(FileInput { file, text });
+    if inputs.is_empty() {
+        return Ok(Vec::new());
     }
     parse_with_typescript(&repo.tooling, &inputs)
 }
@@ -348,6 +378,39 @@ mod tests {
     }
 
     #[test]
+    fn cases_in_files_enforces_walk_eligibility_and_propagates_read_errors() {
+        assert!(is_eligible_path("tests/acceptance/001-good/ac-1.spec.ts"));
+        assert!(is_eligible_path(
+            "tests/acceptance/001-good/nested/ac-1.spec.ts"
+        ));
+        assert!(is_eligible_path(
+            "tests/acceptance/001-fixtures/ac-1.spec.ts"
+        ));
+
+        let ineligible = [
+            "tests/acceptance/001-good/helper.ts",
+            "tests/acceptance/001-good/fixtures/ac-1.spec.ts",
+            "tests/acceptance/001-good/nested/node_modules/ac-1.spec.ts",
+            "tests/acceptance/001-good/./ac-1.spec.ts",
+            "tests/acceptance/001-good/../001-good/ac-1.spec.ts",
+            "tests/acceptance/001-good//ac-1.spec.ts",
+            "tests\\acceptance\\001-good\\ac-1.spec.ts",
+            "/tests/acceptance/001-good/ac-1.spec.ts",
+        ];
+        for path in ineligible {
+            assert!(!is_eligible_path(path), "expected ineligible: {path}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repo::new(dir.path().to_path_buf(), None);
+        let candidates: Vec<String> = ineligible.iter().map(|s| (*s).to_owned()).collect();
+        assert!(cases_in_files(&repo, &candidates).unwrap().is_empty());
+
+        let missing = vec!["tests/acceptance/001-good/missing.spec.ts".to_owned()];
+        assert!(cases_in_files(&repo, &missing).is_err());
+    }
+
+    #[test]
     fn wrapped_test_registrations_and_crlf_continuations_are_handled() {
         let text = concat!(
             "void test(\"@AC-1 wrapped\", () => {});\r\n",
@@ -367,6 +430,16 @@ mod tests {
                 (2, vec!["@AC-4".into()]),
                 (5, vec!["@AC-3".into()])
             ]
+        );
+    }
+
+    #[test]
+    fn cases_in_files_handles_empty_list_and_propagates_missing_file_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repo::new(dir.path().to_path_buf(), None);
+        assert!(cases_in_files(&repo, &[]).unwrap().is_empty());
+        assert!(
+            cases_in_files(&repo, &["tests/acceptance/001-good/missing.spec.ts".into()]).is_err()
         );
     }
 }

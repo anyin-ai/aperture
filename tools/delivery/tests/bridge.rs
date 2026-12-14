@@ -1129,3 +1129,115 @@ fn red_reporter_prefers_executed_when_location_over_unexecuted_branch() {
         .collect();
     assert_eq!(observed, vec![true, false, false]);
 }
+
+#[test]
+fn red_reporter_traces_slice_with_safe_positive_literal_ranges_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let spec_file = root.join("slice-range.spec.ts");
+    let report_file = root.join("red-report.json");
+    let source = concat!(
+        "test(\"@AC-1 positive literal slice range\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ stdout: \"hello world!\" }));\n",
+        "  const prefix = result.stdout.slice(0, 12);\n",
+        "  expect(prefix).toBe(\"hello\");\n",
+        "});\n",
+        "test(\"@AC-2 single non-negative literal slice\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ stdout: \"hello world!\" }));\n",
+        "  const tail = result.stdout.slice(4);\n",
+        "  expect(tail).toBe(\"world\");\n",
+        "});\n",
+        "test(\"@AC-3 empty literal slice range\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ stdout: \"hello world!\" }));\n",
+        "  const empty = result.stdout.slice(0, 0);\n",
+        "  expect(empty).toBe(\"hello\");\n",
+        "});\n",
+        "test(\"@AC-4 reversed literal slice range\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ stdout: \"hello world!\" }));\n",
+        "  const reversed = result.stdout.slice(12, 4);\n",
+        "  expect(reversed).toBe(\"hello\");\n",
+        "});\n",
+        "test(\"@AC-5 negative literal slice range\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ stdout: \"hello world!\" }));\n",
+        "  const negative = result.stdout.slice(0, -1);\n",
+        "  expect(negative).toBe(\"hello\");\n",
+        "});\n",
+        "test(\"@AC-6 non-literal slice bound\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ stdout: \"hello world!\" }));\n",
+        "  const end = 12;\n",
+        "  const prefix = result.stdout.slice(0, end);\n",
+        "  expect(prefix).toBe(\"hello\");\n",
+        "});\n",
+    );
+    std::fs::write(&spec_file, source).unwrap();
+
+    let reporter = workspace_root().join("tools/delivery/src/red-reporter.mjs");
+    let script = concat!(
+        "import { pathToFileURL } from 'node:url';\n",
+        "const { default: RedReporter } = await import(pathToFileURL(process.argv[1]).href);\n",
+        "const specFile = process.argv[2];\n",
+        "const outFile = process.argv[3];\n",
+        "const rootDir = process.argv[4];\n",
+        "process.env.APERTURE_RED_REPORT = outFile;\n",
+        "const reporter = new RedReporter();\n",
+        "reporter.onBegin({ rootDir });\n",
+        "const cases = [\n",
+        "  { id: '1', title: '@AC-1 positive literal slice range', testLine: 1, expectLine: 4, expectCol: 3 },\n",
+        "  { id: '2', title: '@AC-2 single non-negative literal slice', testLine: 6, expectLine: 9, expectCol: 3 },\n",
+        "  { id: '3', title: '@AC-3 empty literal slice range', testLine: 11, expectLine: 14, expectCol: 3 },\n",
+        "  { id: '4', title: '@AC-4 reversed literal slice range', testLine: 16, expectLine: 19, expectCol: 3 },\n",
+        "  { id: '5', title: '@AC-5 negative literal slice range', testLine: 21, expectLine: 24, expectCol: 3 },\n",
+        "  { id: '6', title: '@AC-6 non-literal slice bound', testLine: 26, expectLine: 30, expectCol: 3 },\n",
+        "];\n",
+        "for (const c of cases) {\n",
+        "  const test = { id: c.id, title: c.title, location: { file: specFile, line: c.testLine } };\n",
+        "  reporter.onTestBegin(test);\n",
+        "  reporter.onTestEnd(test, {\n",
+        "    status: 'failed',\n",
+        "    errors: [],\n",
+        "    steps: [{\n",
+        "      title: 'Then',\n",
+        "      error: null,\n",
+        "      steps: [{\n",
+        "        category: 'expect',\n",
+        "        title: 'expect(received).toBe(expected)',\n",
+        "        location: { file: specFile, line: c.expectLine, column: c.expectCol },\n",
+        "        error: { message: 'expected hello', stack: '' },\n",
+        "        steps: [],\n",
+        "      }],\n",
+        "    }],\n",
+        "  });\n",
+        "}\n",
+        "reporter.onEnd({ status: 'failed' });\n",
+    );
+    let output = Command::new("node")
+        .current_dir(workspace_root())
+        .arg("--input-type=module")
+        .arg("-e")
+        .arg(script)
+        .arg(&reporter)
+        .arg(&spec_file)
+        .arg(&report_file)
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&report_file).unwrap()).unwrap();
+    let specs = report["suites"][0]["specs"].as_array().unwrap();
+    assert_eq!(specs.len(), 6, "{report}");
+    let observed: Vec<bool> = specs
+        .iter()
+        .map(|spec| {
+            spec["tests"][0]["results"][0]["steps"][0]["expectSteps"][0]["observesNearestWhen"]
+                .as_bool()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(observed, vec![true, true, false, false, false, false]);
+}
