@@ -323,7 +323,7 @@ Scenario Outline: An interrupted run cannot revive an earlier pass
   Given an earlier passing run for "good" and <condition>
   When the developer runs the verifier wrapper for "good" again with the same output root
   Then the wrapper exits with status 1 and names "<reason>"
-  And the selected directory has no active producer record
+  And the verifier-controlled active record for this worktree and canonical output root is absent
 
   Examples:
     | condition                                      | reason           |
