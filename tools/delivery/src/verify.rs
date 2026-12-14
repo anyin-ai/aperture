@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::acceptance;
@@ -94,6 +96,15 @@ pub struct RowResult {
     pub result: String,
 }
 
+static OUTLINE_ROW: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\brow\s+(\d+)\b").unwrap());
+
+fn outline_row_id(name: &str) -> Option<usize> {
+    OUTLINE_ROW
+        .captures(name)
+        .and_then(|captures| captures[1].parse::<usize>().ok())
+        .filter(|&row| row > 0)
+}
+
 pub fn scenario_result(
     key: &str,
     outline: bool,
@@ -103,30 +114,75 @@ pub fn scenario_result(
     if runs.is_empty() {
         return ("missing from the report".to_owned(), Vec::new());
     }
-    let rows: Vec<RowResult> = if outline || runs.len() > 1 {
-        runs.iter()
+    if !outline {
+        if runs.len() == 1 {
+            return (result_text(&runs[0].result), Vec::new());
+        }
+        let rows: Vec<RowResult> = runs
+            .iter()
             .enumerate()
             .map(|(index, case)| RowResult {
                 row: index + 1,
                 scenario: format!("{key} row {}", index + 1),
                 result: result_text(&case.result),
             })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let result = if let Some(row) = rows.iter().find(|row| row.result != PASSED) {
-        format!("row {}: {}", row.row, row.result)
-    } else if rows.is_empty() {
-        result_text(&runs[0].result)
-    } else if runs.len() < expected {
-        format!(
-            "only {} of {expected} example rows in the report",
-            runs.len()
-        )
-    } else {
-        PASSED.to_owned()
-    };
+            .collect();
+        let result = rows.iter().find(|row| row.result != PASSED).map_or_else(
+            || PASSED.to_owned(),
+            |row| format!("row {}: {}", row.row, row.result),
+        );
+        return (result, rows);
+    }
+    let expected = expected.max(1);
+    let mut by_row: BTreeMap<usize, &reports::JunitCase> = BTreeMap::new();
+    let mut duplicates = Vec::new();
+    let mut unknown = Vec::new();
+    for case in runs {
+        match outline_row_id(&case.name) {
+            Some(row) if row <= expected => {
+                if by_row.insert(row, *case).is_some() && !duplicates.contains(&row) {
+                    duplicates.push(row);
+                }
+            }
+            Some(row) => unknown.push(format!("row {row}")),
+            None => unknown.push(format!("{:?}", case.name)),
+        }
+    }
+    let rows: Vec<RowResult> = by_row
+        .iter()
+        .map(|(&row, case)| RowResult {
+            row,
+            scenario: format!("{key} row {row}"),
+            result: result_text(&case.result),
+        })
+        .collect();
+    if !unknown.is_empty() {
+        return (
+            format!("unknown outline row(s): {}", unknown.join(", ")),
+            rows,
+        );
+    }
+    if !duplicates.is_empty() {
+        let list: Vec<String> = duplicates.iter().map(|r| format!("row {r}")).collect();
+        return (
+            format!("duplicate outline row(s): {}", list.join(", ")),
+            rows,
+        );
+    }
+    let missing_rows: Vec<String> = (1..=expected)
+        .filter(|row| !by_row.contains_key(row))
+        .map(|row| format!("row {row}"))
+        .collect();
+    if !missing_rows.is_empty() {
+        return (
+            format!("missing outline row(s): {}", missing_rows.join(", ")),
+            rows,
+        );
+    }
+    let result = rows.iter().find(|row| row.result != PASSED).map_or_else(
+        || PASSED.to_owned(),
+        |row| format!("row {}: {}", row.row, row.result),
+    );
     (result, rows)
 }
 
@@ -416,6 +472,7 @@ fn red_proof(
     lock: Option<&Lock>,
 ) -> Entry {
     let rerun = |base: &str| format!("aperture dev spec lock {} --check --base {base}", spec.name);
+    let bootstrap = role::BOOTSTRAP_SPECS.contains(&spec.name.as_str());
     match lock {
         None if check::requires_lock(spec, state, has_tests, isolated) => {
             Entry::new(RED, Route::Test, rerun("<merge base>"))
@@ -430,11 +487,41 @@ fn red_proof(
                     spec.name
                 )])
         }
+        None if bootstrap => Entry::new(RED, Route::Test, rerun("<merge base>"))
+            .measured(
+                Status::Skip,
+                "bootstrap RED gate waived (ADR 0009); no acceptance.lock",
+                "every test RED at its lock's base",
+            )
+            .with_evidence(vec![
+                "bootstrap spec RED gate is waived by ADR 0009; not verified by CI red-proof"
+                    .to_owned(),
+            ]),
         None => Entry::new(RED, Route::Test, rerun("<merge base>")).measured(
             Status::Skip,
             "no acceptance.lock yet",
             "every test RED at its lock's base",
         ),
+        Some(lock) if bootstrap => Entry::new(RED, Route::Test, rerun(&lock.base))
+            .measured(
+                Status::Skip,
+                format!(
+                    "bootstrap RED gate waived (ADR 0009); {} tests locked at {}",
+                    lock.tests.len(),
+                    short(&lock.base)
+                ),
+                "every test RED at its lock's base",
+            )
+            .with_evidence(vec![
+                format!(
+                    "{} records base {} and runner {}",
+                    spec.lock(),
+                    lock.base,
+                    lock.runner
+                ),
+                "bootstrap spec RED gate is waived by ADR 0009; not verified by CI red-proof"
+                    .to_owned(),
+            ]),
         Some(lock) => Entry::new(RED, Route::Test, rerun(&lock.base))
             .measured(
                 Status::Pass,
@@ -671,33 +758,66 @@ fn retirements(
         let Some(lock) = Lock::load(repo, &other)? else {
             continue;
         };
+        let other_doc = SpecDoc::load(repo, &other)?;
         for item in lock
             .retires
             .iter()
             .filter(|item| item.file.starts_with(&prefix))
         {
-            let runs: Vec<&reports::JunitCase> = item
-                .replacement
-                .as_ref()
-                .map(|file| {
-                    cases
+            let target_tag = item.scenario.rsplit_once(' ').map(|(_, tag)| tag);
+            let declared_tag = target_tag.and_then(|tag| {
+                other_doc
+                    .supersedes
+                    .iter()
+                    .find(|entry| spec.matches(&entry.spec) && entry.tag == tag)
+                    .and_then(|entry| entry.replaced_by.as_deref())
+            });
+            let (run, result) = match (item.replacement.as_deref(), declared_tag) {
+                (Some(file), Some(tag)) => {
+                    let locked_matches = lock
+                        .tests
                         .iter()
-                        .filter(|case| case_file(case) == *file)
-                        .filter(|case| case.result != CaseResult::Skipped)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let failed = runs.iter().find(|case| case.result != CaseResult::Passed);
+                        .any(|test| test.file == file && test.scenario == tag);
+                    match other_doc.scenario(tag).filter(|_| locked_matches) {
+                        None => (
+                            false,
+                            format!(
+                                "replacement declaration mismatch for {} ({file} {tag})",
+                                other.name
+                            ),
+                        ),
+                        Some(scenario) => {
+                            let runs: Vec<&reports::JunitCase> = cases
+                                .iter()
+                                .filter(|case| {
+                                    case_file(case) == file && contains_exact(&case.name, tag)
+                                })
+                                .collect();
+                            let expected = if scenario.outline {
+                                scenario.examples.max(1)
+                            } else {
+                                1
+                            };
+                            let key = format!("{} {tag}", other.slug);
+                            let (outcome, _) =
+                                scenario_result(&key, scenario.outline, expected, &runs);
+                            let executed =
+                                runs.iter().any(|case| case.result != CaseResult::Skipped);
+                            (executed, outcome)
+                        }
+                    }
+                }
+                _ => (
+                    false,
+                    "missing declared replacement scenario or file".to_owned(),
+                ),
+            };
             retired.push(RetiredResult {
                 scenario: item.scenario.clone(),
                 retired_by: other.slug.clone(),
                 replacement: item.replacement.clone(),
-                run: !runs.is_empty(),
-                result: match (runs.first(), failed) {
-                    (None, _) => "not in the report".to_owned(),
-                    (Some(_), Some(case)) => result_text(&case.result),
-                    (Some(case), None) => result_text(&case.result),
-                },
+                run,
+                result,
             });
         }
     }
@@ -723,29 +843,44 @@ fn unit(reports: &Path, state: State) -> Result<Entry> {
             threshold,
         ));
     };
-    let failed: Vec<String> = cases
-        .iter()
-        .filter_map(|case| match &case.result {
-            CaseResult::Failed(message) => Some(format!(
+    let mut passed = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = Vec::new();
+    for case in &cases {
+        match &case.result {
+            CaseResult::Passed => passed += 1,
+            CaseResult::Skipped => skipped += 1,
+            CaseResult::Failed(message) => failed.push(format!(
                 "{} {}: {}",
                 case.classname,
                 case.name,
                 crate::red::first_line(message)
             )),
-            _ => None,
-        })
-        .collect();
+        }
+    }
+    let executed = passed + failed.len();
+    if executed == 0 {
+        return Ok(entry.measured(
+            missing(state),
+            missing_metric(
+                state,
+                &format!("no unit tests executed ({skipped} skipped)"),
+            ),
+            threshold,
+        ));
+    }
     let status = if failed.is_empty() {
         Status::Pass
     } else {
         Status::Fail
     };
+    let metric = if skipped == 0 {
+        format!("{passed} of {executed} passed")
+    } else {
+        format!("{passed} of {executed} executed passed ({skipped} skipped)")
+    };
     Ok(entry
-        .measured(
-            status,
-            format!("{} of {} passed", cases.len() - failed.len(), cases.len()),
-            threshold,
-        )
+        .measured(status, metric, threshold)
         .with_evidence(failed))
 }
 
@@ -960,20 +1095,27 @@ mod tests {
         assert_eq!(case_file(&case), "tests/acceptance/001-good/ac-1.spec.ts");
     }
 
-    fn case(result: CaseResult) -> reports::JunitCase {
+    fn case_named(name: &str, result: CaseResult) -> reports::JunitCase {
         reports::JunitCase {
             classname: "001-good/ac-3.spec.ts".into(),
-            name: "@AC-3 x".into(),
+            name: name.into(),
             result,
         }
+    }
+
+    fn case(result: CaseResult) -> reports::JunitCase {
+        case_named("@AC-3 x", result)
     }
 
     #[test]
     fn a_later_failed_example_row_fails_the_outline() {
         let cases = [
-            case(CaseResult::Passed),
-            case(CaseResult::Failed("expect(received).toBe(expected)".into())),
-            case(CaseResult::Passed),
+            case_named("@AC-3 row 3", CaseResult::Passed),
+            case_named(
+                "@AC-3 row 2",
+                CaseResult::Failed("expect(received).toBe(expected)".into()),
+            ),
+            case_named("@AC-3 row 1", CaseResult::Passed),
         ];
         let runs: Vec<_> = cases.iter().collect();
         let (result, rows) = scenario_result("good @AC-3", true, 3, &runs);
@@ -994,12 +1136,44 @@ mod tests {
     }
 
     #[test]
-    fn an_outline_with_rows_missing_from_the_report_does_not_pass() {
-        let cases = [case(CaseResult::Passed), case(CaseResult::Passed)];
-        let runs: Vec<_> = cases.iter().collect();
+    fn outline_requires_exact_row_set_and_accepts_out_of_order() {
+        let out_of_order = [
+            case_named("@AC-3 row 3", CaseResult::Passed),
+            case_named("@AC-3 row 1", CaseResult::Passed),
+            case_named("@AC-3 row 2", CaseResult::Passed),
+        ];
+        let runs: Vec<_> = out_of_order.iter().collect();
         let (result, rows) = scenario_result("good @AC-3", true, 3, &runs);
-        assert_eq!(result, "only 2 of 3 example rows in the report");
-        assert_eq!(rows.len(), 2);
+        assert_eq!(result, "passed");
+        assert_eq!(
+            rows.iter().map(|r| r.row).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+
+        let missing = [
+            case_named("@AC-3 row 1", CaseResult::Passed),
+            case_named("@AC-3 row 3", CaseResult::Passed),
+        ];
+        let runs: Vec<_> = missing.iter().collect();
+        let (result, _) = scenario_result("good @AC-3", true, 3, &runs);
+        assert!(result.contains("missing outline row"), "{result}");
+
+        let duplicate = [
+            case_named("@AC-3 row 1", CaseResult::Passed),
+            case_named("@AC-3 row 1", CaseResult::Passed),
+            case_named("@AC-3 row 2", CaseResult::Passed),
+        ];
+        let runs: Vec<_> = duplicate.iter().collect();
+        let (result, _) = scenario_result("good @AC-3", true, 2, &runs);
+        assert!(result.contains("duplicate outline row"), "{result}");
+
+        let unknown = [
+            case_named("@AC-3 row 1", CaseResult::Passed),
+            case_named("@AC-3 row 9", CaseResult::Passed),
+        ];
+        let runs: Vec<_> = unknown.iter().collect();
+        let (result, _) = scenario_result("good @AC-3", true, 2, &runs);
+        assert!(result.contains("unknown outline row"), "{result}");
     }
 
     #[test]
@@ -1079,5 +1253,60 @@ mod tests {
             red_proof(&delivery, State::Delivered, true, false, None).status,
             Status::Fail
         );
+        let lock = Lock {
+            version: 1,
+            spec: "001-delivery-tooling".into(),
+            base: "a".repeat(40),
+            runner: "@playwright/test 1.65.2".into(),
+            harness: BTreeMap::new(),
+            tests: Vec::new(),
+            retires: Vec::new(),
+            support: BTreeMap::new(),
+        };
+        let waived = red_proof(&delivery, State::Delivered, true, false, Some(&lock));
+        assert_eq!(waived.status, Status::Skip);
+        assert!(waived.metric.contains("waived"), "{}", waived.metric);
+        assert!(
+            waived.evidence.iter().any(|e| e.contains(&lock.base)),
+            "{:?}",
+            waived.evidence
+        );
+        let normal = SpecDir::parse("001-good").unwrap();
+        assert_eq!(
+            red_proof(&normal, State::Delivered, true, false, Some(&lock)).status,
+            Status::Pass
+        );
+    }
+
+    #[test]
+    fn unit_counts_only_executed_tests_and_keeps_skips_separate() {
+        let dir = tempfile::tempdir().unwrap();
+        let unit_dir = dir.path().join("unit");
+        std::fs::create_dir_all(&unit_dir).unwrap();
+        std::fs::write(
+            unit_dir.join("some-skipped.xml"),
+            r#"<testsuites><testsuite name="u">
+              <testcase classname="a" name="t1"/>
+              <testcase classname="a" name="t2"/>
+              <testcase classname="a" name="t3"><skipped/></testcase>
+            </testsuite></testsuites>"#,
+        )
+        .unwrap();
+        let entry = unit(dir.path(), State::Delivered).unwrap();
+        assert_eq!(entry.status, Status::Pass);
+        assert_eq!(entry.metric, "2 of 2 executed passed (1 skipped)");
+
+        std::fs::write(
+            unit_dir.join("some-skipped.xml"),
+            r#"<testsuites><testsuite name="u">
+              <testcase classname="a" name="t1"><skipped/></testcase>
+            </testsuite></testsuites>"#,
+        )
+        .unwrap();
+        let delivered_all_skip = unit(dir.path(), State::Delivered).unwrap();
+        assert_eq!(delivered_all_skip.status, Status::Fail);
+        assert!(delivered_all_skip.metric.contains("1 skipped"));
+        let approved_all_skip = unit(dir.path(), State::Approved).unwrap();
+        assert_eq!(approved_all_skip.status, Status::Skip);
     }
 }
