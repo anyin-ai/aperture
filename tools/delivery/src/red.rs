@@ -285,25 +285,39 @@ enum StepPhase {
     Then,
 }
 
-const WHEN_OUTCOME_SUBJECTS: [&[&str]; 18] = [
-    &["the", "output"],
-    &["the", "stdout"],
-    &["stdout"],
-    &["the", "stderr"],
-    &["stderr"],
-    &["the", "command"],
-    &["the", "response"],
-    &["the", "exit", "code"],
-    &["the", "exit", "status"],
-    &["the", "status"],
-    &["it", "prints"],
-    &["it", "exits"],
-    &["it", "outputs"],
-    &["it", "returns"],
-    &["it", "succeeds"],
-    &["it", "fails"],
-    &["it", "responds"],
-    &["it", "writes"],
+const OUTPUT_PREDICATES: &[&str] = &[
+    "is", "was", "contains", "includes", "says", "shows", "prints", "mentions", "lists", "reports",
+    "matches", "starts", "ends", "equals", "has", "does", "should", "must",
+];
+
+const COMMAND_PREDICATES: &[&str] = &[
+    "exits", "succeeds", "fails", "returns", "prints", "outputs", "writes", "responds", "produces",
+    "reports", "is", "was", "does", "should", "must",
+];
+
+const RESPONSE_PREDICATES: &[&str] = &[
+    "is", "was", "has", "contains", "includes", "returns", "says", "shows", "matches", "equals",
+    "does", "should", "must",
+];
+
+const STATUS_PREDICATES: &[&str] = &["is", "was", "equals", "matches", "does", "should", "must"];
+
+const PRONOUN_PREDICATES: &[&str] = &[
+    "prints", "exits", "outputs", "returns", "succeeds", "fails", "responds", "writes",
+];
+
+const WHEN_OUTCOME_RULES: [(&[&str], &[&str]); 11] = [
+    (&["the", "output"], OUTPUT_PREDICATES),
+    (&["the", "stdout"], OUTPUT_PREDICATES),
+    (&["stdout"], OUTPUT_PREDICATES),
+    (&["the", "stderr"], OUTPUT_PREDICATES),
+    (&["stderr"], OUTPUT_PREDICATES),
+    (&["the", "command"], COMMAND_PREDICATES),
+    (&["the", "response"], RESPONSE_PREDICATES),
+    (&["the", "exit", "code"], STATUS_PREDICATES),
+    (&["the", "exit", "status"], STATUS_PREDICATES),
+    (&["the", "status"], STATUS_PREDICATES),
+    (&["it"], PRONOUN_PREDICATES),
 ];
 
 fn step_mentions_enters(step: &Value, what_enters: &[String]) -> bool {
@@ -344,12 +358,14 @@ fn asserts_when_outcome(title: &str) -> bool {
         Some("then" | "and" | "but") => &words[1..],
         _ => &words[..],
     };
-    WHEN_OUTCOME_SUBJECTS.iter().any(|subject| {
-        rest.len() >= subject.len()
-            && rest
-                .iter()
-                .zip(subject.iter())
-                .all(|(word, expected)| word == expected)
+    WHEN_OUTCOME_RULES.iter().any(|(subject, predicates)| {
+        let Some(predicate) = rest.get(subject.len()) else {
+            return false;
+        };
+        rest.iter()
+            .zip(subject.iter())
+            .all(|(word, expected)| word == expected)
+            && predicates.contains(&predicate.as_str())
     })
 }
 
@@ -2660,6 +2676,9 @@ mod tests {
             "Then the fixture output is empty",
             "Then the fixture response is ok",
             "Then \"the output\" is ready",
+            "Then the status of the fixture is ready",
+            "Then the output of the fixture is ready",
+            "Then the command fixture is ready",
         ] {
             let fallback = json!([
                 {"title": "Given a checkout"},
