@@ -2,6 +2,8 @@
 
 ## What enters
 
+The container and service exclusions below describe the product stack. For development and CI only, `aperture dev spec lock`, `aperture dev spec lock --check` and `red-proof` use disposable execution environments outside the checkout writer's control. The first supported assertion exercises a CLI command. [Sign-in qualification](#sign-in-qualification) is a prerequisite for requiring the check on spec 002.
+
 | Kind | Enters |
 |---|---|
 | Checks | The library in `tools/delivery/`, a protected path |
@@ -30,7 +32,7 @@ No container, no service change, no contract change, no schema change.
 |---|---|
 | `spec check` | A scenario lacks a tag, a persona tag or exactly one When; a Then names nothing observable from the allowed list; a phrase on the list of unambiguous banned phrases is used. Whether an ambiguous word is used in its banned sense is for the human who approves the scenarios. |
 | `scenario-trace` | By the spec's state. Approved: nothing about tests. Tested or delivered: a scenario has no test, a test has no scenario, or two tests cite one scenario. |
-| `red-proof` | A new test passes; fails on anything other than an assertion; or first fails at a step that needs nothing the plan lists under "What enters" |
+| `red-proof` | A new case passes, fails outside an assertion or first fails at a step that needs nothing listed under "What enters". Also fails if the submitted assertion cannot be run and verified under [trusted RED execution](#trusted-red-execution). |
 | `acceptance-integrity` | A locked file differs from its lock, unless `disputes.md` has an accepted entry for it; a superseded test was edited instead of replaced; the harness differs from the hash a lock records |
 | `role-separation` | A pull request mixes kinds or specs; a commit lacks a `Spec` or `Role` trailer; a commit writes outside its role's paths for its spec; two roles share a Session; a delivery has no `verification.md` naming its last implementer commit; for Tier 2 the verifier's model family equals the implementer's |
 | `anti-cheat` | The diff adds a skip marker, a branch that detects a test, a weakened assertion, or a suppression without a rule id and reason |
@@ -44,6 +46,48 @@ The kind of a pull request is read from the paths it changes, using `quality/rol
 - A Scenario Outline is one scenario and one test. Each row is that key plus its row number and keeps its own evidence.
 - The tags a scenario may carry are the ones the glossary lists: a persona tag, and optionally a mode tag and `@changes-seed`.
 - A mode tag selects the runner's project for that way of signing in. No test carries a skip marker for a mode.
+
+## Trusted RED execution
+
+### Local lock and independent check
+
+`spec lock` in a full checkout or a test author's export runs ordinary Playwright tests, including their permitted support files, as untrusted candidates. Apply the existing assertion and earlier-step rules. On success write the deterministic lock and say “local lock; binding check required”. AC-8 still exits 0: a self-contained test can supply literal output without a product launcher. No special case for a fixture. In an export verify the staged executable against the protected preparation record when supplied. Expose no implementation history. `spec check` needs no executable; refuse `--check` in an export.
+
+Full `--check` needs a clean committed subject and a controller independent of that checkout. Validate every lock field without writing, check eligibility before discovery, then provision the base product and runner. A local result is diagnostic. CI repeats the check from the event head and its actual merge base using a workflow and check identity the pull request cannot replace. Use the base's approved spec, plan, policy, harness, explicit configuration, dependencies and tools. Never import a local verdict or a scorecard as proof. Return status 1 and a specific reason for any unsupported, unverified or passing case.
+
+### Seal what the runner reads
+
+For generation capture the permitted local edits once. For checking take test files, support data and the lock from the committed head. Reject incomplete inputs, links, aliases and unlisted files. Use a protected recipe to place the complete execution tree, including modules, support files and executable, in a disposable [read-only image](https://docs.docker.com/engine/storage/drivers/). Verify the inventory and digests against the captured inputs before discovery. Pin the resulting image ID. Trace, transform, load, execute and build or compare the lock from those same sealed bytes. Keep them sealed until every process exits.
+
+Neither the worker nor the checkout writer may replace a staged file, rename a parent, modify backing storage or shadow an input through a mount, module lookup or cache. No live checkout binds, even read-only. Recheck persistent source drift before publishing a lock atomically. In AC-48 and AC-51 restore the original checkout before the final comparison. In AC-54 leave the checkout alone and independently observe the attempted write and actual staged read.
+
+Trust the protected controller, base product, pinned runtime, [Docker daemon and kernel](https://docs.docker.com/engine/security/). Use a separately administered local environment or an independent CI host. A writer with the controller's privileges or access to its daemon is not isolated. If separation cannot be established, report “isolation unavailable” before execution and leave any existing lock alone.
+
+Start a fresh non-root instance per case with read-only root and inputs, private bounded scratch, no host directories, daemon socket, credentials or CI command files. No network for the first CLI form. Separate candidate and binding runs completely. The controller creates, inspects and disposes of instances and captures their bounded event stream and completion directly, separately from logs.
+
+### First stage: an ordinary CLI test
+
+Use the pinned TypeScript parser without loading submitted modules. The protected base supplies one fixed source form for a simple scenario. Match the entire UTF-8 file byte for byte except for canonical literal slots checked against the approved scenario and plan. Include the exact imports, bindings, step order, attachments and matcher sites. Reject parse errors, extra syntax, helpers, hooks, configuration overrides, retries and additional executable inputs. Run the admitted submitted file itself, never a generated replacement or a translation of Gherkin steps.
+
+- One static title starts with the scenario tag. The existing step helpers mark the approved text. Given checks that `aperture dev --help` exits 0. When calls `aperture` with `dev` and one approved, side-effect-free lowercase ASCII verb. The quoted command must match a CLI code span under “What enters”.
+- Then compares the returned status to 0 with Playwright's `toBe`. And compares stdout to the one approved line plus LF. Both observations must be explicit in the scenario. Attach each command result before comparing it.
+- AC-50 uses a new example: `aperture dev frobnicate` should exit 0 and print `frobnicated` plus LF. The base returns status 2 with the unknown-command diagnostic for that verb. The submitted status comparison fails first; the later output comparison need not run. In AC-49 use working protected tooling so the literal output in AC-8 fails eligibility rather than failing to start.
+
+### Evidence for each attempt
+
+1. The controller records the run, attempt, instance, head, base and input, product, runner and grader digests outside the lock. Match the exact scenario and lock inventory to the executed file hashes, titles and rows. A repeated check gets a fresh execution ID.
+2. A protected [Playwright reporter](https://playwright.dev/docs/api/class-reporter) must show earlier steps passing and the actual failed `expect` under the first step needing the feature. Correlate its [location, parent and error](https://playwright.dev/docs/api/class-teststep) with the terminal case failure. Expected values come from admitted literals, observations from that case's [attachments](https://playwright.dev/docs/api/class-testinfo#test-info-attach). Require agreement. An attachment, error message or independent CLI replay cannot replace the matcher event.
+3. Require normal runner completion consistent with every case. Only status 0 or the approved unknown-command response qualifies as a product result in this form. Reject launch errors, signals, missing or extra results, skips, duplicates, replay, contradictory evidence and teardown failures. Exercise CI attempts through local workflow fixtures. Check runtime records independently of worker claims.
+
+### Sign-in qualification
+
+The CLI stage is for rehearsal, not general activation. Before requiring `red-proof` for [spec 002](../002-sign-in/spec.md), qualify all of the following against the same trust boundary on a protected base. Unsupported cases block delivery; deferring activation grants no exemption.
+
+- **Browser and Outline.** Admit an ordinary [parameterized Playwright test](https://playwright.dev/docs/test-parameterize) with one static ordered table matching all seven approved persona and email pairs. Require one test for AC-1 and one completed case per spec, scenario, mode and one-based row. Rehearse seven qualifying RED results and seven GREEN results from the same locked test. Reject missing, duplicate and wrong-mode rows. Use a fresh [browser context](https://playwright.dev/docs/browser-contexts) per row, sandboxed version-matched [Chromium](https://playwright.dev/docs/docker/), and only the real disposable stack's edge on an isolated network. Cover the switcher, root and status page (AC-2, AC-3, AC-10). Use test mode for 002; respect the switcher's test-only tag.
+- **API and session.** Exercise visitor and signed-in requests through the edge and sign-out in the same browser session (AC-4 to AC-6). Keep control evidence separate from product assertions.
+- **CLI and stack.** Qualify login, identity, logout and refusal with private per-case state and positive controls for absence (AC-7 to AC-9). For AC-11 use a protected fixed invocation of the real `aperture dev status` against the dedicated Compose stack. Feed its result to the submitted assertion without granting the worker daemon access. Preserve both replacements of spec 000 tests.
+
+A missing switcher, click timeout or failed setup is not an assertion. If the base cannot reach a qualifying assertion, stop. Any new prerequisite or observation needs separate human approval in spec 002 before tests change. Do not silently add an assertion, simulate sign-in or credit a separate replay.
 
 ## A spec's state
 
@@ -74,7 +118,8 @@ Tier 0 has no spec and no thresholds beyond the checks every pull request runs.
 | Claim | If false |
 |---|---|
 | A maintained Gherkin parser meets the adoption bar, as a Rust crate or as the Cucumber project's parser in the Playwright project | Record an exception in ADR 0009 |
-| Playwright's report shows which step a failure is in | Wrap steps in a helper that writes the step name to the report |
+| The pinned Playwright version attributes a failed matcher to the submitted source, step and row, with the matching attachment and final result | Stop qualification. A step label alone cannot prove RED. |
+| Protected workflow identity, independent storage and read-only execution hold on Linux CI and Linux/macOS hosts with matching Linux amd64 or arm64 bundles, including the export's executable | Refuse the unsupported environment. Never fall back to the host or run a macOS executable in Linux. Review any new runtime dependency against ADRs 0000 and 0008. |
 | An export of the read paths gives the test author everything it needs to write and run tests against a provided stack | Add the missing paths to the role's read list |
 | GitHub Actions can run a tool built from the merge base against the pull request in the unprivileged pull request workflow | Report through a second workflow that only reads results as data bound to the commit and executes nothing from the pull request |
 | A Rust mutation-testing tool runs on `tools/delivery/` and writes mutation-testing JSON | Gate that library on its tests alone and say so in the scorecard |
@@ -86,10 +131,10 @@ ADR 0000 asks for the candidates considered before we build. List here, before i
 1. The fixture specs: one good, one per failure a scenario names.
 2. `spec new` and `spec check`.
 3. The Playwright project and the step helper.
-4. `spec lock`, the RED proof, `acceptance-integrity`.
+4. `spec lock`, sealed inputs, trusted CLI assertion execution and `acceptance-integrity`. Rehearse the check on a base containing the tooling, then qualify the remaining sign-in cases before activation.
 5. `role start` and `role check`.
 6. `verify --json` with the three adapters and the thresholds.
 7. `verify --packet` and the pull request template.
 8. `doctor`.
 9. The CI jobs, built from the merge base.
-10. Turn on branch protection: required checks and code-owner review.
+10. Turn on branch protection and code-owner review only after the relevant tooling lands on `main`. Require the RED check for sign-in only after [sign-in qualification](#sign-in-qualification) and independent verification of the protected workflow. Keep ADR 0009's bootstrap exemptions limited to 000 and 001.

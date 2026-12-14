@@ -6,6 +6,8 @@ Milestone: M0b.
 
 A developer can scaffold a spec, check it, lock its acceptance tests, start a role in an isolated worktree, check that each role stayed in its lane, and get a scorecard and a review packet. From here on every spec is delivered through the pipeline in [ADR 0003](../../docs/adr/0003-agent-delivery.md) and [ADR 0010](../../docs/adr/0010-role-separation.md).
 
+A developer can see which submitted assertion failed against the base product and why a local lock alone cannot prove RED.
+
 ## Risk tier
 
 Tier 2. This is the tooling that grades every later change.
@@ -13,6 +15,8 @@ Tier 2. This is the tooling that grades every later change.
 ## Delivery
 
 Under the bootstrap exemption in [ADR 0009](../../docs/adr/0009-delivery-tooling.md): the RED gate does not apply and a human reads all of the code. A separate verifier session still writes `verification.md`. The tooling cannot grade itself, so it is verified by tests that run it against fixture specs: a good one and one broken in each way a scenario below names.
+
+Qualify trusted assertion execution first for the CLI, then for every sign-in case before making the check required for sign-in. An unsupported case cannot pass at either stage.
 
 ## Scope
 
@@ -258,6 +262,109 @@ Scenario: A harness error inside a Then is not RED
   Then the command exits with a non-zero status
   And the output names the test and says the failure is not an assertion
 ```
+
+### Proving RED against the base product
+
+The local lock in AC-8 records a candidate. A developer can generate it in a full checkout or a test author's export. The examples below use a protected runner and grader unless a failure says otherwise. The developer can request the CI check in a local fixture with separate attempts.
+
+```gherkin
+@AC-48 @persona-developer
+Scenario Outline: A temporary checkout change cannot turn a passing test RED
+  Given the developer has <directory> with a passing "audit.spec.ts" and no lock
+  And the checkout supplies a failing version of <file> only between input capture and the end of execution
+  When the developer runs "aperture dev spec lock fresh"
+  Then the command exits with status 1 and names "audit.spec.ts" as passing
+  And no "acceptance.lock" is written
+
+  Examples:
+    | directory          | file       |
+    | a full checkout    | the test   |
+    | an isolated export | the test   |
+    | a full checkout    | its helper |
+    | an isolated export | its helper |
+```
+
+```gherkin
+@AC-49 @persona-developer
+Scenario: A local lock is not a trusted assertion result
+  Given the developer has committed the local lock for "red" with matching test and harness hashes
+  And the test supplies the command output as a literal
+  When the developer runs "aperture dev spec lock red --check --base main" in a full checkout
+  Then the command exits with status 1 and names the test and "unsupported assertion"
+  And "acceptance.lock" has its original SHA-256
+```
+
+```gherkin
+@AC-50 @persona-developer
+Scenario: The submitted CLI assertion fails against the base product
+  Given the developer has a matching lock for the approved "frobnicate" CLI example
+  And the base product offers "dev --help" but has no "dev frobnicate" command
+  When the developer runs "aperture dev spec lock frobnicate --check --base main"
+  Then the command exits with status 0 and prints "RED"
+  And the output names the submitted test file, its SHA-256 and the failing Then line
+  And the output shows the passed control, expected status 0 and observed status 2
+  And the output names the checkout commit, merge base, product digest and execution ID
+```
+
+```gherkin
+@AC-51 @persona-developer
+Scenario: A passing committed test cannot be replaced during checking
+  Given the developer has a matching lock for a supported test that passes against the base
+  And the working copy supplies failing source only while the runner is executing
+  When the developer runs "aperture dev spec lock fresh --check --base main"
+  Then the command exits with status 1 and names the committed test and "test passes"
+  And "acceptance.lock" has its original SHA-256
+```
+
+```gherkin
+@AC-52 @persona-developer
+Scenario: Repeating a binding check starts an independent execution
+  Given the developer has a passing "red-proof" check for one test pull request at commit H with execution ID A
+  When the developer requests "red-proof" again for H
+  Then the check passes and shows a different execution ID and attempt
+  And both records list the same protected runner, grader, input and product digests
+  And the runtime records show distinct instances, read-only inputs and separate writable scratch space
+```
+
+```gherkin
+@AC-53 @persona-developer
+Scenario Outline: A report cannot substitute for a trusted assertion
+  Given the developer has a matching lock and a previous report claiming RED
+  And <condition>
+  When the developer requests "red-proof" for that test pull request
+  Then the check fails and names the spec and "<reason>"
+  And the check reports no binding RED
+
+  Examples:
+    | condition                                                   | reason                |
+    | the submitted file also imports a custom helper              | unsupported assertion |
+    | the protected runner or its architecture is unavailable      | isolation unavailable |
+    | the runtime cannot enforce read-only inputs                  | isolation unavailable |
+    | the checkout writer can still modify the staged support data | isolation unavailable |
+    | only another attempt at the same commit supplied evidence    | wrong invocation      |
+    | the CLI observation agrees but the matcher result is missing | assertion unverified  |
+    | the earlier control failed                                  | earlier step failed   |
+    | the runner stopped before the case finished                  | incomplete execution  |
+```
+
+```gherkin
+@AC-54 @persona-developer
+Scenario Outline: The support file actually opened by the runner stays immutable
+  Given the developer has <directory> with a test that passes only when it reads "72" from "number.txt"
+  And the staged file contains "72" and the original checkout stays unchanged
+  And a process with the checkout owner's permissions requests a temporary change to "71" at the staged path during execution
+  When the developer runs "aperture dev spec lock fresh"
+  Then the command exits with status 1 and names the test as passing
+  And the independent fixture records a denied change and a read of "72"
+  And no "acceptance.lock" is written
+
+  Examples:
+    | directory          |
+    | a full checkout    |
+    | an isolated export |
+```
+
+### Spec state, retirement and role checks
 
 ```gherkin
 @AC-25 @persona-developer
