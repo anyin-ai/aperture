@@ -393,6 +393,13 @@ fn step_needs_planned(steps: &[&Value], failing_index: usize, what_enters: &[Str
                 if step_mentions_enters(steps[index], what_enters) {
                     return true;
                 }
+                if steps[index]["title"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .starts_with("When ")
+                {
+                    break;
+                }
             }
             _ => break,
         }
@@ -2744,6 +2751,82 @@ mod tests {
                 "outcome step should be accepted: {outcome_title}"
             );
         }
+    }
+
+    #[test]
+    fn separate_when_does_not_inherit_earlier_planned_when() {
+        let separate_when_fallback = json!([
+            {"title": "Given a checkout"},
+            {"title": "When the developer runs \"frob launch\""},
+            {"title": "When the developer runs \"git status\""},
+            {"title": "Then the command exits with status 0", "error": {"message": EXPECT}}
+        ]);
+        assert_eq!(
+            evaluate(&report(separate_when_fallback, "failed"), &enters())[0].verdict,
+            Verdict::NeedsNothing {
+                step: "Then the command exits with status 0".into()
+            }
+        );
+
+        let separate_when_with_and = json!([
+            {"title": "Given a checkout"},
+            {"title": "When the developer runs \"frob launch\""},
+            {"title": "When the developer runs \"git status\""},
+            {"title": "And passes \"--short\""},
+            {"title": "Then the exit code is 0", "error": {"message": EXPECT}}
+        ]);
+        assert_eq!(
+            evaluate(&report(separate_when_with_and, "failed"), &enters())[0].verdict,
+            Verdict::NeedsNothing {
+                step: "Then the exit code is 0".into()
+            }
+        );
+
+        let separate_when_structured = json!({"suites": [{"specs": [{
+            "title": "@AC-1 x", "file": "007-red/ac-1.spec.ts",
+            "tests": [{"results": [{
+                "status": "failed",
+                "errors": [{"message": EXPECT, "stack": "s1"}],
+                "steps": [
+                    {"title": "When the developer runs \"frob launch\"", "expectSteps": []},
+                    {"title": "When the developer runs \"git status\"", "expectSteps": []},
+                    {
+                        "title": "Then the command exits with status 0",
+                        "error": {"message": EXPECT, "stack": "s1"},
+                        "expectSteps": [{"title": "Expect \"toBe\"", "message": EXPECT, "stack": "s1"}]
+                    }
+                ]
+            }]}]
+        }]}]});
+        assert_eq!(
+            evaluate(&separate_when_structured, &enters())[0].verdict,
+            Verdict::NeedsNothing {
+                step: "Then the command exits with status 0".into()
+            }
+        );
+
+        let same_when_group = json!([
+            {"title": "Given a checkout"},
+            {"title": "When the developer runs \"frob launch\""},
+            {"title": "And passes \"--verbose\""},
+            {"title": "But does not pass \"--quiet\""},
+            {"title": "Then the output says \"frobnicated\"", "error": {"message": EXPECT}}
+        ]);
+        assert_eq!(
+            evaluate(&report(same_when_group, "failed"), &enters())[0].verdict,
+            Verdict::Red
+        );
+
+        let planned_in_and_step = json!([
+            {"title": "Given a checkout"},
+            {"title": "When the developer runs \"git status\""},
+            {"title": "And runs \"frob launch\""},
+            {"title": "Then the output says \"frobnicated\"", "error": {"message": EXPECT}}
+        ]);
+        assert_eq!(
+            evaluate(&report(planned_in_and_step, "failed"), &enters())[0].verdict,
+            Verdict::Red
+        );
     }
 
     #[test]
