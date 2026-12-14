@@ -428,11 +428,14 @@ pub fn spec(repo: &Repo, spec: &SpecDir, options: &Options) -> Result<Scorecard>
         }
     }
     let has_tests = !acceptance::files(repo, spec)?.is_empty();
+    let integrity_clean = findings(&[check::INTEGRITY]).is_empty();
     entries.push(red_proof(
+        repo,
         spec,
+        &base,
         state,
         has_tests,
-        repo.is_isolated(),
+        integrity_clean,
         lock.as_ref(),
     ));
     let roles = role::check(repo, Some(&base))?;
@@ -464,18 +467,124 @@ pub fn spec(repo: &Repo, spec: &SpecDir, options: &Options) -> Result<Scorecard>
     Ok(scorecard)
 }
 
-fn red_proof(
+const SHARED_RED_INPUTS: [&str; 7] = [
+    "tests/acceptance/_harness/",
+    "tests/acceptance/playwright.config.ts",
+    "tests/acceptance/package.json",
+    "tests/acceptance/tsconfig.json",
+    "pnpm-lock.yaml",
+    "quality/review-rules.yaml",
+    "docs/glossary.md",
+];
+
+fn is_commit_sha(value: &str) -> bool {
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_relevant_red_path(spec: &SpecDir, lock: &Lock, path: &str) -> bool {
+    if SHARED_RED_INPUTS
+        .iter()
+        .any(|prefix| path == *prefix || (prefix.ends_with('/') && path.starts_with(prefix)))
+    {
+        return true;
+    }
+    if path == spec.lock()
+        || path == spec.spec()
+        || path == spec.plan()
+        || path == spec.disputes()
+        || path.starts_with(&format!("{}/", spec.tests()))
+    {
+        return true;
+    }
+    lock.retires.iter().any(|retired| retired.file == path)
+}
+
+fn red_reuse_blockers(
+    repo: &Repo,
     spec: &SpecDir,
+    base: &str,
+    integrity_clean: bool,
+    lock: &Lock,
+) -> Vec<String> {
+    let mut reasons = Vec::new();
+    if !is_commit_sha(&lock.base)
+        || !git::succeeds(
+            &repo.root,
+            &["merge-base", "--is-ancestor", &lock.base, base],
+        )
+    {
+        reasons.push(format!(
+            "lock.base {} is not a trusted ancestor of base {}",
+            lock.base,
+            short(base)
+        ));
+    }
+    if !git::succeeds(
+        &repo.root,
+        &["cat-file", "-e", &format!("{base}:{}", spec.lock())],
+    ) {
+        reasons.push(format!(
+            "{} did not exist at base {}; fresh RED proof required",
+            spec.lock(),
+            short(base)
+        ));
+    }
+    match git::diff_paths(&repo.root, base) {
+        Ok(changed) => {
+            let relevant: Vec<String> = changed
+                .into_iter()
+                .filter(|path| is_relevant_red_path(spec, lock, path))
+                .collect();
+            if !relevant.is_empty() {
+                reasons.push(format!(
+                    "relevant RED inputs changed since {}: {}",
+                    short(base),
+                    relevant.join(", ")
+                ));
+            }
+        }
+        Err(error) => reasons.push(format!(
+            "cannot check changed RED inputs against {base}: {error}"
+        )),
+    }
+    if !integrity_clean {
+        reasons.push("acceptance-integrity reported mismatches against acceptance.lock".to_owned());
+    }
+    match crate::lock::runner_version(repo) {
+        Ok(installed) if installed != lock.runner => reasons.push(format!(
+            "installed runner {:?} differs from locked runner {:?}",
+            installed, lock.runner
+        )),
+        Ok(_) => {}
+        Err(error) => reasons.push(format!(
+            "cannot verify installed runner against lock: {error}"
+        )),
+    }
+    reasons
+}
+
+fn red_proof(
+    repo: &Repo,
+    spec: &SpecDir,
+    base: &str,
     state: State,
     has_tests: bool,
-    isolated: bool,
+    integrity_clean: bool,
     lock: Option<&Lock>,
 ) -> Entry {
-    let rerun = |base: &str| format!("aperture dev spec lock {} --check --base {base}", spec.name);
+    let rerun = |target: &str| {
+        format!(
+            "aperture dev spec lock {} --check --base {target}",
+            spec.name
+        )
+    };
     let bootstrap = role::BOOTSTRAP_SPECS.contains(&spec.name.as_str());
     match lock {
-        None if check::requires_lock(spec, state, has_tests, isolated) => {
-            Entry::new(RED, Route::Test, rerun("<merge base>"))
+        None if check::requires_lock(spec, state, has_tests, repo.is_isolated()) => {
+            Entry::new(RED, Route::Test, rerun(base))
                 .measured(
                     Status::Fail,
                     "missing acceptance.lock",
@@ -487,7 +596,7 @@ fn red_proof(
                     spec.name
                 )])
         }
-        None if bootstrap => Entry::new(RED, Route::Test, rerun("<merge base>"))
+        None if bootstrap => Entry::new(RED, Route::Test, rerun(base))
             .measured(
                 Status::Skip,
                 "bootstrap RED gate waived (ADR 0009); no acceptance.lock",
@@ -497,7 +606,7 @@ fn red_proof(
                 "bootstrap spec RED gate is waived by ADR 0009; not verified by CI red-proof"
                     .to_owned(),
             ]),
-        None => Entry::new(RED, Route::Test, rerun("<merge base>")).measured(
+        None => Entry::new(RED, Route::Test, rerun(base)).measured(
             Status::Skip,
             "no acceptance.lock yet",
             "every test RED at its lock's base",
@@ -522,25 +631,42 @@ fn red_proof(
                 "bootstrap spec RED gate is waived by ADR 0009; not verified by CI red-proof"
                     .to_owned(),
             ]),
-        Some(lock) => Entry::new(RED, Route::Test, rerun(&lock.base))
-            .measured(
-                Status::Pass,
-                format!(
-                    "{} tests locked RED at {}",
-                    lock.tests.len(),
-                    short(&lock.base)
-                ),
-                "every test RED at its lock's base",
-            )
-            .with_evidence(vec![
-                format!(
-                    "{} records base {} and runner {}",
-                    spec.lock(),
-                    lock.base,
-                    lock.runner
-                ),
-                "the red-proof job proved RED on the test pull request".to_owned(),
-            ]),
+        Some(lock) => {
+            let blockers = red_reuse_blockers(repo, spec, base, integrity_clean, lock);
+            if blockers.is_empty() {
+                Entry::new(RED, Route::Test, rerun(&lock.base))
+                    .measured(
+                        Status::Pass,
+                        format!(
+                            "{} tests locked RED at {} (reused: trusted ancestry and unchanged inputs)",
+                            lock.tests.len(),
+                            short(&lock.base)
+                        ),
+                        "every test RED at its lock's base",
+                    )
+                    .with_evidence(vec![
+                        format!(
+                            "{} records ancestor base {} and runner {}",
+                            spec.lock(),
+                            lock.base,
+                            lock.runner
+                        ),
+                        "trusted ancestry verified and no relevant RED inputs changed since base"
+                            .to_owned(),
+                    ])
+            } else {
+                Entry::new(RED, Route::Test, rerun(base))
+                    .measured(
+                        Status::Fail,
+                        format!(
+                            "fresh RED proof required ({} reuse blockers)",
+                            blockers.len()
+                        ),
+                        "every test RED at its lock's base",
+                    )
+                    .with_evidence(blockers)
+            }
+        }
     }
 }
 
@@ -1290,40 +1416,154 @@ mod tests {
 
     #[test]
     fn red_proof_fails_missing_lock_for_delivered_and_tested_specs_except_000_boot() {
-        let boot = SpecDir::parse("000-boot").unwrap();
-        let delivery = SpecDir::parse("001-delivery-tooling").unwrap();
-        let approved = SpecDir::parse("002-sign-in").unwrap();
-        assert_eq!(
-            red_proof(&boot, State::Delivered, true, false, None).status,
-            Status::Skip
-        );
-        assert_eq!(
-            red_proof(&approved, State::Approved, false, false, None).status,
-            Status::Skip
-        );
-        assert_eq!(
-            red_proof(&approved, State::Approved, true, true, None).status,
-            Status::Skip
-        );
-        assert_eq!(
-            red_proof(&approved, State::Approved, true, false, None).status,
-            Status::Fail
-        );
-        assert_eq!(
-            red_proof(&delivery, State::Delivered, true, false, None).status,
-            Status::Fail
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("tests/acceptance/node_modules/@playwright/test"))
+            .unwrap();
+        std::fs::write(
+            root.join("tests/acceptance/node_modules/@playwright/test/package.json"),
+            r#"{"version":"1.65.2"}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("specs/001-good")).unwrap();
+        std::fs::write(root.join("README.md"), "base\n").unwrap();
+        git::run(root, &["init", "--quiet", "--initial-branch=main"]).unwrap();
+        git::run(root, &["add", "--all"]).unwrap();
+        git::run(
+            root,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "base",
+            ],
+        )
+        .unwrap();
+        let base_sha = git::resolve(root, "HEAD").unwrap();
+
         let lock = Lock {
             version: 1,
-            spec: "001-delivery-tooling".into(),
-            base: "a".repeat(40),
+            spec: "001-good".into(),
+            base: base_sha.clone(),
             runner: "@playwright/test 1.65.2".into(),
             harness: BTreeMap::new(),
             tests: Vec::new(),
             retires: Vec::new(),
             support: BTreeMap::new(),
         };
-        let waived = red_proof(&delivery, State::Delivered, true, false, Some(&lock));
+        std::fs::write(
+            root.join("specs/001-good/acceptance.lock"),
+            serde_json::to_string_pretty(&lock).unwrap(),
+        )
+        .unwrap();
+        git::run(root, &["add", "specs/001-good/acceptance.lock"]).unwrap();
+        git::run(
+            root,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "add lock",
+            ],
+        )
+        .unwrap();
+        let locked_base = git::resolve(root, "HEAD").unwrap();
+
+        let repo = Repo::new(root.to_path_buf(), None);
+        let iso_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(iso_dir.path().join(".git/aperture")).unwrap();
+        std::fs::write(iso_dir.path().join(repo::ISOLATED_METADATA), "{}").unwrap();
+        let iso_repo = Repo::new(iso_dir.path().to_path_buf(), None);
+
+        let boot = SpecDir::parse("000-boot").unwrap();
+        let delivery = SpecDir::parse("001-delivery-tooling").unwrap();
+        let approved = SpecDir::parse("002-sign-in").unwrap();
+        assert_eq!(
+            red_proof(
+                &repo,
+                &boot,
+                &locked_base,
+                State::Delivered,
+                true,
+                true,
+                None
+            )
+            .status,
+            Status::Skip
+        );
+        assert_eq!(
+            red_proof(
+                &repo,
+                &approved,
+                &locked_base,
+                State::Approved,
+                false,
+                true,
+                None
+            )
+            .status,
+            Status::Skip
+        );
+        assert_eq!(
+            red_proof(
+                &iso_repo,
+                &approved,
+                &locked_base,
+                State::Approved,
+                true,
+                true,
+                None
+            )
+            .status,
+            Status::Skip
+        );
+        assert_eq!(
+            red_proof(
+                &repo,
+                &approved,
+                &locked_base,
+                State::Approved,
+                true,
+                true,
+                None
+            )
+            .status,
+            Status::Fail
+        );
+        assert_eq!(
+            red_proof(
+                &repo,
+                &delivery,
+                &locked_base,
+                State::Delivered,
+                true,
+                true,
+                None
+            )
+            .status,
+            Status::Fail
+        );
+        let waived = red_proof(
+            &repo,
+            &delivery,
+            &locked_base,
+            State::Delivered,
+            true,
+            true,
+            Some(&lock),
+        );
         assert_eq!(waived.status, Status::Skip);
         assert!(waived.metric.contains("waived"), "{}", waived.metric);
         assert!(
@@ -1331,10 +1571,103 @@ mod tests {
             "{:?}",
             waived.evidence
         );
+
         let normal = SpecDir::parse("001-good").unwrap();
-        assert_eq!(
-            red_proof(&normal, State::Delivered, true, false, Some(&lock)).status,
-            Status::Pass
+        // Product-only commit atop locked_base: trusted ancestor + unchanged RED inputs -> Pass (reused)
+        std::fs::write(root.join("README.md"), "product change\n").unwrap();
+        git::run(root, &["add", "README.md"]).unwrap();
+        git::run(
+            root,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "product only",
+            ],
+        )
+        .unwrap();
+        let reused = red_proof(
+            &repo,
+            &normal,
+            &locked_base,
+            State::Delivered,
+            true,
+            true,
+            Some(&lock),
+        );
+        assert_eq!(reused.status, Status::Pass, "{reused:?}");
+
+        // Untrusted lock.base (non-ancestor SHA) -> Fail (requires fresh RED)
+        let bad_base_lock = Lock {
+            base: "f".repeat(40),
+            ..lock.clone()
+        };
+        let bad_base = red_proof(
+            &repo,
+            &normal,
+            &locked_base,
+            State::Delivered,
+            true,
+            true,
+            Some(&bad_base_lock),
+        );
+        assert_eq!(bad_base.status, Status::Fail, "{bad_base:?}");
+        assert!(
+            bad_base
+                .evidence
+                .iter()
+                .any(|e| e.contains("not a trusted ancestor")),
+            "{:?}",
+            bad_base.evidence
+        );
+
+        // Changing a relevant shared input (_harness) -> Fail (requires fresh RED)
+        std::fs::create_dir_all(root.join("tests/acceptance/_harness")).unwrap();
+        std::fs::write(
+            root.join("tests/acceptance/_harness/suite.ts"),
+            "// changed\n",
+        )
+        .unwrap();
+        git::run(root, &["add", "tests/acceptance/_harness/suite.ts"]).unwrap();
+        git::run(
+            root,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "change harness",
+            ],
+        )
+        .unwrap();
+        let dirty_input = red_proof(
+            &repo,
+            &normal,
+            &locked_base,
+            State::Delivered,
+            true,
+            true,
+            Some(&lock),
+        );
+        assert_eq!(dirty_input.status, Status::Fail, "{dirty_input:?}");
+        assert!(
+            dirty_input
+                .evidence
+                .iter()
+                .any(|e| e.contains("relevant RED inputs changed")),
+            "{:?}",
+            dirty_input.evidence
         );
     }
 
