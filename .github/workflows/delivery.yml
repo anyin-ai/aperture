@@ -35,6 +35,10 @@ jobs:
         id: build
         env:
           MERGE_BASE: ${{ steps.base.outputs.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           git worktree add --detach "$RUNNER_TEMP/base" "$MERGE_BASE"
@@ -43,11 +47,17 @@ jobs:
           if [ -d "$RUNNER_TEMP/base/tools/delivery" ]; then
             cp "$RUNNER_TEMP/bin/product" "$RUNNER_TEMP/bin/grader"
             echo "binding=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::The merge base $MERGE_BASE has no tools/delivery, so the delivery checks are built from this pull request and do not block it (bootstrap, ADR 0009)."
+          elif git cat-file -e "${BASE_SHA}:tools/delivery/Cargo.toml" 2>/dev/null; then
+            echo "::error::The base branch ($BASE_REF at $BASE_SHA) already has tools/delivery, but this PR's merge base $MERGE_BASE predates it; merge $BASE_REF before running delivery checks."
+            exit 1
+          elif [ "$REPOSITORY" = "anyin-ai/aperture" ] && [ "$BASE_REF" = "main" ] && [ "$PR_NUMBER" = "25" ]; then
+            echo "::warning::Authorized bootstrap PR #$PR_NUMBER: merge base $MERGE_BASE has no tools/delivery, so delivery checks are built from this pull request and run advisory (ADR 0009)."
             bazel build --config=ci //apps/cli:aperture
             cp -L bazel-bin/apps/cli/aperture "$RUNNER_TEMP/bin/grader"
             echo "binding=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Merge base $MERGE_BASE has no trusted tools/delivery and PR #$PR_NUMBER against $BASE_REF is not an authorized bootstrap rollout (ADR 0009)."
+            exit 1
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -459,6 +459,117 @@ impl<'a> Checker<'a> {
                     .at(&retired.file),
                 );
             }
+            let retired_key = self.normalise_key(&retired.scenario);
+            let matching_entry = doc
+                .supersedes
+                .iter()
+                .find(|entry| self.normalise(&entry.spec, &entry.tag) == retired_key);
+            let Some(entry) = matching_entry else {
+                findings.push(
+                    Finding::new(
+                        INTEGRITY,
+                        format!(
+                            "acceptance.lock retires {} ({}), which {} does not list under Supersedes",
+                            retired.scenario,
+                            retired.file,
+                            doc.dir.spec()
+                        ),
+                    )
+                    .at(spec.lock()),
+                );
+                continue;
+            };
+            if let Ok(target) = self.repo.resolve(&entry.spec) {
+                let target_prefix = format!("{}/", target.tests());
+                if !retired.file.starts_with(&target_prefix) {
+                    findings.push(
+                        Finding::new(
+                            INTEGRITY,
+                            format!(
+                                "acceptance.lock retires {} using {}, which is outside {}",
+                                retired.scenario,
+                                retired.file,
+                                target.tests()
+                            ),
+                        )
+                        .at(spec.lock()),
+                    );
+                } else {
+                    let target_cases = acceptance::cases(self.repo, &target)?;
+                    let cites_tag = target_cases.iter().any(|case| {
+                        case.file == retired.file && case.tags.iter().any(|tag| tag == &entry.tag)
+                    });
+                    if !cites_tag {
+                        findings.push(
+                            Finding::new(
+                                INTEGRITY,
+                                format!(
+                                    "acceptance.lock retires {} using {}, which does not cite {}",
+                                    retired.scenario, retired.file, entry.tag
+                                ),
+                            )
+                            .at(spec.lock()),
+                        );
+                    }
+                    if let Some(target_lock) = Lock::load(self.repo, &target)? {
+                        let matches_locked = target_lock.tests.iter().any(|locked_test| {
+                            locked_test.file == retired.file
+                                && locked_test.scenario == entry.tag
+                                && locked_test.sha256 == retired.sha256
+                        });
+                        if !matches_locked {
+                            findings.push(
+                                Finding::new(
+                                    INTEGRITY,
+                                    format!(
+                                        "acceptance.lock retires {} ({}), which does not match {}'s locked test entry",
+                                        retired.scenario,
+                                        retired.file,
+                                        target.lock()
+                                    ),
+                                )
+                                .at(spec.lock()),
+                            );
+                        }
+                    }
+                }
+            }
+            if let Some(replacement_tag) = &entry.replaced_by {
+                match &retired.replacement {
+                    None => findings.push(
+                        Finding::new(
+                            INTEGRITY,
+                            format!(
+                                "Supersedes says {} is replaced by {replacement_tag}, but acceptance.lock names no replacement file",
+                                entry.key()
+                            ),
+                        )
+                        .at(spec.lock()),
+                    ),
+                    Some(rep_file) => {
+                        let in_lock = lock.tests.iter().any(|locked_test| {
+                            locked_test.file == *rep_file
+                                && locked_test.scenario == *replacement_tag
+                        });
+                        let in_cases = cases.iter().any(|case| {
+                            case.file == *rep_file
+                                && case.tags.iter().any(|tag| tag == replacement_tag)
+                        });
+                        if !in_lock || !in_cases {
+                            findings.push(
+                                Finding::new(
+                                    INTEGRITY,
+                                    format!(
+                                        "acceptance.lock names replacement {rep_file} for {} ({replacement_tag}), which is not an active locked test for {replacement_tag}",
+                                        entry.key()
+                                    ),
+                                )
+                                .at(spec.lock()),
+                            );
+                        }
+                    }
+                }
+            }
         }
         for entry in &doc.supersedes {
             let wanted = self.normalise(&entry.spec, &entry.tag);
@@ -851,5 +962,126 @@ mod tests {
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].check, INTEGRITY);
         assert!(!findings[0].message.contains("missing"), "{}", findings[0]);
+    }
+
+    #[test]
+    fn integrity_rejects_undeclared_wrong_file_and_unreplaced_retirements() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(root.join("quality")).unwrap();
+        std::fs::create_dir_all(root.join("specs/001-good")).unwrap();
+        std::fs::create_dir_all(root.join("specs/002-new")).unwrap();
+        std::fs::create_dir_all(root.join("tests/acceptance/001-good")).unwrap();
+        std::fs::create_dir_all(root.join("tests/acceptance/002-new")).unwrap();
+        std::fs::write(
+            root.join("docs/glossary.md"),
+            "| Word | Means |\n|---|---|\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("quality/review-rules.yaml"),
+            "spec_layout:\n  spec_headings: []\n  plan_headings: []\nscenario_tags: []\nobservable: []\nbanned_phrases: []\nrisk_rules: []\nanti_cheat:\n  code_extensions: [rs]\n  test_paths: []\n  rules: []\n",
+        )
+        .unwrap();
+        let old_file = "tests/acceptance/001-good/ac-1.spec.ts";
+        let rep_file = "tests/acceptance/002-new/ac-1.spec.ts";
+        std::fs::write(
+            root.join(old_file),
+            "test(\"@AC-1 old\", async () => {});\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(rep_file),
+            "test(\"@AC-1 new\", async () => {});\n",
+        )
+        .unwrap();
+        let old_sha = lock::sha256(&root.join(old_file)).unwrap();
+        let rep_sha = lock::sha256(&root.join(rep_file)).unwrap();
+
+        let repo = Repo::new(root.to_path_buf(), None);
+        let checker = Checker::new(&repo).unwrap();
+        let new_spec = SpecDir::parse("002-new").unwrap();
+        let base_doc = SpecDoc::from_parts(
+            new_spec.clone(),
+            "# 002. New\n\n## Supersedes\n\n- `good @AC-1`. Replaced by `@AC-1`.\n".into(),
+            None,
+            Parsed {
+                scenarios: vec![scenario(&["@AC-1"], 1)],
+                errors: vec![],
+            },
+        );
+        let new_cases = vec![case(rep_file, &["@AC-1"])];
+
+        let undeclared = Lock {
+            version: 1,
+            spec: "002-new".into(),
+            base: "a".repeat(40),
+            runner: "@playwright/test 1.65.2".into(),
+            harness: BTreeMap::new(),
+            tests: vec![lock::LockedTest {
+                file: rep_file.into(),
+                scenario: "@AC-1".into(),
+                sha256: rep_sha.clone(),
+            }],
+            retires: vec![
+                lock::Retired {
+                    scenario: "good @AC-1".into(),
+                    file: old_file.into(),
+                    sha256: old_sha.clone(),
+                    replacement: Some(rep_file.into()),
+                },
+                lock::Retired {
+                    scenario: "good @AC-2".into(),
+                    file: old_file.into(),
+                    sha256: old_sha.clone(),
+                    replacement: None,
+                },
+            ],
+            support: BTreeMap::new(),
+        };
+        let doc_no_resolve = SpecDoc::from_parts(
+            new_spec.clone(),
+            "# 002. New\n\n## Supersedes\n\nNone.\n".into(),
+            None,
+            Parsed {
+                scenarios: vec![scenario(&["@AC-1"], 1)],
+                errors: vec![],
+            },
+        );
+        let undeclared_findings = checker
+            .integrity(&doc_no_resolve, &undeclared, &new_cases)
+            .unwrap();
+        assert!(
+            undeclared_findings
+                .iter()
+                .any(|f| f.message.contains("does not list under Supersedes")),
+            "{undeclared_findings:?}"
+        );
+
+        let missing_rep = Lock {
+            retires: vec![lock::Retired {
+                scenario: "good @AC-1".into(),
+                file: "tests/acceptance/002-new/ac-1.spec.ts".into(),
+                sha256: rep_sha,
+                replacement: None,
+            }],
+            ..undeclared
+        };
+        let missing_rep_findings = checker
+            .integrity(&base_doc, &missing_rep, &new_cases)
+            .unwrap();
+        assert!(
+            missing_rep_findings
+                .iter()
+                .any(|f| f.message.contains("outside tests/acceptance/001-good")),
+            "{missing_rep_findings:?}"
+        );
+        assert!(
+            missing_rep_findings
+                .iter()
+                .any(|f| f.message.contains("names no replacement file")),
+            "{missing_rep_findings:?}"
+        );
     }
 }
