@@ -19,6 +19,7 @@ Under the bootstrap exemption in [ADR 0009](../../docs/adr/0009-delivery-tooling
 - `aperture dev spec new|check|lock`
 - `aperture dev role start|check`
 - `aperture dev verify spec <NNN>` with `--json` and `--packet`
+- A local verifier wrapper that records which checkout produced each report. A developer can see which files the scorecard used, including with `--reports`, and why a report was refused.
 - `aperture dev doctor`
 - CI checks: `scenario-trace`, `acceptance-integrity`, the RED proof, the anti-cheat scan, `role-separation`. Each is built and run from the merge base.
 - The checks live in `tools/delivery/`, apart from product code. The shared acceptance-test harness lives in `tests/acceptance/_harness/`.
@@ -231,6 +232,107 @@ Scenario: The packet has the eight sections in order
   Then the output has the eight review-packet sections in the order "AGENTS.md" gives
   And the section "Not verified" says "none"
 ```
+
+In AC-41 through AC-47, A and B stand for full Git commit IDs. The [verifier wrapper](plan.md#binding-reports-to-a-checkout) runs the existing tools. A run starts before the first tool runs and has its own output directory. The manifest records what those tools wrote.
+
+```gherkin
+@AC-41 @persona-developer
+Scenario: A fresh run leaves unrelated reports alone
+  Given a clean checkout of "good" at A and an unrelated "fresh/unit/old.xml" with a known SHA-256
+  And the tools will write passing reports including two unit files and a nested SARIF file
+  When the developer runs the verifier wrapper for "good" with output root "fresh"
+  Then the wrapper exits with status 0 and prints a new run ID, A and the merge base
+  And the manifest lists only this run's outputs with their producer, relative path and SHA-256
+  And "fresh/unit/old.xml" still has its original SHA-256 and is absent from the manifest
+```
+
+```gherkin
+@AC-42 @persona-developer
+Scenario: An explicit directory selects the reports the scorecard uses
+  Given a passing run for "good" at HEAD in "fresh" and unrelated reports in the default directory
+  When the developer runs "aperture dev verify spec good --reports fresh --json"
+  Then the command exits with status 0
+  And the output and "verification.json" show the same ten checks, commit, base and run ID
+  And the listed paths and SHA-256 values match exactly the files produced in that run
+```
+
+```gherkin
+@AC-43 @persona-developer
+Scenario Outline: An earlier run cannot become evidence for a new checkout
+  Given a passing run for "good" at A
+  And HEAD advanced to B through <change> without another run
+  When the developer runs "aperture dev verify spec good --json"
+  Then the command exits with status 1 and names expected B, produced A and how to rerun the wrapper
+  And "verification.json" shows failure without crediting A's results
+
+  Examples:
+    | change                                   |
+    | a source edit                            |
+    | a merge bringing in changes from main    |
+    | only verification.md and a held-out test |
+```
+
+```gherkin
+@AC-44 @persona-developer
+Scenario Outline: The active run must be complete and unchanged
+  Given a passing run for "good" followed by <change>
+  When the developer runs "aperture dev verify spec good --json"
+  Then the command exits with status 1 and shows the affected input, route "IMPL" and "<reason>"
+  And the anti-cheat entry still shows its independent result
+
+  Examples:
+    | change                                               | reason          |
+    | removal of the producer record                       | unbound         |
+    | replacement of a unit XML file with other passing XML | digest mismatch |
+    | an extra nested SARIF JSON file inside the active run | unexpected file |
+    | deletion of a replacement scenario's acceptance XML   | missing file    |
+    | a mutation producer record naming another run ID      | mixed run       |
+    | a different resolved merge base                       | wrong base      |
+```
+
+```gherkin
+@AC-45 @persona-developer
+Scenario Outline: A cached pass cannot override the selected reports
+  Given a passing "verification.json" for "good" at the same HEAD and base
+  And <condition>
+  When the developer runs "aperture dev verify spec good <options>"
+  Then the command exits with status 1 and the diagnostic names the selected directory and "<reason>"
+  And "verification.json" records failure and no passing packet is printed
+
+  Examples:
+    | condition                                 | options                  | reason          |
+    | the default run's unit XML changed        | --packet                 | digest mismatch |
+    | "other" contains an unbound copy          | --packet --reports other | unbound         |
+    | "other" was produced at an earlier commit | --packet --reports other | wrong commit    |
+```
+
+```gherkin
+@AC-46 @persona-developer
+Scenario: A fresh run after verification distinguishes a waived proof
+  Given "verification.md" for "001-delivery-tooling" names A and B adds only verifier files
+  And the stored scorecard describes A, the wrapper completed successfully at B and ADR 0009 waives RED
+  When the developer runs "aperture dev verify spec 001 --packet"
+  Then the command exits with status 0 and shows the eight sections in order
+  And "Scorecard and provenance" names verified change A, tested checkout B and B's run ID
+  And "red-proof" shows "skip" and "Not verified" names the bootstrap waiver instead of "none"
+```
+
+```gherkin
+@AC-47 @persona-developer
+Scenario Outline: An interrupted run cannot revive an earlier pass
+  Given an earlier passing run for "good" and <condition>
+  When the developer runs the verifier wrapper for "good" again with the same output root
+  Then the wrapper exits with status 1 and names "<reason>"
+  And the verifier-controlled active record for this worktree and canonical output root is absent
+
+  Examples:
+    | condition                                      | reason           |
+    | HEAD changes during the unit run                | checkout changed |
+    | the linter exits before producing its report    | incomplete run   |
+    | the converter receives an older mutation output | unbound          |
+```
+
+The maintainer approved a one-time migration of `checkout.ts` and its matching support hash **only after this amendment lands**. The [plan](plan.md#fixture-migration) records the exact boundary.
 
 ```gherkin
 @AC-22 @persona-developer
