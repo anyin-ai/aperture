@@ -1,0 +1,52 @@
+schema_version: 1
+supplements: docs/adr/0008-infrastructure-licences.md
+adr: docs/adr/0013-m0-dependency-licences.md
+enforced: false
+common_rules:
+  - Entries apply only to the exact pinned version, lockfile, integrity digest, and unmodified upstream package.
+  - Any change in version, digest, SPDX expression, upstream content, or packaging invalidates the entry and requires human re-review.
+  - Unclear or incomplete evidence fails closed.
+  - Entries must not be added or bypassed automatically.
+
+decisions:
+  - ecosystem: npm
+    package: caniuse-lite
+    version: "1.0.30001829"
+    spdx: CC-BY-4.0
+    status: proposed
+    lockfile: pnpm-lock.yaml
+    integrity: sha512-FeVvlaVr3r+cdHIYXyZhtVkqroSYjYaoNxItxQNjusurUE+IqODawDsbzk02HJgi2RdKiaGGFm+EKbXku+yITg==
+    observed_use: >-
+      Direct dependency of next@16.4.6 in pnpm-lock.yaml. Observed in both
+      Linux amd64 and arm64 web images on fddadfe, including data files and
+      seven JS unpacker files under dist/unpacker.
+    conditions:
+      - Scoped to apps/web only, with no data-only claim.
+      - Retain CC-BY-4.0 attribution and all upstream notices in distributed artifacts.
+
+  - ecosystem: npm
+    package: "@img/sharp-wasm32"
+    version: "0.35.6"
+    spdx: Apache-2.0 AND LGPL-3.0-or-later AND MIT
+    status: proposed
+    lockfile: pnpm-lock.yaml
+    integrity: sha512-rHnklXQRJbyqcbSXK6mKSep9M9XM70xtiYQfwmlgzlWDgXutzvDXRL8Si2lYleuypW1VENqZoupsiKJEaS0kjg==
+    observed_use: >-
+      Optional WASM fallback in pnpm-lock.yaml, not present in either Linux
+      amd64 or arm64 web application tree on fddadfe.
+    conditions:
+      - Must remain an unused optional fallback excluded from shipped code, images, and client bundles.
+
+  - ecosystem: maven
+    package: org.checkerframework:dataflow-nullaway
+    version: "4.3.1"
+    spdx: GPL-2.0-only WITH Classpath-exception-2.0
+    status: proposed
+    lockfile: maven_install.json
+    integrity: sha256:dc7b9ceddc9a68a1ffa9d66b5d62967ca3843712a671127c5a6c184f23a4f940
+    observed_use: >-
+      Transitive dependency of com.uber.nullaway:nullaway in maven_install.json,
+      with no runtime JAR in either Linux amd64 or arm64 services/core-api
+      image on fddadfe.
+    conditions:
+      - Must remain a build-time compiler plugin dependency excluded from shipped runtime JARs and images.
