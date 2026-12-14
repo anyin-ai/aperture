@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, posix, relative, sep } from "node:path";
+import ts from "typescript";
 
 export type State = "approved" | "tested" | "delivered";
 
@@ -12,6 +13,7 @@ export interface SpecFolder {
 export interface RetiredCase {
   readonly file: string;
   readonly tag: string;
+  readonly titlePathChunks: readonly (readonly string[])[];
 }
 
 interface LockedTest {
@@ -38,10 +40,21 @@ interface Supersede {
   readonly replacedBy: string | null;
 }
 
+interface CandidateRetirement {
+  readonly targetSpec: string;
+  readonly targetTag: string;
+  readonly replacementSpec: string;
+  readonly replacementTag: string;
+  readonly relFile: string;
+  readonly retiredAbs: string;
+}
+
 const SPEC_NAME = /^\d{3}-[a-z0-9-]+$/;
 const SUPERSEDE = /^-\s+`?([A-Za-z0-9][\w-]*)\s+(@AC-\d+)`?/;
 const REPLACED = /replaced by `?(@AC-\d+)/i;
 const AC_TAG = /^@AC-\d+$/;
+const TEST_MODIFIERS = new Set(["only", "skip", "fixme", "fail"]);
+const DESCRIBE_MODIFIERS = new Set(["only", "skip", "fixme", "serial", "parallel"]);
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -170,6 +183,135 @@ function loadLock(path: string): Lock | null {
   }
 }
 
+function unwrapParens(expr: ts.Expression): ts.Expression {
+  let current = expr;
+  while (ts.isParenthesizedExpression(current)) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function isTestCallee(expr: ts.Expression): boolean {
+  const target = unwrapParens(expr);
+  if (ts.isIdentifier(target)) {
+    return target.text === "test";
+  }
+  if (ts.isPropertyAccessExpression(target)) {
+    const base = unwrapParens(target.expression);
+    return ts.isIdentifier(base) && base.text === "test" && TEST_MODIFIERS.has(target.name.text);
+  }
+  return false;
+}
+
+function isDescribeCallee(expr: ts.Expression): boolean {
+  const target = unwrapParens(expr);
+  if (ts.isIdentifier(target)) {
+    return target.text === "describe";
+  }
+  if (ts.isPropertyAccessExpression(target)) {
+    const base = unwrapParens(target.expression);
+    if (ts.isIdentifier(base) && base.text === "test" && target.name.text === "describe") {
+      return true;
+    }
+    if (
+      ts.isPropertyAccessExpression(base) &&
+      ts.isIdentifier(unwrapParens(base.expression)) &&
+      (unwrapParens(base.expression) as ts.Identifier).text === "test" &&
+      base.name.text === "describe" &&
+      DESCRIBE_MODIFIERS.has(target.name.text)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function titleChunks(node: ts.Expression | undefined): string[] | null {
+  if (!node) {
+    return null;
+  }
+  const unwrapped = unwrapParens(node);
+  if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
+    return [unwrapped.text];
+  }
+  if (ts.isTemplateExpression(unwrapped)) {
+    return [unwrapped.head.text, ...unwrapped.templateSpans.map((span) => span.literal.text)];
+  }
+  return null;
+}
+
+function extractMatchingTitlePaths(fileAbs: string, tag: string): (readonly string[])[][] {
+  let text: string;
+  try {
+    text = readFileSync(fileAbs, "utf8");
+  } catch {
+    return [];
+  }
+  const tagPattern = new RegExp(`(?<![A-Za-z0-9_@-])${escapeRegExp(tag)}(?![A-Za-z0-9_-])`);
+  const source = ts.createSourceFile(fileAbs, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const results: (readonly string[])[][] = [];
+
+  function visit(node: ts.Node, describeStack: readonly (readonly string[])[]): void {
+    if (ts.isCallExpression(node)) {
+      if (isDescribeCallee(node.expression)) {
+        const chunks = titleChunks(node.arguments[0]);
+        const nextStack =
+          chunks && chunks.some((chunk) => chunk.length > 0)
+            ? [...describeStack, chunks]
+            : describeStack;
+        for (const arg of node.arguments.slice(chunks ? 1 : 0)) {
+          visit(arg, nextStack);
+        }
+        return;
+      }
+      if (isTestCallee(node.expression)) {
+        const chunks = titleChunks(node.arguments[0]);
+        if (chunks && chunks.some((chunk) => tagPattern.test(chunk))) {
+          results.push([...describeStack, chunks]);
+        }
+      }
+    }
+    ts.forEachChild(node, (child) => visit(child, describeStack));
+  }
+
+  visit(source, []);
+  return results;
+}
+
+function resolvesToActiveReplacement(
+  startKey: string,
+  graph: ReadonlyMap<string, readonly CandidateRetirement[]>,
+): boolean {
+  const startEdges = graph.get(startKey);
+  if (!startEdges || startEdges.length === 0) {
+    return false;
+  }
+  const stack: { key: string; visited: ReadonlySet<string> }[] = startEdges.map((edge) => ({
+    key: `${edge.replacementSpec} ${edge.replacementTag}`,
+    visited: new Set([startKey, `${edge.replacementSpec} ${edge.replacementTag}`]),
+  }));
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) {
+      continue;
+    }
+    const nextEdges = graph.get(current.key);
+    if (!nextEdges || nextEdges.length === 0) {
+      continue;
+    }
+    for (const edge of nextEdges) {
+      const nextKey = `${edge.replacementSpec} ${edge.replacementTag}`;
+      if (current.visited.has(nextKey)) {
+        return false;
+      }
+      const nextVisited = new Set(current.visited);
+      nextVisited.add(nextKey);
+      stack.push({ key: nextKey, visited: nextVisited });
+    }
+  }
+  return true;
+}
+
 export function specs(repository: string): SpecFolder[] {
   const dir = join(repository, "specs");
   if (!existsSync(dir)) {
@@ -192,7 +334,8 @@ export function specs(repository: string): SpecFolder[] {
 export function retiredCases(repository: string): RetiredCase[] {
   const acceptance = join(repository, "tests", "acceptance");
   const all = specs(repository);
-  const cases: RetiredCase[] = [];
+  const candidates: CandidateRetirement[] = [];
+
   for (const spec of all.filter((item) => item.state === "delivered")) {
     const lock = loadLock(join(repository, "specs", spec.name, "acceptance.lock"));
     const specPath = join(repository, "specs", spec.name, "spec.md");
@@ -222,7 +365,7 @@ export function retiredCases(repository: string): RetiredCase[] {
         continue;
       }
       const target = resolveSpec(all, targetRef);
-      if (!target) {
+      if (!target || target.name === spec.name || replacement === file) {
         continue;
       }
       const declared = supersedes.find(
@@ -275,23 +418,60 @@ export function retiredCases(repository: string): RetiredCase[] {
       if (!existsSync(replacementAbs) || sha256(replacementAbs) !== replacementLocked.sha256) {
         continue;
       }
+      if (extractMatchingTitlePaths(replacementAbs, declared.replacedBy).length === 0) {
+        continue;
+      }
       const relFile = relative(acceptance, retiredAbs).split(sep).join("/");
-      cases.push({ file: relFile, tag: targetTag });
+      candidates.push({
+        targetSpec: target.name,
+        targetTag,
+        replacementSpec: spec.name,
+        replacementTag: declared.replacedBy,
+        relFile,
+        retiredAbs,
+      });
+    }
+  }
+
+  const graph = new Map<string, CandidateRetirement[]>();
+  for (const candidate of candidates) {
+    const key = `${candidate.targetSpec} ${candidate.targetTag}`;
+    const list = graph.get(key) ?? [];
+    list.push(candidate);
+    graph.set(key, list);
+  }
+
+  const cases: RetiredCase[] = [];
+  for (const candidate of candidates) {
+    const key = `${candidate.targetSpec} ${candidate.targetTag}`;
+    if (!resolvesToActiveReplacement(key, graph)) {
+      continue;
+    }
+    const titlePaths = extractMatchingTitlePaths(candidate.retiredAbs, candidate.targetTag);
+    for (const titlePathChunks of titlePaths) {
+      cases.push({ file: candidate.relFile, tag: candidate.targetTag, titlePathChunks });
     }
   }
   return cases;
 }
 
 export function retired(repository: string): string[] {
-  return retiredCases(repository).map((item) => item.file);
+  return [...new Set(retiredCases(repository).map((item) => item.file))];
+}
+
+function chunksPattern(chunks: readonly string[]): string {
+  return chunks.map(escapeRegExp).join(".*?");
 }
 
 function retiredInvert(projectName: string, cases: readonly RetiredCase[]): RegExp[] {
   return cases.map((item) => {
     const filePattern = escapeRegExp(item.file).replaceAll("/", "[\\\\/]");
-    return new RegExp(
-      `^${escapeRegExp(projectName)} ${filePattern} (?:.*(?<![A-Za-z0-9_@-]))?${escapeRegExp(item.tag)}(?![A-Za-z0-9_-])`,
-    );
+    const parts = [
+      escapeRegExp(projectName),
+      filePattern,
+      ...item.titlePathChunks.map(chunksPattern),
+    ];
+    return new RegExp(`^${parts.join(" ")}(?: @\\S+)*$`);
   });
 }
 

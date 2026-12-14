@@ -53,6 +53,18 @@ pub struct Checker<'a> {
     tags: Vec<Regex>,
 }
 
+type ScenarioKey = (String, String);
+type RetirementGraph = BTreeMap<ScenarioKey, Vec<(String, Option<String>)>>;
+
+struct RetirementLink<'a> {
+    check: &'static str,
+    location: &'a str,
+    source_spec: &'a SpecDir,
+    target_spec: &'a SpecDir,
+    target_tag: &'a str,
+    replacement_tag: &'a str,
+}
+
 impl<'a> Checker<'a> {
     pub fn new(repo: &'a Repo) -> Result<Self> {
         let rules = ReviewRules::load(&repo.tooling)?;
@@ -288,6 +300,134 @@ impl<'a> Checker<'a> {
         Ok(findings)
     }
 
+    fn retirement_graph(&self) -> Result<RetirementGraph> {
+        let mut graph: RetirementGraph = BTreeMap::new();
+        let Ok(all) = self.repo.specs() else {
+            return Ok(graph);
+        };
+        for spec_dir in all {
+            let path = self.repo.path(&spec_dir.spec());
+            if !path.is_file() {
+                continue;
+            }
+            let text = crate::error::read(&path)?;
+            for entry in crate::spec::supersedes_in(&text) {
+                let Ok(target) = self.repo.resolve(&entry.spec) else {
+                    continue;
+                };
+                graph
+                    .entry((target.name, entry.tag))
+                    .or_default()
+                    .push((spec_dir.name.clone(), entry.replaced_by));
+            }
+        }
+        Ok(graph)
+    }
+
+    fn check_retirement_chain(
+        &self,
+        link: &RetirementLink<'_>,
+        findings: &mut Vec<Finding>,
+    ) -> Result<()> {
+        if link.target_spec == link.source_spec {
+            findings.push(
+                Finding::new(
+                    link.check,
+                    format!(
+                        "spec {} cannot retire its own scenario {}",
+                        link.source_spec.name, link.target_tag
+                    ),
+                )
+                .at(link.location),
+            );
+            return Ok(());
+        }
+        let graph = self.retirement_graph()?;
+        let start = (link.target_spec.name.clone(), link.target_tag.to_owned());
+        let first = (
+            link.source_spec.name.clone(),
+            link.replacement_tag.to_owned(),
+        );
+        let mut stack: Vec<(Vec<ScenarioKey>, ScenarioKey)> =
+            vec![(vec![start, first.clone()], first)];
+        let mut reported_cycle = false;
+        while let Some((path, current)) = stack.pop() {
+            if let Some(nexts) = graph.get(&current) {
+                for (next_spec, next_rep) in nexts {
+                    let Some(next_tag) = next_rep else {
+                        findings.push(
+                            Finding::new(
+                                link.check,
+                                format!(
+                                    "replacement {} {} is itself superseded by {next_spec} without a replacement scenario",
+                                    current.0, current.1
+                                ),
+                            )
+                            .at(link.location),
+                        );
+                        continue;
+                    };
+                    let next = (next_spec.clone(), next_tag.clone());
+                    if path.contains(&next) {
+                        if !reported_cycle {
+                            reported_cycle = true;
+                            findings.push(
+                                Finding::new(
+                                    link.check,
+                                    format!(
+                                        "circular retirement chain involving {} {} and {} {}",
+                                        link.source_spec.name, link.replacement_tag, next.0, next.1
+                                    ),
+                                )
+                                .at(link.location),
+                            );
+                        }
+                        continue;
+                    }
+                    let mut next_path = path.clone();
+                    next_path.push(next.clone());
+                    stack.push((next_path, next));
+                }
+            } else if current.0 != link.source_spec.name
+                && let Ok(term_dir) = self.repo.resolve(&current.0)
+            {
+                if !self.repo.path(&term_dir.spec()).is_file() {
+                    findings.push(
+                        Finding::new(
+                            link.check,
+                            format!(
+                                "terminal replacement {} {} has no spec.md",
+                                current.0, current.1
+                            ),
+                        )
+                        .at(link.location),
+                    );
+                } else if self.repo.state(&term_dir) != State::Approved {
+                    let term_cases = acceptance::cases(self.repo, &term_dir)?;
+                    let has_case = term_cases
+                        .iter()
+                        .any(|case| case.tags.iter().any(|tag| tag == &current.1));
+                    let has_lock = Lock::load(self.repo, &term_dir)?.is_some_and(|lock| {
+                        lock.tests.iter().any(|test| test.scenario == current.1)
+                    });
+                    if !has_case || !has_lock {
+                        findings.push(
+                            Finding::new(
+                                link.check,
+                                format!(
+                                    "terminal replacement {} {} is missing an active locked acceptance test",
+                                    current.0, current.1
+                                ),
+                            )
+                            .at(link.location),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn supersedes(&self, doc: &SpecDoc) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();
         for entry in &doc.supersedes {
@@ -306,6 +446,19 @@ impl<'a> Checker<'a> {
                 );
                 continue;
             };
+            if target == doc.dir {
+                findings.push(
+                    Finding::new(
+                        STRUCTURE,
+                        format!(
+                            "Supersedes names {}, but spec {} cannot supersede its own scenario",
+                            entry.key(),
+                            doc.dir.name
+                        ),
+                    )
+                    .at(&at),
+                );
+            }
             let target_doc = SpecDoc::load(self.repo, &target)?;
             if target_doc.scenario(&entry.tag).is_none() {
                 findings.push(
@@ -317,7 +470,7 @@ impl<'a> Checker<'a> {
                             target.name
                         ),
                     )
-                    .at(at),
+                    .at(&at),
                 );
             }
             match &entry.replaced_by {
@@ -329,7 +482,7 @@ impl<'a> Checker<'a> {
                             entry.key()
                         ),
                     )
-                    .at(doc.location(entry.line)),
+                    .at(&at),
                 ),
                 Some(replacement) if doc.scenario(replacement).is_none() => findings.push(
                     Finding::new(
@@ -339,9 +492,23 @@ impl<'a> Checker<'a> {
                             entry.key()
                         ),
                     )
-                    .at(doc.location(entry.line)),
+                    .at(&at),
                 ),
-                Some(_) => {}
+                Some(replacement) => {
+                    if target != doc.dir {
+                        self.check_retirement_chain(
+                            &RetirementLink {
+                                check: STRUCTURE,
+                                location: &at,
+                                source_spec: &doc.dir,
+                                target_spec: &target,
+                                target_tag: &entry.tag,
+                                replacement_tag: replacement,
+                            },
+                            &mut findings,
+                        )?;
+                    }
+                }
             }
         }
         Ok(findings)
@@ -351,19 +518,35 @@ impl<'a> Checker<'a> {
         let mut findings = Vec::new();
         for entry in &doc.supersedes {
             let at = doc.location(entry.line);
-            match self.repo.resolve(&entry.spec) {
-                Err(_) => findings.push(
-                    Finding::new(
-                        TRACE,
-                        format!(
-                            "Supersedes names {}, and no spec {:?} exists",
-                            entry.key(),
-                            entry.spec
-                        ),
-                    )
-                    .at(&at),
-                ),
+            let resolved_target = match self.repo.resolve(&entry.spec) {
+                Err(_) => {
+                    findings.push(
+                        Finding::new(
+                            TRACE,
+                            format!(
+                                "Supersedes names {}, and no spec {:?} exists",
+                                entry.key(),
+                                entry.spec
+                            ),
+                        )
+                        .at(&at),
+                    );
+                    None
+                }
                 Ok(target) => {
+                    if target == doc.dir {
+                        findings.push(
+                            Finding::new(
+                                TRACE,
+                                format!(
+                                    "Supersedes names {}, but spec {} cannot retire its own scenario",
+                                    entry.key(),
+                                    doc.dir.name
+                                ),
+                            )
+                            .at(&at),
+                        );
+                    }
                     if !self.repo.path(&target.spec()).is_file() {
                         findings.push(
                             Finding::new(
@@ -392,8 +575,9 @@ impl<'a> Checker<'a> {
                             );
                         }
                     }
+                    Some(target)
                 }
-            }
+            };
             match &entry.replaced_by {
                 None => findings.push(
                     Finding::new(
@@ -421,6 +605,20 @@ impl<'a> Checker<'a> {
                             )
                             .at(&at),
                         );
+                    } else if let Some(target) = &resolved_target
+                        && target != &doc.dir
+                    {
+                        self.check_retirement_chain(
+                            &RetirementLink {
+                                check: TRACE,
+                                location: &at,
+                                source_spec: &doc.dir,
+                                target_spec: target,
+                                target_tag: &entry.tag,
+                                replacement_tag: replacement,
+                            },
+                            &mut findings,
+                        )?;
                     }
                 }
             }
@@ -586,35 +784,51 @@ impl<'a> Checker<'a> {
                 );
                 continue;
             };
-            match self.repo.resolve(&entry.spec) {
-                Err(_) => findings.push(
-                    Finding::new(
-                        INTEGRITY,
-                        format!(
-                            "acceptance.lock retires {} ({}), and no spec {:?} exists",
-                            retired.scenario, retired.file, entry.spec
-                        ),
-                    )
-                    .at(spec.lock()),
-                ),
+            let resolved_target = match self.repo.resolve(&entry.spec) {
+                Err(_) => {
+                    findings.push(
+                        Finding::new(
+                            INTEGRITY,
+                            format!(
+                                "acceptance.lock retires {} ({}), and no spec {:?} exists",
+                                retired.scenario, retired.file, entry.spec
+                            ),
+                        )
+                        .at(spec.lock()),
+                    );
+                    None
+                }
                 Ok(target) => {
-                    if !self.repo.path(&target.spec()).is_file() {
+                    if target == *spec {
                         findings.push(
                             Finding::new(
                                 INTEGRITY,
                                 format!(
-                                    "acceptance.lock retires {} ({}), and {} is missing",
-                                    retired.scenario,
-                                    retired.file,
-                                    target.spec()
+                                    "acceptance.lock retires {} ({}), but spec {} cannot retire its own scenario",
+                                    retired.scenario, retired.file, spec.name
                                 ),
                             )
                             .at(spec.lock()),
                         );
+                        None
                     } else {
-                        let target_doc = SpecDoc::load(self.repo, &target)?;
-                        if target_doc.scenario(&entry.tag).is_none() {
+                        if !self.repo.path(&target.spec()).is_file() {
                             findings.push(
+                                Finding::new(
+                                    INTEGRITY,
+                                    format!(
+                                        "acceptance.lock retires {} ({}), and {} is missing",
+                                        retired.scenario,
+                                        retired.file,
+                                        target.spec()
+                                    ),
+                                )
+                                .at(spec.lock()),
+                            );
+                        } else {
+                            let target_doc = SpecDoc::load(self.repo, &target)?;
+                            if target_doc.scenario(&entry.tag).is_none() {
+                                findings.push(
                                 Finding::new(
                                     INTEGRITY,
                                     format!(
@@ -624,32 +838,32 @@ impl<'a> Checker<'a> {
                                 )
                                 .at(spec.lock()),
                             );
+                            }
                         }
-                    }
-                    let target_prefix = format!("{}/", target.tests());
-                    if !retired.file.starts_with(&target_prefix)
-                        || retired.file.split('/').any(|part| part == "..")
-                    {
-                        findings.push(
-                            Finding::new(
-                                INTEGRITY,
-                                format!(
-                                    "acceptance.lock retires {} using {}, which is outside {}",
-                                    retired.scenario,
-                                    retired.file,
-                                    target.tests()
-                                ),
-                            )
-                            .at(spec.lock()),
-                        );
-                    } else {
-                        let target_cases = acceptance::cases(self.repo, &target)?;
-                        let cites_tag = target_cases.iter().any(|case| {
-                            case.file == retired.file
-                                && case.tags.iter().any(|tag| tag == &entry.tag)
-                        });
-                        if !cites_tag {
+                        let target_prefix = format!("{}/", target.tests());
+                        if !retired.file.starts_with(&target_prefix)
+                            || retired.file.split('/').any(|part| part == "..")
+                        {
                             findings.push(
+                                Finding::new(
+                                    INTEGRITY,
+                                    format!(
+                                        "acceptance.lock retires {} using {}, which is outside {}",
+                                        retired.scenario,
+                                        retired.file,
+                                        target.tests()
+                                    ),
+                                )
+                                .at(spec.lock()),
+                            );
+                        } else {
+                            let target_cases = acceptance::cases(self.repo, &target)?;
+                            let cites_tag = target_cases.iter().any(|case| {
+                                case.file == retired.file
+                                    && case.tags.iter().any(|tag| tag == &entry.tag)
+                            });
+                            if !cites_tag {
+                                findings.push(
                                 Finding::new(
                                     INTEGRITY,
                                     format!(
@@ -659,16 +873,17 @@ impl<'a> Checker<'a> {
                                 )
                                 .at(spec.lock()),
                             );
-                        }
-                        match Lock::load(self.repo, &target)? {
-                            Some(target_lock) => {
-                                let matches_locked = target_lock.tests.iter().any(|locked_test| {
-                                    locked_test.file == retired.file
-                                        && locked_test.scenario == entry.tag
-                                        && locked_test.sha256 == retired.sha256
-                                });
-                                if !matches_locked {
-                                    findings.push(
+                            }
+                            match Lock::load(self.repo, &target)? {
+                                Some(target_lock) => {
+                                    let matches_locked =
+                                        target_lock.tests.iter().any(|locked_test| {
+                                            locked_test.file == retired.file
+                                                && locked_test.scenario == entry.tag
+                                                && locked_test.sha256 == retired.sha256
+                                        });
+                                    if !matches_locked {
+                                        findings.push(
                                         Finding::new(
                                             INTEGRITY,
                                             format!(
@@ -680,10 +895,10 @@ impl<'a> Checker<'a> {
                                         )
                                         .at(spec.lock()),
                                     );
+                                    }
                                 }
-                            }
-                            None if !UNLOCKED_SPECS.contains(&target.name.as_str()) => {
-                                findings.push(
+                                None if !UNLOCKED_SPECS.contains(&target.name.as_str()) => {
+                                    findings.push(
                                     Finding::new(
                                         INTEGRITY,
                                         format!(
@@ -693,12 +908,14 @@ impl<'a> Checker<'a> {
                                     )
                                     .at(spec.lock()),
                                 );
+                                }
+                                None => {}
                             }
-                            None => {}
                         }
+                        Some(target)
                     }
                 }
-            }
+            };
             match &entry.replaced_by {
                 None => findings.push(
                     Finding::new(
@@ -747,7 +964,7 @@ impl<'a> Checker<'a> {
                                 case.file == *rep_file
                                     && case.tags.iter().any(|tag| tag == replacement_tag)
                             });
-                            if !in_spec || !in_lock || !in_cases {
+                            if !in_spec || !in_lock || !in_cases || *rep_file == retired.file {
                                 findings.push(
                                     Finding::new(
                                         INTEGRITY,
@@ -758,6 +975,21 @@ impl<'a> Checker<'a> {
                                     )
                                     .at(spec.lock()),
                                 );
+                            } else if let Some(target) = &resolved_target
+                                && target != spec
+                            {
+                                let lock_loc = spec.lock();
+                                self.check_retirement_chain(
+                                    &RetirementLink {
+                                        check: INTEGRITY,
+                                        location: &lock_loc,
+                                        source_spec: spec,
+                                        target_spec: target,
+                                        target_tag: &entry.tag,
+                                        replacement_tag,
+                                    },
+                                    &mut findings,
+                                )?;
                             }
                         }
                     }
@@ -1324,6 +1556,97 @@ mod tests {
                 .iter()
                 .any(|f| f.check == TRACE && f.message.contains("without a replacement scenario")),
             "{unresolved_trace:?}"
+        );
+
+        // Self-retirement rejected across structure, trace, and integrity
+        let self_doc = SpecDoc::from_parts(
+            new_spec.clone(),
+            "# 002. New\n\n## Supersedes\n\n- `new @AC-1`. Replaced by `@AC-1`.\n".into(),
+            None,
+            Parsed {
+                scenarios: vec![scenario(&["@AC-1"], 1)],
+                errors: vec![],
+            },
+        );
+        let self_lock = Lock {
+            retires: vec![lock::Retired {
+                scenario: "new @AC-1".into(),
+                file: rep_file.into(),
+                sha256: lock::sha256(&root.join(rep_file)).unwrap(),
+                replacement: Some(rep_file.into()),
+            }],
+            ..unresolved_lock.clone()
+        };
+        assert!(
+            checker
+                .trace_supersedes(&self_doc, &new_cases)
+                .unwrap()
+                .iter()
+                .any(|f| f.check == TRACE && f.message.contains("cannot retire its own")),
+            "expected self-retirement trace finding"
+        );
+        assert!(
+            checker
+                .integrity(&self_doc, &self_lock, &new_cases)
+                .unwrap()
+                .iter()
+                .any(|f| f.check == INTEGRITY && f.message.contains("cannot retire its own")),
+            "expected self-retirement integrity finding"
+        );
+
+        // Circular retirement (001-good -> 002-new -> 001-good) rejected across trace and integrity
+        std::fs::write(
+            root.join("specs/001-good/spec.md"),
+            "# 001. Good\n\n## Supersedes\n\n- `new @AC-1`. Replaced by `@AC-1`.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("specs/002-new/spec.md"),
+            "# 002. New\n\n## Supersedes\n\n- `good @AC-1`. Replaced by `@AC-1`.\n",
+        )
+        .unwrap();
+        let good_spec = SpecDir::parse("001-good").unwrap();
+        let mut cycle_trace = Vec::new();
+        let trace_loc = base_doc.location(1);
+        checker
+            .check_retirement_chain(
+                &RetirementLink {
+                    check: TRACE,
+                    location: &trace_loc,
+                    source_spec: &new_spec,
+                    target_spec: &good_spec,
+                    target_tag: "@AC-1",
+                    replacement_tag: "@AC-1",
+                },
+                &mut cycle_trace,
+            )
+            .unwrap();
+        assert!(
+            cycle_trace
+                .iter()
+                .any(|f| f.check == TRACE && f.message.contains("circular retirement chain")),
+            "{cycle_trace:?}"
+        );
+        let mut cycle_integrity = Vec::new();
+        let lock_loc = new_spec.lock();
+        checker
+            .check_retirement_chain(
+                &RetirementLink {
+                    check: INTEGRITY,
+                    location: &lock_loc,
+                    source_spec: &new_spec,
+                    target_spec: &good_spec,
+                    target_tag: "@AC-1",
+                    replacement_tag: "@AC-1",
+                },
+                &mut cycle_integrity,
+            )
+            .unwrap();
+        assert!(
+            cycle_integrity
+                .iter()
+                .any(|f| f.check == INTEGRITY && f.message.contains("circular retirement chain")),
+            "{cycle_integrity:?}"
         );
     }
 }

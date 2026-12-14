@@ -1096,6 +1096,13 @@ fn build(
     let mut retires = Vec::new();
     for entry in &doc.supersedes {
         let target = repo.resolve(&entry.spec)?;
+        if target == doc.dir {
+            return Err(Error::new(format!(
+                "Supersedes names {}, but spec {} cannot retire its own scenario",
+                entry.key(),
+                doc.dir.name
+            )));
+        }
         let target_cases = acceptance::cases(repo, &target)?;
         let retired = target_cases
             .iter()
@@ -1116,16 +1123,28 @@ fn build(
                     retired.file
                 ))
             })?;
-        retires.push(Retired {
-            scenario: format!("{} {}", target.slug, entry.tag),
-            file: retired.file.clone(),
-            sha256,
-            replacement: entry.replaced_by.as_ref().and_then(|tag| {
+        let replacement = entry
+            .replaced_by
+            .as_ref()
+            .and_then(|tag| {
                 cases
                     .iter()
                     .find(|case| case.tags.contains(tag))
                     .map(|case| case.file.clone())
-            }),
+            })
+            .filter(|file| file != &retired.file)
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "Supersedes names {} without an active replacement test in {}",
+                    entry.key(),
+                    doc.dir.tests()
+                ))
+            })?;
+        retires.push(Retired {
+            scenario: format!("{} {}", target.slug, entry.tag),
+            file: retired.file.clone(),
+            sha256,
+            replacement: Some(replacement),
         });
     }
     Ok(Lock {

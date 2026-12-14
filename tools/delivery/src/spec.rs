@@ -114,6 +114,12 @@ impl SpecDoc {
     }
 }
 
+pub fn supersedes_in(text: &str) -> Vec<Supersede> {
+    markdown::section(text, "Supersedes")
+        .map(|section| parse_supersedes(&section.body, section.body_line))
+        .unwrap_or_default()
+}
+
 pub fn parse_supersedes(body: &str, first_line: usize) -> Vec<Supersede> {
     body.lines()
         .enumerate()
