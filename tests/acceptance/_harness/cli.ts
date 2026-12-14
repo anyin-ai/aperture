@@ -65,9 +65,13 @@ function commandTimeoutMs(requested?: number): number {
 }
 
 export function run(command: string, args: readonly string[], options: RunOptions = {}): Run {
+  const overridesDockerHost =
+    options.env !== undefined && Object.hasOwn(options.env, "DOCKER_HOST");
   const inherited = Object.entries(process.env).filter(
     (entry): entry is [string, string] =>
-      !entry[0].startsWith("APERTURE_") && entry[1] !== undefined,
+      !entry[0].startsWith("APERTURE_") &&
+      !(overridesDockerHost && entry[0] === "DOCKER_CONTEXT") &&
+      entry[1] !== undefined,
   );
   const result = spawnSync(command, args, {
     cwd: options.cwd ?? REPOSITORY,
