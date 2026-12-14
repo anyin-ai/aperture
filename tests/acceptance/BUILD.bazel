@@ -35,5 +35,6 @@ typescript_bin.tsc_test(
         "//:tsconfig_base",
         ":node_modules/@playwright/test",
         ":node_modules/@types/node",
+        ":node_modules/typescript",
     ],
 )
