@@ -13,3 +13,13 @@ Status: accepted
 The maintainer authorized a one-time scoped repair of `tests/acceptance/_harness/suite.ts` (validating each retirement against `Supersedes`, target spec/scenario/lock, non-self/acyclic active replacement, and exact AST `(describe, test)` case identity via `grepInvert` in both `required` and `pending` while keeping explicit `ACCEPTANCE_SPEC` RED runs untouched) and updating only the matching `tests/acceptance/_harness/suite.ts` harness hash in `specs/001-delivery-tooling/acceptance.lock`.
 
 Status: accepted
+
+## `tests/acceptance/001-delivery-tooling/ac-5-a-word-outside-the-glossary-is-refused.spec.ts`
+
+Test: `tests/acceptance/001-delivery-tooling/ac-5-a-word-outside-the-glossary-is-refused.spec.ts`
+
+The `@AC-5` scenario in `specs/001-delivery-tooling/spec.md` states `Given the fixture spec "banned-word", which says "tenant" for a workspace`, and `docs/glossary.md` defines `Workspace` as the unit of data and permissions (and the product word for database `tenant`) while defining `Organization` as the account that owns one or more workspaces. Both the locked `ac-5` test and the glossary checker recommended only `"Organization"` even when `"tenant"` is used for a workspace.
+
+The maintainer accepted this dispute and authorized a narrow bootstrap repair limited strictly to `tests/acceptance/001-delivery-tooling/ac-5-a-word-outside-the-glossary-is-refused.spec.ts` and its matching entry hash in `specs/001-delivery-tooling/acceptance.lock` (preserving the shared `004-banned-word` fixture, all other locks, exit status 1, and offending `"tenant"` checks, while requiring the `"Workspace"` recommendation linked to its glossary meaning and rejecting Organization-only guidance), followed by updating the `"tenant"` diagnostic in `tools/delivery/src/check.rs`.
+
+Status: accepted
