@@ -12,9 +12,6 @@ use crate::spec::SpecDoc;
 use crate::verify::{self, Scorecard, Status};
 
 static NUMBERED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(\d+)\.\s+([^:]+):").unwrap());
-static VERIFIED_COMMIT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)last implementer commit(?: verified)?:\s*`?([0-9a-f]{7,40})`?").unwrap()
-});
 
 pub fn sections(agents: &str) -> Result<Vec<String>> {
     let lines: Vec<&str> = agents.lines().collect();
@@ -96,13 +93,12 @@ pub fn render(repo: &Repo, spec: &SpecDir, scorecard: &Scorecard, base: &str) ->
 }
 
 fn written_revision(verification: &str) -> Option<String> {
-    markdown::non_code_lines(verification)
-        .into_iter()
-        .find_map(|line| {
-            VERIFIED_COMMIT
-                .captures(line)
-                .map(|captures| captures[1].to_ascii_lowercase())
-        })
+    match crate::role::verified_commit(verification) {
+        crate::role::VerifiedCommit::Named(rev) => Some(rev),
+        crate::role::VerifiedCommit::Malformed(_)
+        | crate::role::VerifiedCommit::Ambiguous(_)
+        | crate::role::VerifiedCommit::Missing => None,
+    }
 }
 
 fn outcome(
@@ -359,5 +355,49 @@ mod tests {
             rendered.contains("**PASS** — all scenarios passed."),
             "{rendered}"
         );
+    }
+
+    #[test]
+    fn outcome_does_not_attribute_verdict_to_malformed_or_ambiguous_revision() {
+        let dir = SpecDir::parse("001-good").unwrap();
+        let doc = SpecDoc::from_parts(
+            dir,
+            "# 001\n\n## Outcome\n\nSpec outcome.\n".into(),
+            None,
+            crate::scenarios::Parsed::default(),
+        );
+        let scorecard = Scorecard {
+            spec: Some("001-good".into()),
+            state: Some("delivered".into()),
+            tier: Some(1),
+            commit: "a".repeat(40),
+            base: "b".repeat(40),
+            environment: "local".into(),
+            status: Status::Fail,
+            entries: vec![],
+        };
+        for verification in [
+            "## Outcome\n\n**PASS**.\n\nLast implementer commit verified: 0123456-dirty.\n",
+            "## Outcome\n\n**PASS**.\n\nLast implementer commit verified: `1111111`\nLast implementer commit verified: `2222222`\n",
+            "## Outcome\n\n**PASS**.\n\n<!-- Last implementer commit verified: `1111111` -->\n",
+        ] {
+            let rendered = outcome(
+                &doc,
+                &scorecard,
+                written_section(verification, 0, "Outcome"),
+                verification,
+            );
+            assert!(
+                rendered.contains("Current scorecard status: **fail**"),
+                "{rendered}"
+            );
+            assert!(
+                rendered.contains("Written verdict in verification.md (revision not recorded):"),
+                "{rendered}"
+            );
+            assert!(!rendered.contains("(commit `0123456`)"), "{rendered}");
+            assert!(!rendered.contains("(commit `1111111`)"), "{rendered}");
+            assert!(!rendered.contains("(commit `2222222`)"), "{rendered}");
+        }
     }
 }

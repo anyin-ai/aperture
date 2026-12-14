@@ -85,7 +85,7 @@ pub fn start(
                 .ok_or_else(|| Error::new("quality/roles.yaml has no test-author"))?
                 .reads
                 .clone();
-            let mut cleanup = DirCleanup::new(&directory);
+            let mut cleanup = DirCleanup::create(&directory)?;
             let pinned = export(repo, spec, &resolved_base, &reads, &directory, product)?;
             let metadata = IsolatedMetadata {
                 version: 1,
@@ -171,8 +171,20 @@ struct DirCleanup<'a> {
 }
 
 impl<'a> DirCleanup<'a> {
-    fn new(path: &'a Path) -> Self {
-        Self { path, armed: true }
+    fn create(path: &'a Path) -> Result<Self> {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            std::fs::create_dir_all(parent).map_err(|error| Error::io(parent, &error))?;
+        }
+        match std::fs::create_dir(path) {
+            Ok(()) => Ok(Self { path, armed: true }),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(Error::new(
+                format!("{} already exists; remove it or pass --dir", path.display()),
+            )),
+            Err(error) => Err(Error::io(path, &error)),
+        }
     }
 
     fn disarm(&mut self) {
@@ -233,7 +245,6 @@ fn export(
             spec.name
         )));
     }
-    std::fs::create_dir_all(directory).map_err(|error| Error::io(directory, &error))?;
     let archive = ExportArchive::new()?;
     let archive_text = archive.path().display().to_string();
     let mut args = vec![
@@ -356,7 +367,7 @@ static VERIFIED_SHA: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum VerifiedCommit {
+pub(crate) enum VerifiedCommit {
     Named(String),
     Malformed(String),
     Ambiguous(Vec<String>),
@@ -408,7 +419,7 @@ fn strip_html_comments(lines: &[&str]) -> Vec<String> {
     out
 }
 
-fn verified_commit(text: &str) -> VerifiedCommit {
+pub(crate) fn verified_commit(text: &str) -> VerifiedCommit {
     let mut named = Vec::new();
     let mut malformed = None;
     let lines = crate::markdown::non_code_lines(text);
@@ -1760,5 +1771,40 @@ commit_trailers:
         let second_dir = second_path.parent().unwrap().to_path_buf();
         drop(second);
         assert!(!second_dir.exists());
+    }
+
+    #[test]
+    fn dir_cleanup_refuses_existing_destination_without_removing_it_and_cleans_owned_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("existing");
+        std::fs::create_dir(&existing).unwrap();
+        std::fs::write(existing.join("keep.txt"), "intact").unwrap();
+
+        let err = match DirCleanup::create(&existing) {
+            Ok(_) => panic!("expected AlreadyExists error"),
+            Err(err) => err.to_string(),
+        };
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(existing.join("keep.txt")).unwrap(),
+            "intact"
+        );
+
+        let owned = dir.path().join("nested/owned");
+        let cleanup = DirCleanup::create(&owned).unwrap();
+        assert!(owned.is_dir());
+        std::fs::write(owned.join("partial.txt"), "tmp").unwrap();
+        drop(cleanup);
+        assert!(!owned.exists());
+
+        let kept = dir.path().join("kept");
+        let mut cleanup = DirCleanup::create(&kept).unwrap();
+        std::fs::write(kept.join("done.txt"), "ok").unwrap();
+        cleanup.disarm();
+        drop(cleanup);
+        assert_eq!(
+            std::fs::read_to_string(kept.join("done.txt")).unwrap(),
+            "ok"
+        );
     }
 }
