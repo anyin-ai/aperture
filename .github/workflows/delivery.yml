@@ -138,57 +138,9 @@ jobs:
               "${grader[@]}" dev verify dependencies
               ;;
             red-proof)
-              shared_changed=$(git diff --name-only "$MERGE_BASE" HEAD -- \
-                'tests/acceptance/_harness' \
-                'tests/acceptance/playwright.config.ts' \
-                'tests/acceptance/package.json' \
-                'tests/acceptance/tsconfig.json' \
-                'pnpm-lock.yaml' \
-                'quality/review-rules.yaml' \
-                'docs/glossary.md')
-              changed_specs=$(git diff --name-only "$MERGE_BASE" HEAD -- 'specs/' 'tests/acceptance/' | awk -F/ '
-                $1 == "specs" && $2 ~ /^[0-9]{3}-/ && ($3 == "acceptance.lock" || $3 == "spec.md" || $3 == "plan.md" || $3 == "disputes.md") { print $2 }
-                $1 == "tests" && $2 == "acceptance" && $3 ~ /^[0-9]{3}-/ { print $3 }
-              ' | sort -u)
-              all_locked_specs=$(find specs -mindepth 2 -maxdepth 2 -name acceptance.lock 2>/dev/null | awk -F/ '$2 ~ /^[0-9]{3}-/ { print $2 }' | sort -u)
-              specs=""
-              for spec in $(printf '%s\n%s\n' "$changed_specs" "$all_locked_specs" | awk 'NF' | sort -u); do
-                reason=""
-                if [ -n "$shared_changed" ]; then
-                  reason="shared acceptance inputs changed"
-                elif printf '%s\n' "$changed_specs" | grep -Fxq "$spec"; then
-                  reason="spec or acceptance inputs changed"
-                elif [ ! -f "specs/$spec/acceptance.lock" ]; then
-                  reason="acceptance.lock missing"
-                elif ! git cat-file -e "${MERGE_BASE}:specs/${spec}/acceptance.lock" 2>/dev/null; then
-                  reason="acceptance.lock is new since merge base"
-                elif ! git diff --quiet "$MERGE_BASE" HEAD -- "specs/$spec/acceptance.lock"; then
-                  reason="acceptance.lock changed since merge base"
-                else
-                  lock_base=$(node -e 'const l = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(typeof l.base === "string" ? l.base : "");' "specs/$spec/acceptance.lock")
-                  if ! printf '%s' "$lock_base" | grep -Eq '^[0-9a-f]{40}$' || ! git merge-base --is-ancestor "$lock_base" "$MERGE_BASE" 2>/dev/null; then
-                    reason="lock.base ($lock_base) is not a trusted ancestor of merge base $MERGE_BASE"
-                  else
-                    retired_files=$(node -e 'const l = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); for (const r of l.retires ?? []) if (typeof r.file === "string") console.log(r.file);' "specs/$spec/acceptance.lock")
-                    while IFS= read -r rf; do
-                      [ -z "$rf" ] && continue
-                      if ! git diff --quiet "$MERGE_BASE" HEAD -- "$rf"; then
-                        reason="retired test $rf changed since merge base"
-                        break
-                      fi
-                    done <<< "$retired_files"
-                  fi
-                fi
-                if [ -n "$reason" ]; then
-                  echo "Spec $spec requires fresh RED proof: $reason"
-                  specs="$specs $spec"
-                else
-                  echo "Spec $spec reuses prior RED proof (trusted ancestry at merge base $MERGE_BASE, relevant inputs unchanged)."
-                fi
-              done
-              specs=$(printf '%s\n' $specs | awk 'NF' | sort -u)
+              specs=$("${grader[@]}" dev spec lock --all --check --base "$MERGE_BASE" --needs-fresh)
               if [ -z "$specs" ]; then
-                echo "All locked specs qualify for RED reuse (trusted ancestry and unchanged relevant inputs)."
+                echo "All specs qualify for RED reuse (trusted ancestry and unchanged relevant inputs) or need no lock yet."
                 exit 0
               fi
               pnpm --config.ignore-pnpmfile=true --config.manage-package-manager-versions=false --dir tests/acceptance exec playwright install --with-deps chromium

@@ -685,7 +685,313 @@ pub struct LockResult {
     pub product: Option<String>,
 }
 
-pub fn differences(committed: &Lock, proven: &Lock) -> Vec<String> {
+pub const SHARED_RED_INPUTS: [&str; 7] = [
+    "tests/acceptance/_harness/",
+    "tests/acceptance/playwright.config.ts",
+    "tests/acceptance/package.json",
+    "tests/acceptance/tsconfig.json",
+    "pnpm-lock.yaml",
+    "quality/review-rules.yaml",
+    "docs/glossary.md",
+];
+
+pub fn is_commit_sha(value: &str) -> bool {
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn short_sha(sha: &str) -> &str {
+    sha.get(..12).unwrap_or(sha)
+}
+
+fn is_shared_red_path(path: &str) -> bool {
+    SHARED_RED_INPUTS
+        .iter()
+        .any(|prefix| path == *prefix || (prefix.ends_with('/') && path.starts_with(prefix)))
+}
+
+fn is_pre_lock_red_path(spec: &SpecDir, lock: &Lock, path: &str) -> bool {
+    is_shared_red_path(path)
+        || path == spec.spec()
+        || path == spec.plan()
+        || path == spec.disputes()
+        || lock.retires.iter().any(|retired| retired.file == path)
+}
+
+fn is_post_lock_red_path(spec: &SpecDir, lock: &Lock, path: &str) -> bool {
+    is_pre_lock_red_path(spec, lock, path)
+        || path == spec.lock()
+        || path.starts_with(&format!("{}/", spec.tests()))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReuseDecision {
+    NotNeeded,
+    MissingRequired {
+        reasons: Vec<String>,
+    },
+    Reusable {
+        base: String,
+        runner: String,
+        tests: usize,
+    },
+    NeedsFresh {
+        reasons: Vec<String>,
+    },
+}
+
+pub fn assess_reuse(
+    repo: &Repo,
+    spec: &SpecDir,
+    trusted_base: Option<&str>,
+    integrity_clean: Option<bool>,
+) -> Result<ReuseDecision> {
+    let state = repo.state(spec);
+    let has_tests = !acceptance::files(repo, spec)?.is_empty();
+    let lock_on_base = trusted_base.is_some_and(|base| {
+        git::succeeds(
+            &repo.root,
+            &["cat-file", "-e", &format!("{base}:{}", spec.lock())],
+        )
+    });
+    let lock = match Lock::load(repo, spec) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            if !check::requires_lock(spec, state, has_tests, repo.is_isolated()) && !lock_on_base {
+                return Ok(ReuseDecision::NotNeeded);
+            }
+            return Ok(ReuseDecision::MissingRequired {
+                reasons: vec![format!("{} is missing for spec {}", spec.lock(), spec.name)],
+            });
+        }
+        Err(error) => {
+            return Ok(ReuseDecision::NeedsFresh {
+                reasons: vec![error.to_string()],
+            });
+        }
+    };
+
+    let mut reasons = Vec::new();
+    let Some(base) = trusted_base else {
+        reasons.push(
+            "no explicit --base and neither origin/main nor main exists; cannot establish trusted RED ancestry"
+                .to_owned(),
+        );
+        return Ok(ReuseDecision::NeedsFresh { reasons });
+    };
+
+    if git::is_shallow(&repo.root) {
+        reasons.push(
+            "shallow Git repository cannot verify trusted RED ancestry and unchanged relevant inputs"
+                .to_owned(),
+        );
+    }
+    if !lock_on_base {
+        reasons.push(format!(
+            "{} did not exist at base {}; fresh RED proof required",
+            spec.lock(),
+            short_sha(base)
+        ));
+    }
+    let valid_ancestor =
+        is_commit_sha(&lock.base) && git::is_ancestor(&repo.root, &lock.base, base);
+    if !valid_ancestor {
+        reasons.push(format!(
+            "lock.base {} is not a trusted ancestor of base {}",
+            lock.base,
+            short_sha(base)
+        ));
+    }
+
+    let dirty = git::dirty_paths(&repo.root).unwrap_or_default();
+    if lock_on_base {
+        match git::last_commit_touching(&repo.root, base, &spec.lock()) {
+            Ok(Some(lock_commit)) => {
+                let ancestor_of_lock = is_commit_sha(&lock.base)
+                    && git::is_ancestor(&repo.root, &lock.base, &lock_commit);
+                if !ancestor_of_lock {
+                    reasons.push(format!(
+                        "lock.base {} is not an ancestor of lock commit {}",
+                        lock.base,
+                        short_sha(&lock_commit)
+                    ));
+                } else {
+                    match git::diff_paths_between(&repo.root, &lock.base, &lock_commit) {
+                        Ok(changed) => {
+                            let relevant: Vec<String> = changed
+                                .into_iter()
+                                .filter(|path| is_pre_lock_red_path(spec, &lock, path))
+                                .collect();
+                            if !relevant.is_empty() {
+                                reasons.push(format!(
+                                    "relevant RED inputs changed between lock.base {} and lock commit {}: {}",
+                                    short_sha(&lock.base),
+                                    short_sha(&lock_commit),
+                                    relevant.join(", ")
+                                ));
+                            }
+                        }
+                        Err(error) => reasons.push(format!(
+                            "cannot check relevant RED inputs between {} and {}: {error}",
+                            short_sha(&lock.base),
+                            short_sha(&lock_commit)
+                        )),
+                    }
+                }
+                match git::diff_paths_between(&repo.root, &lock_commit, "HEAD") {
+                    Ok(mut changed) => {
+                        for path in &dirty {
+                            if !changed.contains(path) {
+                                changed.push(path.clone());
+                            }
+                        }
+                        let relevant: Vec<String> = changed
+                            .into_iter()
+                            .filter(|path| is_post_lock_red_path(spec, &lock, path))
+                            .collect();
+                        if !relevant.is_empty() {
+                            reasons.push(format!(
+                                "relevant RED inputs changed since lock commit {}: {}",
+                                short_sha(&lock_commit),
+                                relevant.join(", ")
+                            ));
+                        }
+                    }
+                    Err(error) => reasons.push(format!(
+                        "cannot check relevant RED inputs since {}: {error}",
+                        short_sha(&lock_commit)
+                    )),
+                }
+            }
+            Ok(None) => reasons.push(format!(
+                "cannot find the commit introducing {} in base {}",
+                spec.lock(),
+                short_sha(base)
+            )),
+            Err(error) => reasons.push(format!(
+                "cannot inspect history for {} in base {}: {error}",
+                spec.lock(),
+                short_sha(base)
+            )),
+        }
+    } else {
+        match git::diff_paths_between(&repo.root, base, "HEAD") {
+            Ok(mut changed) => {
+                for path in &dirty {
+                    if !changed.contains(path) {
+                        changed.push(path.clone());
+                    }
+                }
+                let relevant: Vec<String> = changed
+                    .into_iter()
+                    .filter(|path| is_post_lock_red_path(spec, &lock, path))
+                    .collect();
+                if !relevant.is_empty() {
+                    reasons.push(format!(
+                        "relevant RED inputs changed since {}: {}",
+                        short_sha(base),
+                        relevant.join(", ")
+                    ));
+                }
+            }
+            Err(error) => reasons.push(format!(
+                "cannot check changed RED inputs against {base}: {error}"
+            )),
+        }
+    }
+
+    let clean = match integrity_clean {
+        Some(clean) => clean,
+        None => {
+            let checker = Checker::new(repo)?;
+            let doc = SpecDoc::load(repo, spec)?;
+            let cases = acceptance::cases(repo, spec)?;
+            checker.integrity(&doc, &lock, &cases)?.is_empty()
+        }
+    };
+    if !clean {
+        reasons.push("acceptance-integrity reported mismatches against acceptance.lock".to_owned());
+    }
+
+    match lock::runner_version(repo) {
+        Ok(installed) if installed != lock.runner => reasons.push(format!(
+            "installed runner {:?} differs from locked runner {:?}",
+            installed, lock.runner
+        )),
+        Ok(_) => {}
+        Err(error) => reasons.push(format!(
+            "cannot verify installed runner against lock: {error}"
+        )),
+    }
+
+    if reasons.is_empty() {
+        Ok(ReuseDecision::Reusable {
+            base: lock.base,
+            runner: lock.runner,
+            tests: lock.tests.len(),
+        })
+    } else {
+        Ok(ReuseDecision::NeedsFresh { reasons })
+    }
+}
+
+fn base_advance_allowed(repo: &Repo, spec: &SpecDir, committed: &Lock, proven_base: &str) -> bool {
+    if committed.base == proven_base {
+        return true;
+    }
+    if git::is_shallow(&repo.root)
+        || !is_commit_sha(&committed.base)
+        || !git::is_ancestor(&repo.root, &committed.base, proven_base)
+    {
+        return false;
+    }
+    if git::succeeds(
+        &repo.root,
+        &[
+            "cat-file",
+            "-e",
+            &format!("{}:{}", committed.base, spec.lock()),
+        ],
+    ) {
+        return false;
+    }
+    let Ok(pre_diff) = git::diff_paths_between(&repo.root, &committed.base, proven_base) else {
+        return false;
+    };
+    if pre_diff
+        .iter()
+        .any(|path| is_pre_lock_red_path(spec, committed, path))
+    {
+        return false;
+    }
+    if let Ok(Some(base_lock_text)) = git::show_file(&repo.root, proven_base, &spec.lock()) {
+        let Ok(base_lock) = serde_json::from_str::<Lock>(&base_lock_text) else {
+            return false;
+        };
+        if base_lock.base != committed.base {
+            return false;
+        }
+        let Ok(Some(lock_commit)) =
+            git::last_commit_touching(&repo.root, proven_base, &spec.lock())
+        else {
+            return false;
+        };
+        let Ok(post_diff) = git::diff_paths_between(&repo.root, &lock_commit, proven_base) else {
+            return false;
+        };
+        if post_diff
+            .iter()
+            .any(|path| is_post_lock_red_path(spec, committed, path))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn differences_with_base(committed: &Lock, proven: &Lock, base_same: bool) -> Vec<String> {
     let mut fields = Vec::new();
     let mut compare = |name: &str, same: bool, detail: String| {
         if !same {
@@ -704,7 +1010,7 @@ pub fn differences(committed: &Lock, proven: &Lock) -> Vec<String> {
     );
     compare(
         "base",
-        committed.base == proven.base,
+        base_same,
         format!("lock {}, proven at {}", committed.base, proven.base),
     );
     compare(
@@ -733,6 +1039,10 @@ pub fn differences(committed: &Lock, proven: &Lock) -> Vec<String> {
         "the support files or their hashes differ".to_owned(),
     );
     fields
+}
+
+pub fn differences(committed: &Lock, proven: &Lock) -> Vec<String> {
+    differences_with_base(committed, proven, committed.base == proven.base)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -958,7 +1268,11 @@ pub fn lock(
         drop(staged);
         (metadata.base, described, report)
     } else {
-        let base = git::merge_base(&repo.root, base)?;
+        let base = git::trusted_base(&repo.root, base)?.ok_or_else(|| {
+            Error::new(
+                "no explicit --base and neither origin/main nor main exists; pass --base <ref>",
+            )
+        })?;
         let product = Product::at(repo, &base)?;
         let described = Some(product.description(&base));
         let report = run(&exec_repo, spec, &product.binary())?;
@@ -1046,7 +1360,8 @@ pub fn lock(
                 .at(spec.lock()),
             ),
             Some(committed) => {
-                let differences = differences(&committed, &built);
+                let base_ok = base_advance_allowed(repo, spec, &committed, &built.base);
+                let differences = differences_with_base(&committed, &built, base_ok);
                 if !differences.is_empty() {
                     findings.push(
                         Finding::new(

@@ -29,7 +29,14 @@ pub enum Spec {
     },
     #[command(about = "Prove the spec's acceptance tests RED and write acceptance.lock")]
     Lock {
-        spec: String,
+        #[arg(required_unless_present = "all")]
+        spec: Option<String>,
+        #[arg(
+            long,
+            requires = "check",
+            help = "Evaluate every spec for RED reuse or fresh proof"
+        )]
+        all: bool,
         #[arg(
             long,
             value_name = "REF",
@@ -41,6 +48,12 @@ pub enum Spec {
             help = "Compare with the committed acceptance.lock instead of writing it"
         )]
         check: bool,
+        #[arg(
+            long,
+            requires = "check",
+            help = "Print specs needing fresh RED proof (one per line) without running Playwright"
+        )]
+        needs_fresh: bool,
     },
 }
 
@@ -235,53 +248,108 @@ fn spec(repo: &Repo, command: Spec, isolated: Option<&IsolatedMetadata>) -> Outc
             }
             Ok(clean)
         }
-        Spec::Lock { spec, base, check } => {
-            let dir = repo.resolve(&spec)?;
-            let result = red::lock(repo, &dir, base.as_deref(), check)?;
-            if let Some(product) = &result.product {
-                println!("{product}");
-            }
-            for outcome in &result.outcomes {
-                let label = match &outcome.verdict {
-                    Verdict::Red => "RED",
-                    Verdict::Passed => "PASSES",
-                    Verdict::Skipped => "SKIPPED",
-                    Verdict::NotAssertion { .. } | Verdict::OutsideSteps { .. } => {
-                        "NOT AN ASSERTION"
-                    }
-                    Verdict::NeedsNothing { .. } => "FAILS TOO EARLY",
+        Spec::Lock {
+            spec,
+            all,
+            base,
+            check,
+            needs_fresh,
+        } => {
+            if needs_fresh {
+                if repo.is_isolated() {
+                    return Err(aperture_delivery::Error::new(
+                        "cannot run `spec lock --check --needs-fresh` inside an isolated test-author directory",
+                    ));
+                }
+                let trusted_base =
+                    aperture_delivery::git::trusted_base(&repo.root, base.as_deref())?
+                        .ok_or_else(|| {
+                            aperture_delivery::Error::new(
+                                "no explicit --base and neither origin/main nor main exists; pass --base <ref>",
+                            )
+                        })?;
+                let dirs = if all {
+                    repo.specs()?
+                } else {
+                    vec![repo.resolve(spec.as_deref().unwrap_or_default())?]
                 };
-                println!("{label:<16} {}  {}", outcome.file, outcome.title);
-            }
-            for finding in &result.findings {
-                println!("  {finding}");
-            }
-            match &result.lock {
-                Some(lock) if result.findings.is_empty() => {
-                    if check {
-                        println!(
-                            "{} matches: {} tests RED at {}",
-                            dir.lock(),
-                            lock.tests.len(),
-                            lock.base
-                        );
-                    } else {
-                        println!(
-                            "wrote {}: {} tests RED at {}",
-                            dir.lock(),
-                            lock.tests.len(),
-                            lock.base
-                        );
+                for dir in dirs {
+                    match red::assess_reuse(repo, &dir, Some(&trusted_base), None)? {
+                        red::ReuseDecision::NotNeeded => {
+                            eprintln!("Spec {} needs no RED proof yet.", dir.name);
+                        }
+                        red::ReuseDecision::Reusable { .. } => {
+                            eprintln!(
+                                "Spec {} reuses prior RED proof (trusted ancestry at merge base {trusted_base}, relevant inputs unchanged).",
+                                dir.name
+                            );
+                        }
+                        red::ReuseDecision::MissingRequired { reasons }
+                        | red::ReuseDecision::NeedsFresh { reasons } => {
+                            eprintln!(
+                                "Spec {} requires fresh RED proof: {}",
+                                dir.name,
+                                reasons.join("; ")
+                            );
+                            println!("{}", dir.name);
+                        }
                     }
-                    Ok(true)
                 }
-                _ => {
-                    if !check {
-                        println!("no {} written", dir.lock());
+                return Ok(true);
+            }
+            let dirs = if all {
+                repo.specs()?
+            } else {
+                vec![repo.resolve(spec.as_deref().unwrap_or_default())?]
+            };
+            let mut clean = true;
+            for dir in dirs {
+                let result = red::lock(repo, &dir, base.as_deref(), check)?;
+                if let Some(product) = &result.product {
+                    println!("{product}");
+                }
+                for outcome in &result.outcomes {
+                    let label = match &outcome.verdict {
+                        Verdict::Red => "RED",
+                        Verdict::Passed => "PASSES",
+                        Verdict::Skipped => "SKIPPED",
+                        Verdict::NotAssertion { .. } | Verdict::OutsideSteps { .. } => {
+                            "NOT AN ASSERTION"
+                        }
+                        Verdict::NeedsNothing { .. } => "FAILS TOO EARLY",
+                    };
+                    println!("{label:<16} {}  {}", outcome.file, outcome.title);
+                }
+                for finding in &result.findings {
+                    println!("  {finding}");
+                }
+                match &result.lock {
+                    Some(lock) if result.findings.is_empty() => {
+                        if check {
+                            println!(
+                                "{} matches: {} tests RED at {}",
+                                dir.lock(),
+                                lock.tests.len(),
+                                lock.base
+                            );
+                        } else {
+                            println!(
+                                "wrote {}: {} tests RED at {}",
+                                dir.lock(),
+                                lock.tests.len(),
+                                lock.base
+                            );
+                        }
                     }
-                    Ok(false)
+                    _ => {
+                        if !check {
+                            println!("no {} written", dir.lock());
+                        }
+                        clean = false;
+                    }
                 }
             }
+            Ok(clean)
         }
     }
 }

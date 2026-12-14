@@ -51,16 +51,88 @@ pub fn resolve(root: &Path, reference: &str) -> Result<String> {
 }
 
 pub fn default_base(root: &Path) -> String {
-    ["origin/main", "main"]
-        .into_iter()
-        .find(|candidate| {
-            succeeds(
-                root,
-                &["rev-parse", "--verify", &format!("{candidate}^{{commit}}")],
-            )
-        })
-        .unwrap_or("HEAD")
-        .to_owned()
+    trusted_default_base(root).unwrap_or("HEAD").to_owned()
+}
+
+pub fn trusted_default_base(root: &Path) -> Option<&'static str> {
+    ["origin/main", "main"].into_iter().find(|candidate| {
+        succeeds(
+            root,
+            &["rev-parse", "--verify", &format!("{candidate}^{{commit}}")],
+        )
+    })
+}
+
+pub fn trusted_base(root: &Path, base: Option<&str>) -> Result<Option<String>> {
+    let reference = match base {
+        Some(reference) => reference,
+        None => match trusted_default_base(root) {
+            Some(reference) => reference,
+            None => return Ok(None),
+        },
+    };
+    Ok(Some(
+        run(root, &["merge-base", "HEAD", reference])?
+            .trim()
+            .to_owned(),
+    ))
+}
+
+pub fn is_shallow(root: &Path) -> bool {
+    run(root, &["rev-parse", "--is-shallow-repository"]).is_ok_and(|output| output.trim() == "true")
+}
+
+pub fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> bool {
+    succeeds(root, &["merge-base", "--is-ancestor", ancestor, descendant])
+}
+
+pub fn last_commit_touching(root: &Path, rev: &str, path: &str) -> Result<Option<String>> {
+    let out = run(
+        root,
+        &[
+            "--literal-pathspecs",
+            "log",
+            "-n",
+            "1",
+            "--format=%H",
+            rev,
+            "--",
+            path,
+        ],
+    )?;
+    let sha = out.trim();
+    Ok((!sha.is_empty()).then(|| sha.to_owned()))
+}
+
+pub fn show_file(root: &Path, rev: &str, path: &str) -> Result<Option<String>> {
+    let spec = format!("{rev}:{path}");
+    if !succeeds(root, &["cat-file", "-e", &spec]) {
+        return Ok(None);
+    }
+    Ok(Some(run(root, &["show", &spec])?))
+}
+
+pub fn diff_paths_between(root: &Path, from: &str, to: &str) -> Result<Vec<String>> {
+    Ok(nul_paths(&run(
+        root,
+        &["diff", "--name-only", "--no-renames", "-z", from, to],
+    )?))
+}
+
+pub fn dirty_paths(root: &Path) -> Result<Vec<String>> {
+    let mut paths = nul_paths(&run(
+        root,
+        &["diff", "--name-only", "--no-renames", "-z", "HEAD"],
+    )?);
+    for untracked in nul_paths(&run(
+        root,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    )?) {
+        if !paths.contains(&untracked) {
+            paths.push(untracked);
+        }
+    }
+    Ok(paths)
 }
 
 pub fn merge_base(root: &Path, base: Option<&str>) -> Result<String> {
