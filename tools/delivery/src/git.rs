@@ -199,6 +199,7 @@ pub fn diff_lines(root: &Path, base: &str) -> Result<Vec<DiffLine>> {
         let patch = run(
             root,
             &[
+                "--literal-pathspecs",
                 "-c",
                 "core.quotePath=false",
                 "diff",
@@ -316,12 +317,12 @@ pub fn parse_diff(diff: &str) -> Vec<DiffLine> {
             path.clear();
             in_hunk = false;
         } else if !in_hunk && let Some(target) = line.strip_prefix("+++ ") {
-            let unquoted = unquote_git_path(target);
+            let unquoted = unquote_git_path(target.strip_suffix('\t').unwrap_or(target));
             if let Some(target) = unquoted.strip_prefix("b/") {
                 target.clone_into(&mut path);
             }
         } else if !in_hunk && let Some(source) = line.strip_prefix("--- ") {
-            let unquoted = unquote_git_path(source);
+            let unquoted = unquote_git_path(source.strip_suffix('\t').unwrap_or(source));
             if let Some(source) = unquoted.strip_prefix("a/") {
                 source.clone_into(&mut path);
             }
@@ -491,6 +492,8 @@ mod tests {
         let special_files = [
             ("src/café.ts", "export const cafe = 1;\n"),
             ("src/tab\t\"quote\".ts", "export const q = 2;\n"),
+            ("src/a\t*.ts", "export const star = 5;\n"),
+            ("src/a\tb.ts", "export const b = 6;\n"),
             ("src/line1\nline2.ts", "export const nl = 3;\n"),
             ("src/plain.ts", "export const plain = 4;\n"),
         ];

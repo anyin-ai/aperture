@@ -190,9 +190,17 @@ pub fn parse_sarif(value: &Value) -> std::result::Result<Vec<SarifResult>, Strin
             })?;
             let level = match result.get("level") {
                 None => "warning",
-                Some(val) => val.as_str().ok_or_else(|| {
-                    format!("`runs[{run_index}].results[{res_index}].level` must be a string")
-                })?,
+                Some(val) => {
+                    let level = val.as_str().ok_or_else(|| {
+                        format!("`runs[{run_index}].results[{res_index}].level` must be a string")
+                    })?;
+                    if !matches!(level, "error" | "warning" | "note" | "none") {
+                        return Err(format!(
+                            "`runs[{run_index}].results[{res_index}].level` has unsupported SARIF level {level:?}; expected one of \"error\", \"warning\", \"note\", \"none\""
+                        ));
+                    }
+                    level
+                }
             };
             let rule = match result.get("ruleId") {
                 None => "",
@@ -200,22 +208,34 @@ pub fn parse_sarif(value: &Value) -> std::result::Result<Vec<SarifResult>, Strin
                     format!("`runs[{run_index}].results[{res_index}].ruleId` must be a string")
                 })?,
             };
-            let message = match result.get("message") {
-                None => "",
-                Some(val) => {
-                    let msg = val.as_object().ok_or_else(|| {
-                        format!(
-                            "`runs[{run_index}].results[{res_index}].message` must be an object"
-                        )
-                    })?;
-                    match msg.get("text") {
-                        None => "",
-                        Some(text) => text.as_str().ok_or_else(|| {
-                            format!("`runs[{run_index}].results[{res_index}].message.text` must be a string")
-                        })?,
-                    }
-                }
+            let msg = result
+                .get("message")
+                .and_then(Value::as_object)
+                .ok_or_else(|| {
+                    format!("`runs[{run_index}].results[{res_index}].message` must be an object")
+                })?;
+            let text = match msg.get("text") {
+                None => None,
+                Some(val) => Some(val.as_str().ok_or_else(|| {
+                    format!(
+                        "`runs[{run_index}].results[{res_index}].message.text` must be a string"
+                    )
+                })?),
             };
+            let id = match msg.get("id") {
+                None => None,
+                Some(val) => Some(val.as_str().ok_or_else(|| {
+                    format!("`runs[{run_index}].results[{res_index}].message.id` must be a string")
+                })?),
+            };
+            let message = text
+                .filter(|value| !value.trim().is_empty())
+                .or_else(|| id.filter(|value| !value.trim().is_empty()))
+                .ok_or_else(|| {
+                    format!(
+                        "`runs[{run_index}].results[{res_index}].message` must include a non-empty `text` or `id`"
+                    )
+                })?;
             let physical = &result_val["locations"][0]["physicalLocation"];
             let uri = physical["artifactLocation"]["uri"]
                 .as_str()
@@ -325,6 +345,9 @@ mod tests {
             r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":""}},"results":[]}]}"#,
             r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"x"}}}]}"#,
             r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"x"}},"results":"bad"}]}"#,
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"x"}},"results":[{"level":"ERROR","message":{"text":"lost"}}]}]}"#,
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"x"}},"results":[{}]}]}"#,
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"x"}},"results":[{"message":{}}]}]}"#,
         ] {
             let v: Value = serde_json::from_str(bad).unwrap();
             assert!(parse_sarif(&v).is_err(), "expected error for {bad}");

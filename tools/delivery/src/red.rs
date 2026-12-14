@@ -34,6 +34,9 @@ pub enum Verdict {
 pub struct Outcome {
     pub file: String,
     pub title: String,
+    pub line: Option<usize>,
+    pub file_sha256_begin: Option<String>,
+    pub file_sha256_end: Option<String>,
     pub verdict: Verdict,
 }
 
@@ -211,6 +214,18 @@ fn collect(suites: Option<&Value>, what_enters: &[String], outcomes: &mut Vec<Ou
                 spec["file"].as_str().unwrap_or_default()
             );
             let title = spec["title"].as_str().unwrap_or_default().to_owned();
+            let line = spec
+                .get("line")
+                .and_then(Value::as_u64)
+                .and_then(|value| usize::try_from(value).ok());
+            let file_sha256_begin = spec
+                .get("fileSha256Begin")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let file_sha256_end = spec
+                .get("fileSha256End")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             for test in spec
                 .get("tests")
                 .and_then(Value::as_array)
@@ -224,6 +239,9 @@ fn collect(suites: Option<&Value>, what_enters: &[String], outcomes: &mut Vec<Ou
                 outcomes.push(Outcome {
                     file: file.clone(),
                     title: title.clone(),
+                    line,
+                    file_sha256_begin: file_sha256_begin.clone(),
+                    file_sha256_end: file_sha256_end.clone(),
                     verdict: result.map_or(Verdict::Skipped, |result| verdict(result, what_enters)),
                 });
             }
@@ -449,12 +467,162 @@ impl Drop for Product {
     }
 }
 
+struct StagedAcceptance {
+    root: PathBuf,
+}
+
+impl StagedAcceptance {
+    fn create(repo: &Repo, spec: &SpecDir) -> Result<Self> {
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let mut root = None;
+        for attempt in 0u32..1000 {
+            let candidate = base.join(format!("aperture-red-exec-{pid}-{nanos}-{attempt}"));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        std::fs::set_permissions(
+                            &candidate,
+                            std::fs::Permissions::from_mode(0o700),
+                        )
+                        .map_err(|error| Error::io(&candidate, &error))?;
+                    }
+                    root = Some(candidate);
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(Error::io(&candidate, &error)),
+            }
+        }
+        let Some(root) = root else {
+            return Err(Error::new(
+                "cannot allocate private RED execution staging directory",
+            ));
+        };
+        let staged = Self { root };
+        let staged_acceptance = staged.root.join(repo::ACCEPTANCE);
+        std::fs::create_dir_all(&staged_acceptance)
+            .map_err(|error| Error::io(&staged_acceptance, &error))?;
+        copy_tree_readonly(&repo.path(repo::HARNESS), &staged.root.join(repo::HARNESS))?;
+        copy_tree_readonly(&repo.path(&spec.tests()), &staged.root.join(spec.tests()))?;
+        for rel in ["package.json", "tsconfig.json"] {
+            let src = repo.path(repo::ACCEPTANCE).join(rel);
+            if src.is_file() {
+                copy_file_readonly(&src, &staged_acceptance.join(rel))?;
+            }
+        }
+        let config_src = {
+            let tooling_cfg = repo
+                .tooling
+                .join(repo::ACCEPTANCE)
+                .join("playwright.config.ts");
+            if tooling_cfg.is_file() {
+                tooling_cfg
+            } else {
+                repo.path(repo::ACCEPTANCE).join("playwright.config.ts")
+            }
+        };
+        if config_src.is_file() {
+            copy_file_readonly(&config_src, &staged_acceptance.join("playwright.config.ts"))?;
+        }
+        let nm_src = repo.path(repo::ACCEPTANCE).join("node_modules");
+        if let Ok(real_nm) = std::fs::canonicalize(&nm_src) {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&real_nm, staged_acceptance.join("node_modules"))
+                .map_err(|error| Error::io(&staged_acceptance.join("node_modules"), &error))?;
+        }
+        #[cfg(unix)]
+        for top in ["AGENTS.md", "docs", "quality", "specs"] {
+            let src = repo.path(top);
+            if src.exists() {
+                let target = std::fs::canonicalize(&src).unwrap_or(src);
+                std::os::unix::fs::symlink(&target, staged.root.join(top))
+                    .map_err(|error| Error::io(&staged.root.join(top), &error))?;
+            }
+        }
+        Ok(staged)
+    }
+
+    fn repo(&self, tooling: &Path) -> Repo {
+        Repo::new(self.root.clone(), Some(tooling.to_path_buf()))
+    }
+}
+
+fn copy_file_readonly(src: &Path, dst: &Path) -> Result<()> {
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| Error::io(parent, &error))?;
+    }
+    std::fs::copy(src, dst).map_err(|error| Error::io(dst, &error))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dst, std::fs::Permissions::from_mode(0o444))
+            .map_err(|error| Error::io(dst, &error))?;
+    }
+    Ok(())
+}
+
+fn copy_tree_readonly(src: &Path, dst: &Path) -> Result<()> {
+    if !src.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dst).map_err(|error| Error::io(dst, &error))?;
+    for entry in std::fs::read_dir(src).map_err(|error| Error::io(src, &error))? {
+        let entry = entry.map_err(|error| Error::io(src, &error))?;
+        let name = entry.file_name();
+        if name == "node_modules" {
+            continue;
+        }
+        let path = entry.path();
+        let target = dst.join(&name);
+        if path.is_dir() {
+            copy_tree_readonly(&path, &target)?;
+        } else if path.is_file() {
+            copy_file_readonly(&path, &target)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn make_tree_removable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Ok(meta) = std::fs::symlink_metadata(&path)
+                && meta.file_type().is_dir()
+            {
+                make_tree_removable(&path);
+            }
+        }
+    }
+}
+
+impl Drop for StagedAcceptance {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        make_tree_removable(&self.root);
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
 pub fn run(repo: &Repo, spec: &SpecDir, product: &Path) -> Result<Value> {
     let acceptance = repo.path(repo::ACCEPTANCE);
     let cli = lock::playwright_cli(&acceptance)?;
     let pid = std::process::id();
-    let output = std::env::temp_dir().join(format!("aperture-red-{}-{pid}.json", spec.name));
-    let reporter = std::env::temp_dir().join(format!("aperture-red-reporter-{pid}.mjs"));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let output =
+        std::env::temp_dir().join(format!("aperture-red-{}-{pid}-{nanos}.json", spec.name));
+    let reporter = std::env::temp_dir().join(format!("aperture-red-reporter-{pid}-{nanos}.mjs"));
     crate::error::write(&reporter, REPORTER)?;
     let status = Command::new("node")
         .arg(&cli)
@@ -551,19 +719,19 @@ struct InputSnapshot {
 }
 
 impl InputSnapshot {
-    fn capture(repo: &Repo, doc: &SpecDoc) -> Result<Self> {
-        let runner = lock::runner_version(repo)?;
-        let harness = lock::harness(repo)?;
-        let support = lock::support(repo, &doc.dir)?;
+    fn capture(exec_repo: &Repo, source_repo: &Repo, doc: &SpecDoc) -> Result<Self> {
+        let runner = lock::runner_version(exec_repo)?;
+        let harness = lock::harness(exec_repo)?;
+        let support = lock::support(exec_repo, &doc.dir)?;
         let mut tests = BTreeMap::new();
-        for file in acceptance::files(repo, &doc.dir)? {
-            tests.insert(file.clone(), lock::sha256(&repo.path(&file))?);
+        for file in acceptance::files(exec_repo, &doc.dir)? {
+            tests.insert(file.clone(), lock::sha256(&exec_repo.path(&file))?);
         }
         let mut retires = BTreeMap::new();
         for entry in &doc.supersedes {
-            if let Ok(target) = repo.resolve(&entry.spec) {
-                for file in acceptance::files(repo, &target)? {
-                    retires.insert(file.clone(), lock::sha256(&repo.path(&file))?);
+            if let Ok(target) = source_repo.resolve(&entry.spec) {
+                for file in acceptance::files(source_repo, &target)? {
+                    retires.insert(file.clone(), lock::sha256(&source_repo.path(&file))?);
                 }
             }
         }
@@ -598,8 +766,60 @@ impl InputSnapshot {
     }
 }
 
+fn template_chunks(template: &str) -> Vec<&str> {
+    let mut chunks = Vec::new();
+    let bytes = template.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'$' && bytes[i + 1] == b'{' {
+            chunks.push(&template[start..i]);
+            i += 2;
+            let mut depth = 1usize;
+            while i < bytes.len() && depth > 0 {
+                match bytes[i] {
+                    b'{' => depth += 1,
+                    b'}' => depth -= 1,
+                    _ => {}
+                }
+                i += 1;
+            }
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    chunks.push(&template[start..]);
+    chunks
+}
+
+fn template_matches(template: &str, title: &str) -> bool {
+    let chunks = template_chunks(template);
+    let Some((first, rest)) = chunks.split_first() else {
+        return false;
+    };
+    let Some(mut cursor) = title.strip_prefix(first) else {
+        return false;
+    };
+    let Some((last, middle)) = rest.split_last() else {
+        return cursor.is_empty();
+    };
+    for part in middle {
+        let Some(pos) = cursor.find(part) else {
+            return false;
+        };
+        cursor = &cursor[pos + part.len()..];
+    }
+    cursor.ends_with(last)
+}
+
 fn outcome_matches_case(outcome: &Outcome, case: &acceptance::TestCase) -> bool {
     if outcome.file != case.file {
+        return false;
+    }
+    if let Some(line) = outcome.line
+        && line != case.line
+    {
         return false;
     }
     if case.title.contains("${") {
@@ -608,6 +828,7 @@ fn outcome_matches_case(outcome: &Outcome, case: &acceptance::TestCase) -> bool 
                 .tags
                 .iter()
                 .all(|tag| markdown::contains_exact(&outcome.title, tag))
+            && template_matches(&case.title, &outcome.title)
     } else {
         outcome.title == case.title
     }
@@ -680,8 +901,10 @@ pub fn lock(
     };
     let checker = Checker::new(repo)?;
     let doc = SpecDoc::load(repo, spec)?;
-    let snapshot_before = InputSnapshot::capture(repo, &doc)?;
-    let cases = acceptance::cases(repo, spec)?;
+    let staged_exec = StagedAcceptance::create(repo, spec)?;
+    let exec_repo = staged_exec.repo(&repo.tooling);
+    let snapshot_before = InputSnapshot::capture(&exec_repo, repo, &doc)?;
+    let cases = acceptance::cases(&exec_repo, spec)?;
     let mut findings = checker.structure(&doc)?;
     findings.extend(checker.glossary(&doc));
     findings.extend(check::trace(&doc, &cases));
@@ -704,14 +927,14 @@ pub fn lock(
             metadata.base,
             sha
         ));
-        let report = run(repo, spec, staged.binary())?;
+        let report = run(&exec_repo, spec, staged.binary())?;
         drop(staged);
         (metadata.base, described, report)
     } else {
         let base = git::merge_base(&repo.root, base)?;
         let product = Product::at(repo, &base)?;
         let described = Some(product.description(&base));
-        let report = run(repo, spec, &product.binary())?;
+        let report = run(&exec_repo, spec, &product.binary())?;
         drop(product);
         (base, described, report)
     };
@@ -732,8 +955,39 @@ pub fn lock(
     let outcomes = evaluate(&report, &doc.what_enters());
     findings.extend(outcomes.iter().filter_map(Outcome::finding));
     findings.extend(cross_check_outcomes(&cases, &outcomes));
-    let snapshot_after = InputSnapshot::capture(repo, &doc)?;
-    let drift = snapshot_before.drift(&snapshot_after);
+    for outcome in &outcomes {
+        if let Some(expected_sha) = snapshot_before.tests.get(&outcome.file) {
+            let begin_ok = outcome
+                .file_sha256_begin
+                .as_deref()
+                .is_none_or(|sha| sha == expected_sha);
+            let end_ok = outcome
+                .file_sha256_end
+                .as_deref()
+                .is_none_or(|sha| sha == expected_sha);
+            if !begin_ok || !end_ok {
+                findings.push(
+                    Finding::new(
+                        RED,
+                        format!(
+                            "{}: executed test bytes differed from the staged snapshot during RED proof",
+                            outcome.file
+                        ),
+                    )
+                    .at(&outcome.file),
+                );
+            }
+        }
+    }
+    let staged_after = InputSnapshot::capture(&exec_repo, repo, &doc)?;
+    let repo_after = InputSnapshot::capture(repo, repo, &doc)?;
+    let mut drift = snapshot_before.drift(&staged_after);
+    for item in snapshot_before.drift(&repo_after) {
+        if !drift.contains(&item) {
+            drift.push(item);
+        }
+    }
+    drop(staged_exec);
     if !drift.is_empty() {
         findings.push(
             Finding::new(
@@ -1401,25 +1655,51 @@ mod tests {
             Outcome {
                 file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
                 title: "@AC-1 outline row-a".into(),
+                line: Some(2),
+                file_sha256_begin: None,
+                file_sha256_end: None,
                 verdict: Verdict::Red,
             },
             Outcome {
                 file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
                 title: "@AC-1 outline row-b".into(),
+                line: Some(2),
+                file_sha256_begin: None,
+                file_sha256_end: None,
                 verdict: Verdict::Red,
             },
             Outcome {
                 file: "tests/acceptance/001-good/ac-2.spec.ts".into(),
                 title: "@AC-2 plain".into(),
+                line: Some(2),
+                file_sha256_begin: None,
+                file_sha256_end: None,
                 verdict: Verdict::Red,
             },
         ];
         assert!(cross_check_outcomes(&cases, &outcomes).is_empty());
 
+        let aliased = vec![
+            Outcome {
+                file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
+                title: "@AC-1 other".into(),
+                line: Some(10),
+                file_sha256_begin: None,
+                file_sha256_end: None,
+                verdict: Verdict::Red,
+            },
+            outcomes[2].clone(),
+        ];
+        let aliased_findings = cross_check_outcomes(&cases, &aliased);
+        assert_eq!(aliased_findings.len(), 2, "{aliased_findings:?}");
+
         let mut with_extra = outcomes;
         with_extra.push(Outcome {
             file: "tests/acceptance/001-good/ac-2.spec.ts".into(),
             title: "@AC-9 undiscovered".into(),
+            line: Some(9),
+            file_sha256_begin: None,
+            file_sha256_end: None,
             verdict: Verdict::Red,
         });
         let findings = cross_check_outcomes(&cases, &with_extra);

@@ -1,6 +1,15 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
+
+function sha256File(filePath) {
+  try {
+    return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+  } catch {
+    return null;
+  }
+}
 
 function stripErrorPrefix(message) {
   return message.replace(/^Error:[ \t]*/, "").trimStart();
@@ -49,6 +58,7 @@ export default class RedReporter {
     this.rootDir = process.cwd();
     this.errors = [];
     this.specs = [];
+    this.beginHashes = new Map();
   }
 
   onBegin(config) {
@@ -59,6 +69,10 @@ export default class RedReporter {
 
   onError(error) {
     this.errors.push({ message: error?.message ?? String(error) });
+  }
+
+  onTestBegin(test) {
+    this.beginHashes.set(test.id, sha256File(test.location.file));
   }
 
   onTestEnd(test, result) {
@@ -83,7 +97,10 @@ export default class RedReporter {
     }));
     this.specs.push({
       file,
+      line: test.location.line,
       title: test.title,
+      fileSha256Begin: this.beginHashes.get(test.id) ?? null,
+      fileSha256End: sha256File(test.location.file),
       tests: [{ results: [{ status: result.status, errors, steps }] }],
     });
   }

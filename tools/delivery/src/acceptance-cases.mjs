@@ -7,12 +7,22 @@ const ts = requireFromTooling("typescript");
 
 const MODIFIERS = new Set(["only", "skip", "fixme", "fail"]);
 
-function isTestCallee(expr) {
-  if (ts.isIdentifier(expr)) {
-    return expr.text === "test";
+function unwrapParens(expr) {
+  let current = expr;
+  while (ts.isParenthesizedExpression(current)) {
+    current = current.expression;
   }
-  if (ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.expression)) {
-    return expr.expression.text === "test" && MODIFIERS.has(expr.name.text);
+  return current;
+}
+
+function isTestCallee(expr) {
+  const target = unwrapParens(expr);
+  if (ts.isIdentifier(target)) {
+    return target.text === "test";
+  }
+  if (ts.isPropertyAccessExpression(target)) {
+    const base = unwrapParens(target.expression);
+    return ts.isIdentifier(base) && base.text === "test" && MODIFIERS.has(target.name.text);
   }
   return false;
 }

@@ -27,7 +27,10 @@ impl TestCase {
 }
 
 static CALL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?m)(?:^|[^A-Za-z0-9_$.])test(?:\.(?:only|skip|fixme|fail))?\(\s*["'`]"#).unwrap()
+    Regex::new(
+        r#"(?m)(?:^|[^A-Za-z0-9_$.])(?:\(\s*)*test(?:\s*\))*(?:\.(?:only|skip|fixme|fail))?(?:\s*\))*\(\s*["'`]"#,
+    )
+    .unwrap()
 });
 static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@AC-\d+\b").unwrap());
 
@@ -348,6 +351,7 @@ mod tests {
     fn wrapped_test_registrations_and_crlf_continuations_are_handled() {
         let text = concat!(
             "void test(\"@AC-1 wrapped\", () => {});\r\n",
+            "void (test)(\"@AC-4 parenthesized\", () => {});\r\n",
             "const other = \"\\\r\n",
             "test('@AC-2 inside crlf string', () => {});\";\r\n",
             "for (const row of [1, 2]) { (test(`@AC-3 row ${row}`, () => {})); }\r\n",
@@ -358,7 +362,11 @@ mod tests {
                 .iter()
                 .map(|c| (c.line, c.tags.clone()))
                 .collect::<Vec<_>>(),
-            vec![(1, vec!["@AC-1".into()]), (4, vec!["@AC-3".into()])]
+            vec![
+                (1, vec!["@AC-1".into()]),
+                (2, vec!["@AC-4".into()]),
+                (5, vec!["@AC-3".into()])
+            ]
         );
     }
 }
