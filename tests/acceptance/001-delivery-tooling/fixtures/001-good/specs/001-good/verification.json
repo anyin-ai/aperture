@@ -1,0 +1,127 @@
+{
+  "spec": "001-good",
+  "state": "delivered",
+  "tier": 1,
+  "commit": "c9f1ff8e6f11836b7ae6ae497ae78d90beb2ce8d",
+  "base": "c9f1ff8e6f11836b7ae6ae497ae78d90beb2ce8d",
+  "environment": "local, linux-x86_64",
+  "status": "pass",
+  "entries": [
+    {
+      "check": "spec-check",
+      "status": "pass",
+      "metric": "0 findings",
+      "threshold": "0 findings",
+      "evidence": [],
+      "rerun": "aperture dev spec check 001-good --only spec-structure --only glossary",
+      "route": "SPEC"
+    },
+    {
+      "check": "scenario-trace",
+      "status": "pass",
+      "metric": "0 findings",
+      "threshold": "0 findings",
+      "evidence": [],
+      "rerun": "aperture dev spec check 001-good --only scenario-trace",
+      "route": "TEST"
+    },
+    {
+      "check": "acceptance-integrity",
+      "status": "pass",
+      "metric": "0 findings",
+      "threshold": "0 findings",
+      "evidence": [],
+      "rerun": "aperture dev spec check 001-good --only acceptance-integrity",
+      "route": "TEST"
+    },
+    {
+      "check": "red-proof",
+      "status": "pass",
+      "metric": "2 tests locked RED at fixture",
+      "threshold": "every test RED at its lock's base",
+      "evidence": [
+        "specs/001-good/acceptance.lock records base fixture and runner @playwright/test 1.65.2",
+        "the red-proof job proved RED on the test pull request"
+      ],
+      "rerun": "aperture dev spec lock 001-good --check --base fixture",
+      "route": "TEST"
+    },
+    {
+      "check": "role-separation",
+      "status": "pass",
+      "metric": "0 findings",
+      "threshold": "0 findings",
+      "evidence": [],
+      "rerun": "aperture dev role check --base c9f1ff8e6f11836b7ae6ae497ae78d90beb2ce8d",
+      "route": "IMPL"
+    },
+    {
+      "check": "anti-cheat",
+      "status": "pass",
+      "metric": "0 hits",
+      "threshold": "0 hits",
+      "evidence": [],
+      "rerun": "aperture dev verify branch --base c9f1ff8e6f11836b7ae6ae497ae78d90beb2ce8d",
+      "route": "IMPL"
+    },
+    {
+      "check": "acceptance",
+      "status": "pass",
+      "metric": "2 of 2 scenarios passed",
+      "threshold": "every scenario's test passes",
+      "evidence": [
+        "good @AC-1: passed (tests/acceptance/001-good/ac-1-greeting-prints-hello.spec.ts)",
+        "good @AC-2: passed (tests/acceptance/001-good/ac-2-greeting-a-name-prints-the-name.spec.ts)"
+      ],
+      "rerun": "PLAYWRIGHT_JUNIT_OUTPUT_FILE=$PWD/reports/acceptance/001-good.xml pnpm --dir tests/acceptance exec playwright test 001-good/ --reporter=junit",
+      "route": "IMPL",
+      "scenarios": [
+        {
+          "scenario": "good @AC-1",
+          "file": "tests/acceptance/001-good/ac-1-greeting-prints-hello.spec.ts",
+          "result": "passed"
+        },
+        {
+          "scenario": "good @AC-2",
+          "file": "tests/acceptance/001-good/ac-2-greeting-a-name-prints-the-name.spec.ts",
+          "result": "passed"
+        }
+      ]
+    },
+    {
+      "check": "unit",
+      "status": "pass",
+      "metric": "3 of 3 passed",
+      "threshold": "every unit and integration test passes",
+      "evidence": [],
+      "rerun": "bazel test //... && mkdir -p reports/unit && cp -rL bazel-testlogs/. reports/unit/",
+      "route": "IMPL"
+    },
+    {
+      "check": "static-analysis",
+      "status": "pass",
+      "metric": "0 errors, 1 warnings",
+      "threshold": "at most 0 errors",
+      "evidence": [],
+      "rerun": "aperture dev verify spec <spec> --json, after the linters write SARIF to reports/sarif/",
+      "route": "IMPL"
+    },
+    {
+      "check": "mutation",
+      "status": "pass",
+      "metric": "11 of 12 mutants detected (91.7%)",
+      "threshold": "70% from 10 mutants; listed, not gated, below that",
+      "evidence": ["services/greeter/src/domain/greeting.rs:12: replace return value Survived"],
+      "rerun": "aperture dev verify spec 001-good --json, after the mutation tool writes mutation-testing JSON for the changed lines to reports/mutation/",
+      "route": "IMPL",
+      "survivors": [
+        {
+          "file": "services/greeter/src/domain/greeting.rs",
+          "line": 12,
+          "mutator": "replace return value",
+          "status": "Survived"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,158 @@
+name: delivery
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: delivery-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  grader:
+    runs-on: ubuntu-24.04
+    outputs:
+      base: ${{ steps.base.outputs.sha }}
+      binding: ${{ steps.build.outputs.binding }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}
+          repository-cache: true
+      - name: Find the merge base
+        id: base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: echo "sha=$(git merge-base "$BASE_SHA" HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Build the CLI at the merge base
+        id: build
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          MERGE_BASE: ${{ steps.base.outputs.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          git worktree add --detach "$RUNNER_TEMP/base" "$MERGE_BASE"
+          (cd "$RUNNER_TEMP/base" && bazel build --config=ci //apps/cli:aperture \
+            && cp -L bazel-bin/apps/cli/aperture "$RUNNER_TEMP/bin/product")
+          if [ -d "$RUNNER_TEMP/base/tools/delivery" ]; then
+            cp "$RUNNER_TEMP/bin/product" "$RUNNER_TEMP/bin/grader"
+            echo "binding=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "$(git ls-tree --name-only "$BASE_SHA" -- tools/delivery)" ]; then
+            echo "::error::The base branch ($BASE_REF at $BASE_SHA) already has tools/delivery entries, but this PR's merge base $MERGE_BASE predates them; merge $BASE_REF before running delivery checks."
+            exit 1
+          elif [ "$EVENT_NAME" = "pull_request" ] && [ "$REPOSITORY" = "anyin-ai/aperture" ] && [ "$HEAD_REPO" = "$REPOSITORY" ] && [ "$BASE_REF" = "main" ] && [ "$PR_NUMBER" = "25" ]; then
+            echo "::warning::Authorized bootstrap PR #$PR_NUMBER: merge base $MERGE_BASE has no tools/delivery, so delivery checks are built from this pull request and run advisory (ADR 0009)."
+            bazel build --config=ci //apps/cli:aperture
+            cp -L bazel-bin/apps/cli/aperture "$RUNNER_TEMP/bin/grader"
+            echo "binding=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Merge base $MERGE_BASE has no trusted tools/delivery and PR #$PR_NUMBER (head $HEAD_REPO -> $REPOSITORY:$BASE_REF) is not an authorized bootstrap rollout (ADR 0009)."
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: grader
+          path: ${{ runner.temp }}/bin/
+          retention-days: 1
+
+  check:
+    name: ${{ matrix.check }}
+    needs: grader
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    continue-on-error: ${{ needs.grader.outputs.binding != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [scenario-trace, acceptance-integrity, red-proof, anti-cheat, role-separation, dependencies]
+    env:
+      CHECK: ${{ matrix.check }}
+      MERGE_BASE: ${{ needs.grader.outputs.base }}
+      BINDING: ${{ needs.grader.outputs.binding }}
+      COREPACK_ENV_FILE: "0"
+      COREPACK_ENABLE_PROJECT_SPEC: "0"
+      COREPACK_ENABLE_UNSAFE_CUSTOM_URLS: "0"
+      npm_config_manage_package_manager_versions: "false"
+      pnpm_config_manage_package_manager_versions: "false"
+      npm_config_ignore_pnpmfile: "true"
+      pnpm_config_ignore_pnpmfile: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: grader
+          path: ${{ runner.temp }}/bin
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+      - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
+        if: matrix.check == 'red-proof'
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}
+          repository-cache: true
+      - name: Prepare the grader's checkout
+        run: |
+          chmod +x "$RUNNER_TEMP/bin/grader" "$RUNNER_TEMP/bin/product"
+          pm=$(git show "$MERGE_BASE:package.json" | node -e 'const fs = require("node:fs"); const pm = JSON.parse(fs.readFileSync(0, "utf8")).packageManager; if (typeof pm !== "string" || !/^pnpm@\d+\.\d+\.\d+(?:[+-][0-9A-Za-z.+-]+)?$/.test(pm)) { process.exit(1); } process.stdout.write(pm);')
+          corepack enable
+          corepack prepare "$pm" --activate
+          trusted_base="$RUNNER_TEMP/tooling"
+          git worktree add --detach "$trusted_base" "$MERGE_BASE"
+          pnpm --config.ignore-pnpmfile=true --config.manage-package-manager-versions=false --dir "$trusted_base" install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --filter @aperture/acceptance
+          tooling="$GITHUB_WORKSPACE"
+          if [ "$BINDING" = "true" ]; then
+            tooling="$trusted_base"
+          fi
+          pnpm --config.ignore-pnpmfile=true --config.manage-package-manager-versions=false install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --filter @aperture/acceptance
+          echo "TOOLING=$tooling" >> "$GITHUB_ENV"
+          echo "TRUSTED_BASE=$trusted_base" >> "$GITHUB_ENV"
+      - name: Run the check
+        run: |
+          grader=("$RUNNER_TEMP/bin/grader" --delivery-tooling "$TOOLING")
+          case "$CHECK" in
+            scenario-trace | acceptance-integrity)
+              "${grader[@]}" dev spec check --all --only "$CHECK"
+              ;;
+            anti-cheat)
+              "${grader[@]}" dev verify branch --base "$MERGE_BASE"
+              ;;
+            role-separation)
+              "${grader[@]}" dev role check --base "$MERGE_BASE"
+              ;;
+            dependencies)
+              pnpm --config.ignore-pnpmfile=true --config.manage-package-manager-versions=false install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
+              "${grader[@]}" dev verify dependencies
+              ;;
+            red-proof)
+              specs=$("${grader[@]}" dev _ci-red-select --base "$MERGE_BASE")
+              if [ -z "$specs" ]; then
+                echo "All specs qualify for RED reuse (trusted ancestry and unchanged relevant inputs), are bootstrap-exempt, or need no lock yet."
+                exit 0
+              fi
+              pnpm --config.ignore-pnpmfile=true --config.manage-package-manager-versions=false --dir "$TRUSTED_BASE/tests/acceptance" exec playwright install --with-deps chromium
+              failed=0
+              for spec in $specs; do
+                if "${grader[@]}" dev spec lock "$spec" --base "$MERGE_BASE" --check; then
+                  continue
+                fi
+                failed=1
+              done
+              exit "$failed"
+              ;;
+          esac
