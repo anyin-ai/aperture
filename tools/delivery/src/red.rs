@@ -278,7 +278,80 @@ fn validate_expect_step(
     })
 }
 
-fn structured_verdict(result: &Value, steps: &[&Value], needs: Option<usize>) -> Verdict {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepPhase {
+    Given,
+    When,
+    Then,
+}
+
+const WHEN_OUTCOME_PHRASES: [&str; 9] = [
+    "output", "stdout", "stderr", "exit", "exits", "command", "response", "status", "prints",
+];
+
+fn step_mentions_enters(step: &Value, what_enters: &[String]) -> bool {
+    let title = step["title"].as_str().unwrap_or_default();
+    what_enters
+        .iter()
+        .any(|item| markdown::contains_exact(title, item))
+}
+
+fn step_phases(steps: &[&Value]) -> Vec<Option<StepPhase>> {
+    let mut phases = Vec::with_capacity(steps.len());
+    let mut current = None;
+    for step in steps {
+        let title = step["title"].as_str().unwrap_or_default();
+        if title.starts_with("Given ") {
+            current = Some(StepPhase::Given);
+        } else if title.starts_with("When ") {
+            current = Some(StepPhase::When);
+        } else if title.starts_with("Then ") {
+            current = Some(StepPhase::Then);
+        }
+        phases.push(current);
+    }
+    phases
+}
+
+fn asserts_when_outcome(title: &str) -> bool {
+    let unquoted = markdown::without_quotes(title);
+    WHEN_OUTCOME_PHRASES
+        .iter()
+        .any(|phrase| markdown::contains_phrase(&unquoted, phrase))
+}
+
+fn step_needs_planned(steps: &[&Value], failing_index: usize, what_enters: &[String]) -> bool {
+    let Some(failing_step) = steps.get(failing_index) else {
+        return false;
+    };
+    if step_mentions_enters(failing_step, what_enters) {
+        return true;
+    }
+    let phases = step_phases(steps);
+    if phases.get(failing_index).copied().flatten() != Some(StepPhase::Then) {
+        return false;
+    }
+    let failing_title = failing_step["title"].as_str().unwrap_or_default();
+    if !asserts_when_outcome(failing_title) {
+        return false;
+    }
+    let mut seen_when = false;
+    for index in (0..failing_index).rev() {
+        match phases[index] {
+            Some(StepPhase::Then) if !seen_when => continue,
+            Some(StepPhase::When) => {
+                seen_when = true;
+                if step_mentions_enters(steps[index], what_enters) {
+                    return true;
+                }
+            }
+            _ => break,
+        }
+    }
+    false
+}
+
+fn structured_verdict(result: &Value, steps: &[&Value], what_enters: &[String]) -> Verdict {
     let mut errors: Vec<(&str, &str)> = result
         .get("errors")
         .and_then(Value::as_array)
@@ -350,7 +423,7 @@ fn structured_verdict(result: &Value, steps: &[&Value], needs: Option<usize>) ->
                 message: first_line(message),
             };
         };
-        if needs.is_none_or(|index| index > failing_index) {
+        if !step_needs_planned(steps, failing_index, what_enters) {
             return Verdict::NeedsNothing {
                 step: failing_title.to_owned(),
             };
@@ -375,14 +448,8 @@ fn verdict(result: &Value, what_enters: &[String]) -> Verdict {
             KEYWORDS.iter().any(|keyword| title.starts_with(keyword))
         })
         .collect();
-    let needs = steps.iter().position(|step| {
-        let title = step["title"].as_str().unwrap_or_default();
-        what_enters
-            .iter()
-            .any(|item| markdown::contains_exact(title, item))
-    });
     if steps.iter().any(|step| step.get("expectSteps").is_some()) {
-        return structured_verdict(result, &steps, needs);
+        return structured_verdict(result, &steps, what_enters);
     }
     let Some((failing, step)) = steps
         .iter()
@@ -405,9 +472,10 @@ fn verdict(result: &Value, what_enters: &[String]) -> Verdict {
             message: error_summary(message),
         };
     }
-    match needs {
-        Some(index) if index <= failing => Verdict::Red,
-        _ => Verdict::NeedsNothing { step: title },
+    if step_needs_planned(&steps, failing, what_enters) {
+        Verdict::Red
+    } else {
+        Verdict::NeedsNothing { step: title }
     }
 }
 
@@ -468,6 +536,10 @@ impl Product {
 
     pub fn binary(&self) -> PathBuf {
         self.worktree.join(LAUNCHER)
+    }
+
+    pub fn worktree(&self) -> &Path {
+        &self.worktree
     }
 
     pub fn description(&self, base: &str) -> String {
@@ -542,17 +614,7 @@ impl StagedAcceptance {
                 copy_file_readonly(&src, &staged_acceptance.join(rel))?;
             }
         }
-        let config_src = {
-            let tooling_cfg = repo
-                .tooling
-                .join(repo::ACCEPTANCE)
-                .join("playwright.config.ts");
-            if tooling_cfg.is_file() {
-                tooling_cfg
-            } else {
-                repo.path(repo::ACCEPTANCE).join("playwright.config.ts")
-            }
-        };
+        let config_src = effective_playwright_config(repo);
         if config_src.is_file() {
             copy_file_readonly(&config_src, &staged_acceptance.join("playwright.config.ts"))?;
         }
@@ -639,7 +701,40 @@ impl Drop for StagedAcceptance {
     }
 }
 
+fn effective_playwright_config(repo: &Repo) -> PathBuf {
+    let tooling_cfg = repo
+        .tooling
+        .join(repo::ACCEPTANCE)
+        .join("playwright.config.ts");
+    if tooling_cfg.is_file() {
+        tooling_cfg
+    } else {
+        repo.path(repo::ACCEPTANCE).join("playwright.config.ts")
+    }
+}
+
+fn validate_run_status(report: &Value) -> Result<()> {
+    match report.get("status").and_then(Value::as_str) {
+        Some("passed" | "failed") => Ok(()),
+        Some(status) => Err(Error::new(format!(
+            "the test runner did not complete (status {status:?}); re-run `aperture dev spec lock`"
+        ))),
+        None => Err(Error::new(
+            "the test runner report is missing its completion status; re-run `aperture dev spec lock`",
+        )),
+    }
+}
+
 pub fn run(repo: &Repo, spec: &SpecDir, product: &Path) -> Result<Value> {
+    run_with_cwd(repo, spec, product, None)
+}
+
+fn run_with_cwd(
+    repo: &Repo,
+    spec: &SpecDir,
+    product: &Path,
+    product_cwd: Option<&Path>,
+) -> Result<Value> {
     let acceptance = repo.path(repo::ACCEPTANCE);
     let cli = lock::playwright_cli(&acceptance)?;
     let pid = std::process::id();
@@ -650,7 +745,8 @@ pub fn run(repo: &Repo, spec: &SpecDir, product: &Path) -> Result<Value> {
         std::env::temp_dir().join(format!("aperture-red-{}-{pid}-{nanos}.json", spec.name));
     let reporter = std::env::temp_dir().join(format!("aperture-red-reporter-{pid}-{nanos}.mjs"));
     crate::error::write(&reporter, REPORTER)?;
-    let status = Command::new("node")
+    let mut command = Command::new("node");
+    command
         .arg(&cli)
         .args([
             "test",
@@ -662,8 +758,13 @@ pub fn run(repo: &Repo, spec: &SpecDir, product: &Path) -> Result<Value> {
         .env("APERTURE_RED_REPORT", &output)
         .env("ACCEPTANCE_SPEC", &spec.name)
         .env("ACCEPTANCE_APERTURE", product)
-        .env_remove("CI")
-        .status();
+        .env_remove("CI");
+    if let Some(cwd) = product_cwd {
+        command.env("ACCEPTANCE_APERTURE_CWD", cwd);
+    } else {
+        command.env_remove("ACCEPTANCE_APERTURE_CWD");
+    }
+    let status = command.status();
     let _ = std::fs::remove_file(&reporter);
     let status = status
         .map_err(|error| Error::new(format!("cannot run node {}: {error}", cli.display())))?;
@@ -673,8 +774,10 @@ pub fn run(repo: &Repo, spec: &SpecDir, product: &Path) -> Result<Value> {
         ))
     })?;
     let _ = std::fs::remove_file(&output);
-    serde_json::from_str(&text)
-        .map_err(|error| Error::new(format!("bad test runner report: {error}")))
+    let report: Value = serde_json::from_str(&text)
+        .map_err(|error| Error::new(format!("bad test runner report: {error}")))?;
+    validate_run_status(&report)?;
+    Ok(report)
 }
 
 #[derive(Debug)]
@@ -1157,10 +1260,30 @@ struct InputSnapshot {
     support: BTreeMap<String, String>,
     tests: BTreeMap<String, String>,
     retires: BTreeMap<String, String>,
+    config: BTreeMap<String, String>,
+    docs: BTreeMap<String, String>,
 }
 
 impl InputSnapshot {
-    fn capture(exec_repo: &Repo, source_repo: &Repo, doc: &SpecDoc) -> Result<Self> {
+    fn capture_before(exec_repo: &Repo, source_repo: &Repo, doc: &SpecDoc) -> Result<Self> {
+        Self::capture_inner(exec_repo, source_repo, doc, true, true)
+    }
+
+    fn capture_staged(exec_repo: &Repo, source_repo: &Repo, doc: &SpecDoc) -> Result<Self> {
+        Self::capture_inner(exec_repo, source_repo, doc, true, false)
+    }
+
+    fn capture_source(source_repo: &Repo, doc: &SpecDoc) -> Result<Self> {
+        Self::capture_inner(source_repo, source_repo, doc, false, false)
+    }
+
+    fn capture_inner(
+        exec_repo: &Repo,
+        source_repo: &Repo,
+        doc: &SpecDoc,
+        is_staged: bool,
+        use_loaded_doc: bool,
+    ) -> Result<Self> {
         let runner = lock::runner_version(exec_repo)?;
         let harness = lock::harness(exec_repo)?;
         let support = lock::support(exec_repo, &doc.dir)?;
@@ -1176,12 +1299,67 @@ impl InputSnapshot {
                 }
             }
         }
+        let mut config = BTreeMap::new();
+        for rel in ["package.json", "tsconfig.json"] {
+            let key = format!("{}/{rel}", repo::ACCEPTANCE);
+            let path = exec_repo.path(&key);
+            if path.is_file() {
+                config.insert(key, lock::sha256(&path)?);
+            }
+        }
+        let pw_key = format!("{}/playwright.config.ts", repo::ACCEPTANCE);
+        let pw_path = if is_staged {
+            exec_repo.path(&pw_key)
+        } else {
+            effective_playwright_config(source_repo)
+        };
+        if pw_path.is_file() {
+            config.insert(pw_key, lock::sha256(&pw_path)?);
+        }
+        let mut docs = BTreeMap::new();
+        let doc_repo = if cfg!(unix) { exec_repo } else { source_repo };
+        if use_loaded_doc {
+            docs.insert(doc.dir.spec(), lock::sha256_bytes(doc.text.as_bytes()));
+            if let Some(plan) = &doc.plan {
+                docs.insert(doc.dir.plan(), lock::sha256_bytes(plan.as_bytes()));
+            }
+        } else {
+            let spec_path = doc_repo.path(&doc.dir.spec());
+            if spec_path.is_file() {
+                docs.insert(doc.dir.spec(), lock::sha256(&spec_path)?);
+            }
+            let plan_path = doc_repo.path(&doc.dir.plan());
+            if plan_path.is_file() {
+                docs.insert(doc.dir.plan(), lock::sha256(&plan_path)?);
+            }
+        }
+        let glossary_path = doc_repo.path("docs/glossary.md");
+        if glossary_path.is_file() {
+            docs.insert("docs/glossary.md".to_owned(), lock::sha256(&glossary_path)?);
+        }
+        let rules_path = source_repo.tooling.join(crate::rules::REVIEW_RULES);
+        if rules_path.is_file() {
+            docs.insert(
+                crate::rules::REVIEW_RULES.to_owned(),
+                lock::sha256(&rules_path)?,
+            );
+        }
+        for entry in &doc.supersedes {
+            if let Ok(target) = source_repo.resolve(&entry.spec) {
+                let target_spec = source_repo.path(&target.spec());
+                if target_spec.is_file() {
+                    docs.insert(target.spec(), lock::sha256(&target_spec)?);
+                }
+            }
+        }
         Ok(Self {
             runner,
             harness,
             support,
             tests,
             retires,
+            config,
+            docs,
         })
     }
 
@@ -1195,6 +1373,8 @@ impl InputSnapshot {
             ("harness", &self.harness, &after.harness),
             ("support", &self.support, &after.support),
             ("retired test", &self.retires, &after.retires),
+            ("config", &self.config, &after.config),
+            ("spec input", &self.docs, &after.docs),
         ] {
             let keys: BTreeSet<&String> = before.keys().chain(now.keys()).collect();
             for key in keys {
@@ -1308,6 +1488,112 @@ pub fn cross_check_outcomes(cases: &[acceptance::TestCase], outcomes: &[Outcome]
     findings
 }
 
+fn check_execution_hashes(
+    outcomes: &[Outcome],
+    expected_tests: &BTreeMap<String, String>,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for outcome in outcomes {
+        let Some(expected_sha) = expected_tests.get(&outcome.file) else {
+            continue;
+        };
+        let mut missing = Vec::new();
+        let mut mismatched = false;
+        match outcome.file_sha256_begin.as_deref() {
+            None => missing.push("begin"),
+            Some(sha) if sha != expected_sha => mismatched = true,
+            Some(_) => {}
+        }
+        match outcome.file_sha256_end.as_deref() {
+            None => missing.push("end"),
+            Some(sha) if sha != expected_sha => mismatched = true,
+            Some(_) => {}
+        }
+        if !missing.is_empty() {
+            findings.push(
+                Finding::new(
+                    RED,
+                    format!(
+                        "{}: missing test-file hash at execution {} checkpoint; re-run `aperture dev spec lock`",
+                        outcome.file,
+                        missing.join(" and ")
+                    ),
+                )
+                .at(&outcome.file),
+            );
+        }
+        if mismatched {
+            findings.push(
+                Finding::new(
+                    RED,
+                    format!(
+                        "{}: executed test bytes differed from the staged snapshot during RED proof",
+                        outcome.file
+                    ),
+                )
+                .at(&outcome.file),
+            );
+        }
+    }
+    findings
+}
+
+fn select_product_base(
+    repo: &Repo,
+    spec: &SpecDir,
+    trusted_base: &str,
+    check_only: bool,
+) -> Result<String> {
+    if !check_only {
+        return Ok(trusted_base.to_owned());
+    }
+    let Some(base_lock_text) = git::show_file(&repo.root, trusted_base, &spec.lock())? else {
+        return Ok(trusted_base.to_owned());
+    };
+    let base_lock: Lock = serde_json::from_str(&base_lock_text).map_err(|error| {
+        Error::new(format!(
+            "{} at trusted base {}: {error}",
+            spec.lock(),
+            short_sha(trusted_base)
+        ))
+    })?;
+    if !is_commit_sha(&base_lock.base)
+        || !git::is_ancestor(&repo.root, &base_lock.base, trusted_base)
+    {
+        return Err(Error::new(format!(
+            "{} at trusted base {} records untrusted base {}",
+            spec.lock(),
+            short_sha(trusted_base),
+            base_lock.base
+        )));
+    }
+    if git::succeeds(
+        &repo.root,
+        &[
+            "cat-file",
+            "-e",
+            &format!("{}:{}", base_lock.base, spec.lock()),
+        ],
+    ) {
+        return Err(Error::new(format!(
+            "{} already existed at its recorded base {}; cannot establish a pre-feature product revision",
+            spec.lock(),
+            short_sha(&base_lock.base)
+        )));
+    }
+    if let Some(candidate) = Lock::load(repo, spec)?
+        && candidate.base != base_lock.base
+    {
+        return Err(Error::new(format!(
+            "{} shifted base from trusted {} to {}; existing delivered locks must keep their pre-feature base",
+            spec.lock(),
+            short_sha(&base_lock.base),
+            short_sha(&candidate.base)
+        )));
+    }
+    Ok(base_lock.base)
+}
+
 pub fn lock(
     repo: &Repo,
     spec: &SpecDir,
@@ -1344,7 +1630,7 @@ pub fn lock(
     let doc = SpecDoc::load(repo, spec)?;
     let staged_exec = StagedAcceptance::create(repo, spec)?;
     let exec_repo = staged_exec.repo(&repo.tooling);
-    let snapshot_before = InputSnapshot::capture(&exec_repo, repo, &doc)?;
+    let snapshot_before = InputSnapshot::capture_before(&exec_repo, repo, &doc)?;
     let cases = acceptance::cases(&exec_repo, spec)?;
     let mut findings = checker.structure(&doc)?;
     findings.extend(checker.glossary(&doc));
@@ -1369,20 +1655,26 @@ pub fn lock(
             metadata.base,
             sha
         ));
-        let report = run(&exec_repo, spec, staged.binary())?;
+        let report = run_with_cwd(&exec_repo, spec, staged.binary(), None)?;
         drop(staged);
         (metadata.base, described, report)
     } else {
-        let base = git::trusted_base(&repo.root, base)?.ok_or_else(|| {
+        let trusted_base = git::trusted_base(&repo.root, base)?.ok_or_else(|| {
             Error::new(
                 "no explicit --base and neither origin/main nor main exists; pass --base <ref>",
             )
         })?;
-        let product = Product::at(repo, &base)?;
-        let described = Some(product.description(&base));
-        let report = run(&exec_repo, spec, &product.binary())?;
+        let product_base = select_product_base(repo, spec, &trusted_base, check_only)?;
+        let product = Product::at(repo, &product_base)?;
+        let described = Some(product.description(&product_base));
+        let report = run_with_cwd(
+            &exec_repo,
+            spec,
+            &product.binary(),
+            Some(product.worktree()),
+        )?;
         drop(product);
-        (base, described, report)
+        (product_base, described, report)
     };
     for error in report
         .get("errors")
@@ -1401,32 +1693,9 @@ pub fn lock(
     let outcomes = evaluate(&report, &doc.what_enters());
     findings.extend(outcomes.iter().filter_map(Outcome::finding));
     findings.extend(cross_check_outcomes(&cases, &outcomes));
-    for outcome in &outcomes {
-        if let Some(expected_sha) = snapshot_before.tests.get(&outcome.file) {
-            let begin_ok = outcome
-                .file_sha256_begin
-                .as_deref()
-                .is_none_or(|sha| sha == expected_sha);
-            let end_ok = outcome
-                .file_sha256_end
-                .as_deref()
-                .is_none_or(|sha| sha == expected_sha);
-            if !begin_ok || !end_ok {
-                findings.push(
-                    Finding::new(
-                        RED,
-                        format!(
-                            "{}: executed test bytes differed from the staged snapshot during RED proof",
-                            outcome.file
-                        ),
-                    )
-                    .at(&outcome.file),
-                );
-            }
-        }
-    }
-    let staged_after = InputSnapshot::capture(&exec_repo, repo, &doc)?;
-    let repo_after = InputSnapshot::capture(repo, repo, &doc)?;
+    findings.extend(check_execution_hashes(&outcomes, &snapshot_before.tests));
+    let staged_after = InputSnapshot::capture_staged(&exec_repo, repo, &doc)?;
+    let repo_after = InputSnapshot::capture_source(repo, &doc)?;
     let mut drift = snapshot_before.drift(&staged_after);
     for item in snapshot_before.drift(&repo_after) {
         if !drift.contains(&item) {
@@ -1976,7 +2245,7 @@ mod tests {
                 "steps": [
                     {"title": "When the developer runs \"frob launch\"", "expectSteps": []},
                     {
-                        "title": "Then it checks",
+                        "title": "Then the output matches",
                         "error": {"message": "Error: expect(received).toBe(expected)\n\nExpected: \"ok\"\nReceived: \"\"", "stack": "good-hard"},
                         "expectSteps": [{
                             "title": "Expect \"toBe\"",
@@ -2002,7 +2271,7 @@ mod tests {
                 "steps": [
                     {"title": "When the developer runs \"frob launch\"", "expectSteps": []},
                     {
-                        "title": "Then it checks",
+                        "title": "Then the output matches",
                         "error": {"message": "Error: expect(received).toBe(expected)\n\nExpected: \"ok\"\nReceived: \"\"", "stack": "real-stack"},
                         "expectSteps": [
                             {
@@ -2185,6 +2454,8 @@ mod tests {
             support: BTreeMap::new(),
             tests: [("tests/acceptance/007-red/ac-1.spec.ts".into(), "t1".into())].into(),
             retires: BTreeMap::new(),
+            config: BTreeMap::new(),
+            docs: BTreeMap::new(),
         };
         assert!(before.drift(&before).is_empty());
         let mut after = before.clone();
@@ -2249,5 +2520,211 @@ mod tests {
         assert!(!second_parent.exists());
         let list = git::run(root, &["worktree", "list", "--porcelain"]).unwrap();
         assert_eq!(list.matches("worktree ").count(), 1, "{list}");
+    }
+
+    #[test]
+    fn execution_hashes_require_both_begin_and_end_checkpoints() {
+        let expected = BTreeMap::from([(
+            "tests/acceptance/007-red/ac-1.spec.ts".to_owned(),
+            "abc123".to_owned(),
+        )]);
+        let make = |begin: Option<&str>, end: Option<&str>| {
+            vec![Outcome {
+                file: "tests/acceptance/007-red/ac-1.spec.ts".into(),
+                title: "@AC-1 x".into(),
+                line: Some(1),
+                file_sha256_begin: begin.map(str::to_owned),
+                file_sha256_end: end.map(str::to_owned),
+                verdict: Verdict::Red,
+            }]
+        };
+        assert!(
+            check_execution_hashes(&make(Some("abc123"), Some("abc123")), &expected).is_empty()
+        );
+
+        let missing_begin = check_execution_hashes(&make(None, Some("abc123")), &expected);
+        assert_eq!(missing_begin.len(), 1);
+        assert!(
+            missing_begin[0].message.contains("missing"),
+            "{}",
+            missing_begin[0]
+        );
+        assert!(
+            missing_begin[0].message.contains("begin"),
+            "{}",
+            missing_begin[0]
+        );
+
+        let missing_end = check_execution_hashes(&make(Some("abc123"), None), &expected);
+        assert_eq!(missing_end.len(), 1);
+        assert!(
+            missing_end[0].message.contains("missing"),
+            "{}",
+            missing_end[0]
+        );
+        assert!(missing_end[0].message.contains("end"), "{}", missing_end[0]);
+
+        let mismatched = check_execution_hashes(&make(Some("abc123"), Some("deadbeef")), &expected);
+        assert_eq!(mismatched.len(), 1);
+        assert!(
+            mismatched[0].message.contains("differed"),
+            "{}",
+            mismatched[0]
+        );
+    }
+
+    #[test]
+    fn validate_run_status_rejects_interrupted_and_timedout_runs() {
+        assert!(validate_run_status(&json!({"status": "failed"})).is_ok());
+        assert!(validate_run_status(&json!({"status": "passed"})).is_ok());
+        let interrupted = validate_run_status(&json!({"status": "interrupted"}))
+            .unwrap_err()
+            .to_string();
+        assert!(interrupted.contains("interrupted"), "{interrupted}");
+        let timedout = validate_run_status(&json!({"status": "timedout"}))
+            .unwrap_err()
+            .to_string();
+        assert!(timedout.contains("timedout"), "{timedout}");
+        assert!(validate_run_status(&json!({"status": null})).is_err());
+        assert!(validate_run_status(&json!({})).is_err());
+    }
+
+    #[test]
+    fn failing_step_must_depend_on_planned_behavior_in_both_verdict_paths() {
+        let unrelated_fallback = json!([
+            {"title": "Given a checkout"},
+            {"title": "When the developer runs \"frob launch\""},
+            {"title": "Then the fixture file exists", "error": {"message": EXPECT}}
+        ]);
+        assert!(matches!(
+            evaluate(&report(unrelated_fallback, "failed"), &enters())[0].verdict,
+            Verdict::NeedsNothing { .. }
+        ));
+
+        let unrelated_structured = json!({"suites": [{"specs": [{
+            "title": "@AC-1 x", "file": "007-red/ac-1.spec.ts",
+            "tests": [{"results": [{
+                "status": "failed",
+                "errors": [{"message": EXPECT, "stack": "s1"}],
+                "steps": [
+                    {"title": "Given a checkout", "expectSteps": []},
+                    {"title": "When the developer runs \"frob launch\"", "expectSteps": []},
+                    {
+                        "title": "Then the fixture file exists",
+                        "error": {"message": EXPECT, "stack": "s1"},
+                        "expectSteps": [{"title": "Expect \"toBe\"", "message": EXPECT, "stack": "s1"}]
+                    }
+                ]
+            }]}]
+        }]}]});
+        assert!(matches!(
+            evaluate(&unrelated_structured, &enters())[0].verdict,
+            Verdict::NeedsNothing { .. }
+        ));
+
+        let given_match_later_when_fails = json!([
+            {"title": "Given \"frob launch\" is prepared"},
+            {"title": "When the developer runs \"git status\"", "error": {"message": EXPECT}}
+        ]);
+        assert!(matches!(
+            evaluate(&report(given_match_later_when_fails, "failed"), &enters())[0].verdict,
+            Verdict::NeedsNothing { .. }
+        ));
+
+        let output_then = json!([
+            {"title": "Given a checkout"},
+            {"title": "When the developer runs \"frob launch\""},
+            {"title": "Then the output says \"frobnicated\"", "error": {"message": EXPECT}}
+        ]);
+        assert_eq!(
+            evaluate(&report(output_then, "failed"), &enters())[0].verdict,
+            Verdict::Red
+        );
+    }
+
+    #[test]
+    fn snapshot_drift_detects_config_and_spec_document_changes() {
+        let before = InputSnapshot {
+            runner: "@playwright/test 1.65.2".into(),
+            harness: BTreeMap::new(),
+            support: BTreeMap::new(),
+            tests: BTreeMap::new(),
+            retires: BTreeMap::new(),
+            config: [
+                ("tests/acceptance/playwright.config.ts".into(), "c1".into()),
+                ("tests/acceptance/package.json".into(), "p1".into()),
+            ]
+            .into(),
+            docs: [
+                ("specs/007-red/spec.md".into(), "s1".into()),
+                ("specs/007-red/plan.md".into(), "pl1".into()),
+            ]
+            .into(),
+        };
+        let mut after = before.clone();
+        after
+            .config
+            .insert("tests/acceptance/playwright.config.ts".into(), "c2".into());
+        after
+            .docs
+            .insert("specs/007-red/plan.md".into(), "pl2".into());
+        let drift = before.drift(&after);
+        assert_eq!(drift.len(), 2, "{drift:?}");
+        assert!(
+            drift
+                .iter()
+                .any(|item| item.contains("playwright.config.ts"))
+        );
+        assert!(drift.iter().any(|item| item.contains("plan.md")));
+    }
+
+    #[test]
+    fn check_selects_trusted_historical_pre_feature_product_and_rejects_untrusted_shift() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(root.join("README.md"), "v1\n").unwrap();
+        git(root, &["add", "--all"]);
+        git(root, &["commit", "--quiet", "-m", "pre-feature"]);
+        let pre_feature = git(root, &["rev-parse", "HEAD"]);
+
+        let spec = SpecDir::parse("002-sign-in").unwrap();
+        std::fs::create_dir_all(root.join(spec.dir())).unwrap();
+        let lock_on_base = Lock {
+            version: 1,
+            spec: spec.name.clone(),
+            base: pre_feature.clone(),
+            runner: "@playwright/test 1.65.2".into(),
+            harness: BTreeMap::new(),
+            tests: Vec::new(),
+            retires: Vec::new(),
+            support: BTreeMap::new(),
+        };
+        std::fs::write(
+            root.join(spec.lock()),
+            serde_json::to_string_pretty(&lock_on_base).unwrap(),
+        )
+        .unwrap();
+        git(root, &["add", "--all"]);
+        git(root, &["commit", "--quiet", "-m", "deliver spec"]);
+        let delivered_base = git(root, &["rev-parse", "HEAD"]);
+
+        let repo = Repo::new(root.to_path_buf(), None);
+        let chosen = select_product_base(&repo, &spec, &delivered_base, true).unwrap();
+        assert_eq!(chosen, pre_feature);
+
+        let shifted = Lock {
+            base: delivered_base.clone(),
+            ..lock_on_base
+        };
+        std::fs::write(
+            root.join(spec.lock()),
+            serde_json::to_string_pretty(&shifted).unwrap(),
+        )
+        .unwrap();
+        let err = select_product_base(&repo, &spec, &delivered_base, true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("base"), "{err}");
     }
 }

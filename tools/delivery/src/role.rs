@@ -13,7 +13,6 @@ use crate::git::{self, Commit};
 use crate::lock;
 use crate::repo::{self, IsolatedMetadata, IsolatedProduct, Repo, SpecDir};
 use crate::rules::{Globs, ReviewRules, Roles};
-use crate::spec::SpecDoc;
 
 pub const SEPARATION: &str = "role-separation";
 
@@ -86,6 +85,7 @@ pub fn start(
                 .ok_or_else(|| Error::new("quality/roles.yaml has no test-author"))?
                 .reads
                 .clone();
+            let mut cleanup = DirCleanup::new(&directory);
             let pinned = export(repo, spec, &resolved_base, &reads, &directory, product)?;
             let metadata = IsolatedMetadata {
                 version: 1,
@@ -95,6 +95,7 @@ pub fn start(
                 product: pinned.clone(),
             };
             metadata.write(&directory)?;
+            cleanup.disarm();
             notes.push(format!(
                 "Install the test runner there with `pnpm install --dir {} --ignore-scripts --ignore-pnpmfile`.",
                 repo::ACCEPTANCE
@@ -164,6 +165,37 @@ pub fn start(
     })
 }
 
+struct DirCleanup<'a> {
+    path: &'a Path,
+    armed: bool,
+}
+
+impl<'a> DirCleanup<'a> {
+    fn new(path: &'a Path) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for DirCleanup<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_dir_all(self.path);
+        }
+    }
+}
+
+struct FileCleanup<'a>(&'a Path);
+
+impl Drop for FileCleanup<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0);
+    }
+}
+
 fn export(
     repo: &Repo,
     spec: &SpecDir,
@@ -173,20 +205,35 @@ fn export(
     product: Option<&Path>,
 ) -> Result<Option<IsolatedProduct>> {
     let globs = Globs::new(reads)?;
-    let files: Vec<String> = git::run(&repo.root, &["ls-tree", "-r", "--name-only", base])?
-        .lines()
+    let files: Vec<String> = git::tree_paths(&repo.root, base)?
+        .into_iter()
         .filter(|path| globs.matches(path))
-        .map(str::to_owned)
         .collect();
     if files.is_empty() {
         return Err(Error::new(format!(
             "{base} has none of the paths the role may read"
         )));
     }
+    if !files.iter().any(|path| path == &spec.spec()) {
+        return Err(Error::new(format!(
+            "{base} does not contain {} for spec {}",
+            spec.spec(),
+            spec.name
+        )));
+    }
     std::fs::create_dir_all(directory).map_err(|error| Error::io(directory, &error))?;
     let archive = std::env::temp_dir().join(format!("aperture-export-{}.tar", std::process::id()));
+    let _archive_cleanup = FileCleanup(&archive);
     let archive_text = archive.display().to_string();
-    let mut args = vec!["archive", "--format=tar", "-o", &archive_text, base, "--"];
+    let mut args = vec![
+        "--literal-pathspecs",
+        "archive",
+        "--format=tar",
+        "-o",
+        &archive_text,
+        base,
+        "--",
+    ];
     args.extend(files.iter().map(String::as_str));
     git::run(&repo.root, &args)?;
     let status = Command::new("tar")
@@ -194,7 +241,6 @@ fn export(
         .arg(directory)
         .status()
         .map_err(|error| Error::new(format!("cannot run tar: {error}")))?;
-    let _ = std::fs::remove_file(&archive);
     if !status.success() {
         return Err(Error::new(format!(
             "tar could not unpack the export into {}",
@@ -306,10 +352,57 @@ enum VerifiedCommit {
     Missing,
 }
 
+fn strip_html_comments(lines: &[&str]) -> Vec<String> {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut in_comment = false;
+    for line in lines {
+        let mut cleaned = String::with_capacity(line.len());
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        let mut code_ticks = 0usize;
+        while i < bytes.len() {
+            if in_comment {
+                if line[i..].starts_with("-->") {
+                    in_comment = false;
+                    i += 3;
+                } else {
+                    let ch = line[i..].chars().next().unwrap();
+                    i += ch.len_utf8();
+                }
+            } else if bytes[i] == b'`' {
+                let start = i;
+                while i < bytes.len() && bytes[i] == b'`' {
+                    i += 1;
+                }
+                let run = i - start;
+                if code_ticks == 0 {
+                    if line[i..].contains(&line[start..i]) {
+                        code_ticks = run;
+                    }
+                } else if code_ticks == run {
+                    code_ticks = 0;
+                }
+                cleaned.push_str(&line[start..i]);
+            } else if code_ticks == 0 && line[i..].starts_with("<!--") {
+                in_comment = true;
+                i += 4;
+            } else {
+                let ch = line[i..].chars().next().unwrap();
+                cleaned.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+        out.push(cleaned);
+    }
+    out
+}
+
 fn verified_commit(text: &str) -> VerifiedCommit {
     let mut named = Vec::new();
     let mut malformed = None;
-    for line in crate::markdown::non_code_lines(text) {
+    let lines = crate::markdown::non_code_lines(text);
+    for cleaned in strip_html_comments(&lines) {
+        let line = cleaned.trim();
         for matched in VERIFIED_LABEL.find_iter(line) {
             let rest = &line[matched.end()..];
             match VERIFIED_SHA.captures(rest).and_then(|captures| {
@@ -370,10 +463,29 @@ fn check_verified_commit(
     );
 }
 
+fn committed_tier(text: &str) -> Option<u8> {
+    crate::markdown::section(text, "Risk tier")
+        .and_then(|section| crate::spec::parse_tier(&section.body))
+}
+
+fn resolve_spec(specs: &[SpecDir], reference: &str) -> Option<SpecDir> {
+    let reference = reference.trim();
+    let found: Vec<&SpecDir> = specs
+        .iter()
+        .filter(|spec| spec.matches(reference))
+        .collect();
+    match found.as_slice() {
+        [spec] => Some((*spec).clone()),
+        _ => None,
+    }
+}
+
 pub fn check(repo: &Repo, base: Option<&str>) -> Result<RoleReport> {
     let roles = Roles::load(&repo.tooling)?;
-    let merge_base = git::merge_base(&repo.root, base)?;
-    let commits = git::commits(&repo.root, &format!("{merge_base}..HEAD"))?;
+    let head = git::resolve(&repo.root, "HEAD")?;
+    let merge_base = git::merge_base_between(&repo.root, &head, base)?;
+    let commits = git::commits(&repo.root, &format!("{merge_base}..{head}"))?;
+    let committed_specs = git::specs_at(&repo.root, &head)?;
     let mut findings = Vec::new();
     let mut kinds: BTreeMap<Kind, Vec<&Commit>> = BTreeMap::new();
     for commit in &commits {
@@ -414,7 +526,7 @@ pub fn check(repo: &Repo, base: Option<&str>) -> Result<RoleReport> {
         }
     };
     let code = ReviewRules::load(&repo.tooling)?.anti_cheat.code_extensions;
-    let paths = git::diff_paths(&repo.root, &merge_base)?;
+    let paths = git::diff_paths_between(&repo.root, &merge_base, &head)?;
     let named_spec = commits
         .iter()
         .filter(|commit| {
@@ -424,8 +536,7 @@ pub fn check(repo: &Repo, base: Option<&str>) -> Result<RoleReport> {
         })
         .find_map(|commit| commit.trailer("Spec"))
         .map(|name| {
-            repo.resolve(name)
-                .map_or_else(|_| name.to_owned(), |dir| dir.name)
+            resolve_spec(&committed_specs, name).map_or_else(|| name.to_owned(), |dir| dir.name)
         });
     let classified = classify(&roles, &code, named_spec.as_deref().unwrap_or("*"), &paths)?;
     let kind = match claimed {
@@ -452,11 +563,18 @@ pub fn check(repo: &Repo, base: Option<&str>) -> Result<RoleReport> {
         maintenance(repo, &roles, &code, &commits, &mut findings)?;
         None
     } else {
-        spec_commits(repo, &roles, &commits, &mut findings)?
+        spec_commits(repo, &roles, &committed_specs, &commits, &mut findings)?
     };
     if let Some(spec) = &spec {
-        sessions(repo, spec, &merge_base, &commits, &mut findings)?;
-        if claimed == Some(Kind::Test) && !repo.path(&spec.lock()).is_file() {
+        sessions(
+            repo,
+            spec,
+            &committed_specs,
+            &merge_base,
+            &commits,
+            &mut findings,
+        )?;
+        if claimed == Some(Kind::Test) && !git::file_exists(&repo.root, &head, &spec.lock()) {
             findings.push(
                 Finding::new(
                     SEPARATION,
@@ -470,7 +588,7 @@ pub fn check(repo: &Repo, base: Option<&str>) -> Result<RoleReport> {
             );
         }
         if claimed == Some(Kind::Delivery) {
-            delivery(repo, &roles, spec, &commits, &mut findings)?;
+            delivery(repo, &roles, spec, &head, &commits, &mut findings)?;
         }
     }
     Ok(RoleReport {
@@ -628,6 +746,7 @@ fn maintenance(
 fn spec_commits(
     repo: &Repo,
     roles: &Roles,
+    committed_specs: &[SpecDir],
     commits: &[Commit],
     findings: &mut Vec<Finding>,
 ) -> Result<Option<SpecDir>> {
@@ -657,10 +776,10 @@ fn spec_commits(
         .find(|(_, count)| *count == top)
         .map(|(name, _)| name.clone())
         .unwrap_or_default();
-    let spec = repo.resolve(&name).ok();
+    let spec = resolve_spec(committed_specs, &name);
     let canonical = |reference: &str| {
-        repo.resolve(reference)
-            .map_or_else(|_| reference.to_owned(), |dir| dir.name)
+        resolve_spec(committed_specs, reference)
+            .map_or_else(|| reference.to_owned(), |dir| dir.name)
     };
     let wanted = canonical(&name);
     for commit in commits {
@@ -750,6 +869,7 @@ fn bootstrap_paths(role: &str, spec: &str) -> Result<Globs> {
 fn sessions(
     repo: &Repo,
     spec: &SpecDir,
+    committed_specs: &[SpecDir],
     merge_base: &str,
     commits: &[Commit],
     findings: &mut Vec<Finding>,
@@ -758,7 +878,8 @@ fn sessions(
     let mut by_session: BTreeMap<&str, Vec<(&str, &Commit)>> = BTreeMap::new();
     let same_spec = |commit: &Commit| {
         commit.trailer("Spec").is_some_and(|name| {
-            spec.matches(name) || repo.resolve(name).is_ok_and(|dir| dir == *spec)
+            spec.matches(name)
+                || resolve_spec(committed_specs, name).is_some_and(|dir| dir == *spec)
         })
     };
     for commit in history
@@ -793,6 +914,7 @@ fn delivery(
     repo: &Repo,
     roles: &Roles,
     spec: &SpecDir,
+    head: &str,
     commits: &[Commit],
     findings: &mut Vec<Finding>,
 ) -> Result<()> {
@@ -811,14 +933,17 @@ fn delivery(
                 format!("the delivery has no verifier commit; the last implementer commit {} is unverified", last.short()),
             ));
         }
-        let path = repo.path(&spec.verification());
-        let text = path
-            .is_file()
-            .then(|| crate::error::read(&path))
-            .transpose()?;
+        let text = git::show_file(&repo.root, head, &spec.verification())?;
         check_verified_commit(spec, last, text.as_deref(), findings);
     }
-    if SpecDoc::load(repo, spec)?.tier == Some(2) {
+    let spec_text = git::show_file(&repo.root, head, &spec.spec())?.ok_or_else(|| {
+        Error::new(format!(
+            "{} is missing at commit {}",
+            spec.spec(),
+            &head[..head.len().min(12)]
+        ))
+    })?;
+    if committed_tier(&spec_text) == Some(2) {
         let mut implementer_families = Vec::new();
         for commit in &implementers {
             if let Some((family, _)) = family(roles, commit, findings)? {
@@ -1177,6 +1302,11 @@ commit_trailers:
             git::run(root, &all).unwrap().trim().to_owned()
         };
         std::fs::create_dir_all(root.join("specs/002-sign-in")).unwrap();
+        std::fs::write(
+            root.join("specs/002-sign-in/spec.md"),
+            "# 002\n\n## Risk tier\n\nTier 1.\n",
+        )
+        .unwrap();
         std::fs::create_dir_all(root.join("quality")).unwrap();
         std::fs::write(root.join("quality/roles.yaml"), ROLES_YAML).unwrap();
         std::fs::write(root.join("README.md"), "base\n").unwrap();
@@ -1212,8 +1342,16 @@ commit_trailers:
         let repo = Repo::new(root.to_path_buf(), None);
         let base = git::merge_base(root, Some("main")).unwrap();
         let commits = git::commits(root, &format!("{base}..HEAD")).unwrap();
+        let committed_specs = git::specs_at(root, "HEAD").unwrap();
         let mut clean_findings = Vec::new();
-        spec_commits(&repo, &roles(), &commits, &mut clean_findings).unwrap();
+        spec_commits(
+            &repo,
+            &roles(),
+            &committed_specs,
+            &commits,
+            &mut clean_findings,
+        )
+        .unwrap();
         assert!(clean_findings.is_empty(), "{clean_findings:?}");
 
         run_git(&["checkout", "--quiet", "main"]);
@@ -1232,8 +1370,16 @@ commit_trailers:
         ]);
         let base = git::merge_base(root, Some("main")).unwrap();
         let commits = git::commits(root, &format!("{base}..HEAD")).unwrap();
+        let committed_specs = git::specs_at(root, "HEAD").unwrap();
         let mut evil_findings = Vec::new();
-        spec_commits(&repo, &roles(), &commits, &mut evil_findings).unwrap();
+        spec_commits(
+            &repo,
+            &roles(),
+            &committed_specs,
+            &commits,
+            &mut evil_findings,
+        )
+        .unwrap();
         assert_eq!(evil_findings.len(), 1, "{evil_findings:?}");
         assert!(evil_findings[0].message.contains("AGENTS.md"));
         assert!(evil_findings[0].message.contains("implementer"));
@@ -1335,6 +1481,11 @@ commit_trailers:
             git::run(root, &all).unwrap().trim().to_owned()
         };
         std::fs::create_dir_all(root.join("specs/002-sign-in")).unwrap();
+        std::fs::write(
+            root.join("specs/002-sign-in/spec.md"),
+            "# 002\n\n## Risk tier\n\nTier 1.\n",
+        )
+        .unwrap();
         std::fs::create_dir_all(root.join("quality")).unwrap();
         std::fs::write(root.join("quality/roles.yaml"), ROLES_YAML).unwrap();
         std::fs::write(
@@ -1380,5 +1531,202 @@ commit_trailers:
             "{:?}",
             locked_report.findings
         );
+    }
+
+    #[test]
+    fn verified_commit_ignores_html_commented_out_records() {
+        const CURRENT: &str = "0123456789ab";
+        for doc in [
+            "<!-- Last implementer commit verified: `1111111` -->\nLast implementer commit verified: `0123456789ab`.",
+            "<!--\nLast implementer commit verified: `1111111`\n-->\nLast implementer commit verified: `0123456789ab`.",
+            "<!-- Last implementer commit verified: `1111111` --> Last implementer commit verified: `0123456789ab`.",
+            "Last implementer commit verified: `0123456789ab`. <!-- previous `1111111` -->",
+        ] {
+            assert_eq!(
+                verified_commit(doc),
+                VerifiedCommit::Named(CURRENT.into()),
+                "doc: {doc}"
+            );
+        }
+        assert_eq!(
+            verified_commit("<!-- Last implementer commit verified: `1111111` -->"),
+            VerifiedCommit::Missing
+        );
+    }
+
+    #[test]
+    fn role_check_reads_committed_head_evidence_and_ignores_worktree_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run_git = |args: &[&str]| {
+            let mut all = vec![
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            all.extend_from_slice(args);
+            git::run(root, &all).unwrap().trim().to_owned()
+        };
+        std::fs::create_dir_all(root.join("specs/002-sign-in")).unwrap();
+        std::fs::create_dir_all(root.join("quality")).unwrap();
+        std::fs::write(
+            root.join("specs/002-sign-in/spec.md"),
+            "# 002\n\n## Risk tier\n\nTier 2.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("quality/roles.yaml"),
+            format!("{ROLES_YAML}model_families:\n  fam:\n    - 'm-*'\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("quality/review-rules.yaml"),
+            "spec_layout:\n  spec_headings: []\n  plan_headings: []\nscenario_tags: []\nobservable: []\nbanned_phrases: []\nrisk_rules: []\nanti_cheat:\n  code_extensions: [rs, ts]\n  test_paths: []\n  rules: []\n",
+        )
+        .unwrap();
+        run_git(&["init", "--quiet", "--initial-branch=main"]);
+        run_git(&["add", "--all"]);
+        run_git(&["commit", "--quiet", "-m", "chore: base"]);
+
+        run_git(&["checkout", "--quiet", "-b", "impl/002-sign-in"]);
+        std::fs::create_dir_all(root.join("services/auth")).unwrap();
+        std::fs::write(root.join("services/auth/lib.rs"), "pub fn a() {}\n").unwrap();
+        run_git(&["add", "--all"]);
+        run_git(&[
+            "commit",
+            "--quiet",
+            "-m",
+            "feat: first\n\nSpec: 002\nRole: implementer\nSession: s1\nAgent: test\nModel: m-1",
+        ]);
+        let first_sha = run_git(&["rev-parse", "HEAD"]);
+        std::fs::write(
+            root.join("specs/002-sign-in/verification.md"),
+            format!(
+                "Last implementer commit verified: `{}`.\n",
+                &first_sha[..12]
+            ),
+        )
+        .unwrap();
+        run_git(&["add", "--all"]);
+        run_git(&[
+            "commit",
+            "--quiet",
+            "-m",
+            "docs: verify\n\nSpec: 002\nRole: verifier\nSession: s2\nAgent: test\nModel: m-2",
+        ]);
+        std::fs::write(root.join("services/auth/lib.rs"), "pub fn b() {}\n").unwrap();
+        run_git(&["add", "--all"]);
+        run_git(&[
+            "commit",
+            "--quiet",
+            "-m",
+            "fix: second\n\nSpec: 002\nRole: implementer\nSession: s1\nAgent: test\nModel: m-1",
+        ]);
+        let second_sha = run_git(&["rev-parse", "HEAD"]);
+
+        std::fs::write(
+            root.join("specs/002-sign-in/verification.md"),
+            format!(
+                "Last implementer commit verified: `{}`.\n",
+                &second_sha[..12]
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("specs/002-sign-in/spec.md"),
+            "# 002\n\n## Risk tier\n\nTier 1.\n",
+        )
+        .unwrap();
+
+        let repo = Repo::new(root.to_path_buf(), None);
+        let report = check(&repo, Some("main")).unwrap();
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.message.contains("is unverified")),
+            "{:?}",
+            report.findings
+        );
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.message.contains("model family")),
+            "{:?}",
+            report.findings
+        );
+    }
+
+    #[test]
+    fn test_author_export_preserves_non_ascii_and_literal_paths_and_requires_spec_in_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("source");
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(root.join("quality")).unwrap();
+        std::fs::write(root.join("MODULE.bazel"), "module(name = \"src\")\n").unwrap();
+        std::fs::write(
+            root.join("quality/roles.yaml"),
+            "version: 1\nprotected_paths: []\nroles:\n  test-author:\n    reads: [specs/**, docs/**, quality/**]\n    writes: ['specs/{spec}/acceptance.lock']\ncommit_trailers:\n  required: [Spec, Role]\n  maintenance_required: [Role]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("docs/plain.md"), "# plain\n").unwrap();
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let mut all = vec![
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            all.extend_from_slice(args);
+            git::run(cwd, &all).unwrap().trim().to_owned()
+        };
+        run_git(&root, &["init", "--quiet", "--initial-branch=main"]);
+        run_git(&root, &["add", "--all"]);
+        run_git(&root, &["commit", "--quiet", "-m", "chore: without spec"]);
+        let old_base = run_git(&root, &["rev-parse", "HEAD"]);
+
+        std::fs::create_dir_all(root.join("specs/002-sign-in")).unwrap();
+        std::fs::write(root.join("specs/002-sign-in/spec.md"), "# 002\n").unwrap();
+        std::fs::write(root.join("specs/002-sign-in/café.md"), "café\n").unwrap();
+        std::fs::write(root.join("docs/note[1].md"), "literal\n").unwrap();
+        run_git(&root, &["add", "--all"]);
+        run_git(&root, &["commit", "--quiet", "-m", "feat: add spec"]);
+
+        let repo = Repo::new(root.clone(), None);
+        let spec = SpecDir::parse("002-sign-in").unwrap();
+
+        let missing_dir = dir.path().join("missing-spec-export");
+        let err = start(
+            &repo,
+            "test-author",
+            &spec,
+            Some(&old_base),
+            Some(missing_dir.clone()),
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("002-sign-in"), "{err}");
+        assert!(!missing_dir.exists());
+
+        let export_dir = dir.path().join("ok-export");
+        start(
+            &repo,
+            "test-author",
+            &spec,
+            Some("HEAD"),
+            Some(export_dir.clone()),
+            None,
+        )
+        .unwrap();
+        assert!(export_dir.join("specs/002-sign-in/café.md").is_file());
+        assert!(export_dir.join("docs/note[1].md").is_file());
+        assert!(export_dir.join("docs/plain.md").is_file());
     }
 }

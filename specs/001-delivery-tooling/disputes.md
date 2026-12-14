@@ -23,3 +23,11 @@ The `@AC-5` scenario in `specs/001-delivery-tooling/spec.md` states `Given the f
 The maintainer accepted this dispute and authorized a narrow bootstrap repair limited strictly to `tests/acceptance/001-delivery-tooling/ac-5-a-word-outside-the-glossary-is-refused.spec.ts` and its matching entry hash in `specs/001-delivery-tooling/acceptance.lock` (preserving the shared `004-banned-word` fixture, all other locks, exit status 1, and offending `"tenant"` checks, while requiring the `"Workspace"` recommendation linked to its glossary meaning and rejecting Organization-only guidance), followed by updating the `"tenant"` diagnostic in `tools/delivery/src/check.rs`.
 
 Status: accepted
+
+## `tests/acceptance/_harness/suite.ts` and `tests/acceptance/_harness/cli.ts` (2026-12-14)
+
+Review findings identified three harness issues in `tests/acceptance/_harness/suite.ts` (heading and Gherkin fence grammar diverging from CommonMark/Rust `markdown.rs`, missing runtime shape validation in `loadLock()` allowing non-array `retires`/`tests` to throw during Playwright config loading, and terminal retirement chain selection) and a working-directory issue in `tests/acceptance/_harness/cli.ts` (product CLI `cwd` during staged proofs).
+
+On 2026-12-14 the maintainer explicitly approved a one-time scoped bootstrap repair limited strictly to `tests/acceptance/_harness/suite.ts` (CommonMark H2/Supersedes/Gherkin fence grammar, `loadLock()` shape validation, and unique terminal retirement chain selection) and `tests/acceptance/_harness/cli.ts` (product `cwd`), refreshing only those two matching harness hashes in `specs/001-delivery-tooling/acceptance.lock` with all 33 acceptance test files unchanged.
+
+Status: accepted

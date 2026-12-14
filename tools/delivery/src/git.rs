@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
 use crate::error::{Error, Result};
+use crate::repo::SpecDir;
 
 const REPO_ENV_VARS: [&str; 6] = [
     "GIT_DIR",
@@ -126,6 +128,46 @@ pub fn last_commit_touching(root: &Path, rev: &str, path: &str) -> Result<Option
     Ok((!sha.is_empty()).then(|| sha.to_owned()))
 }
 
+pub fn tree_paths(root: &Path, rev: &str) -> Result<Vec<String>> {
+    Ok(nul_paths(&run(
+        root,
+        &["ls-tree", "-r", "--name-only", "-z", rev],
+    )?))
+}
+
+pub fn specs_at(root: &Path, rev: &str) -> Result<Vec<SpecDir>> {
+    let output = run(
+        root,
+        &[
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "-z",
+            rev,
+            "--",
+            crate::repo::SPECS,
+        ],
+    )?;
+    let mut specs: BTreeSet<SpecDir> = BTreeSet::new();
+    for path in nul_paths(&output) {
+        let mut parts = path.split('/');
+        if parts.next() == Some(crate::repo::SPECS)
+            && let Some(folder) = parts.next()
+            && parts.next().is_some()
+            && let Some(dir) = SpecDir::parse(folder)
+        {
+            specs.insert(dir);
+        }
+    }
+    Ok(specs.into_iter().collect())
+}
+
+pub fn file_exists(root: &Path, rev: &str, path: &str) -> bool {
+    let spec = format!("{rev}:{path}");
+    succeeds(root, &["cat-file", "-e", &spec])
+        && run(root, &["cat-file", "-t", &spec]).is_ok_and(|kind| kind.trim() == "blob")
+}
+
 pub fn show_file(root: &Path, rev: &str, path: &str) -> Result<Option<String>> {
     let spec = format!("{rev}:{path}");
     if !succeeds(root, &["cat-file", "-e", &spec]) {
@@ -158,8 +200,15 @@ pub fn dirty_paths(root: &Path) -> Result<Vec<String>> {
 }
 
 pub fn merge_base(root: &Path, base: Option<&str>) -> Result<String> {
-    let base = base.map_or_else(|| default_base(root), str::to_owned);
-    Ok(run(root, &["merge-base", "HEAD", &base])?.trim().to_owned())
+    merge_base_between(root, "HEAD", base)
+}
+
+pub fn merge_base_between(root: &Path, head: &str, base: Option<&str>) -> Result<String> {
+    let base = base.map_or_else(
+        || trusted_default_base(root).unwrap_or(head).to_owned(),
+        str::to_owned,
+    );
+    Ok(run(root, &["merge-base", head, &base])?.trim().to_owned())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,6 +288,12 @@ fn nul_paths(output: &str) -> Vec<String> {
         .collect()
 }
 
+fn remerge_diff_error(error: Error) -> Error {
+    Error::new(format!(
+        "{error}; inspecting two-parent merge commits requires Git 2.36 or newer (`--remerge-diff`; run `aperture dev doctor` to check your Git version)"
+    ))
+}
+
 pub fn changed_paths(root: &Path, sha: &str) -> Result<Vec<String>> {
     match parent_count(root, sha)? {
         0 | 1 => Ok(nul_paths(&run(
@@ -254,7 +309,7 @@ pub fn changed_paths(root: &Path, sha: &str) -> Result<Vec<String>> {
                 sha,
             ],
         )?)),
-        2 => Ok(nul_paths(&run(
+        2 => run(
             root,
             &[
                 "show",
@@ -265,7 +320,9 @@ pub fn changed_paths(root: &Path, sha: &str) -> Result<Vec<String>> {
                 "-z",
                 sha,
             ],
-        )?)),
+        )
+        .map(|output| nul_paths(&output))
+        .map_err(remerge_diff_error),
         parents => Err(Error::new(format!(
             "commit {sha} has {parents} parents; changed_paths only supports root, single-parent, and two-parent merge commits"
         ))),
@@ -342,6 +399,9 @@ fn parse_file_diff(path: &str, patch: &str, lines: &mut Vec<DiffLine>) {
                 added: false,
             });
             old_line += 1;
+        } else if line.starts_with(' ') {
+            old_line += 1;
+            new_line += 1;
         }
     }
 }
@@ -443,6 +503,9 @@ pub fn parse_diff(diff: &str) -> Vec<DiffLine> {
                 added: false,
             });
             old_line += 1;
+        } else if line.starts_with(' ') {
+            old_line += 1;
+            new_line += 1;
         }
     }
     lines
@@ -462,6 +525,58 @@ mod tests {
     use super::*;
 
     const DIFF: &str = "diff --git a/x.ts b/x.ts\nindex 1..2 100644\n--- a/x.ts\n+++ b/x.ts\n@@ -3,2 +3,3 @@ fn\n-old one\n-old two\n+new one\n+new two\n+new three\ndiff --git a/gone.ts b/gone.ts\n--- a/gone.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n";
+
+    #[test]
+    fn context_lines_advance_both_old_and_new_line_numbers() {
+        let diff = concat!(
+            "diff --git a/src/lib.rs b/src/lib.rs\n",
+            "--- a/src/lib.rs\n",
+            "+++ b/src/lib.rs\n",
+            "@@ -10,6 +10,7 @@ fn demo()\n",
+            " ctx1\n",
+            " ctx2\n",
+            "-removed\n",
+            " ctx3\n",
+            "+added1\n",
+            "+added2\n",
+            " ctx4\n",
+        );
+        let parsed = parse_diff(diff);
+        assert_eq!(
+            parsed,
+            [
+                DiffLine {
+                    path: "src/lib.rs".into(),
+                    line: 12,
+                    text: "removed".into(),
+                    added: false,
+                },
+                DiffLine {
+                    path: "src/lib.rs".into(),
+                    line: 13,
+                    text: "added1".into(),
+                    added: true,
+                },
+                DiffLine {
+                    path: "src/lib.rs".into(),
+                    line: 14,
+                    text: "added2".into(),
+                    added: true,
+                },
+            ]
+        );
+        let mut from_file = Vec::new();
+        parse_file_diff("src/lib.rs", diff, &mut from_file);
+        assert_eq!(from_file, parsed);
+    }
+
+    #[test]
+    fn remerge_diff_error_names_git_2_36_and_doctor() {
+        let err = remerge_diff_error(Error::new("git show --remerge-diff failed"));
+        let msg = err.to_string();
+        assert!(msg.contains("Git 2.36"), "{msg}");
+        assert!(msg.contains("aperture dev doctor"), "{msg}");
+    }
 
     #[test]
     fn diff_lines_carry_their_line_numbers() {

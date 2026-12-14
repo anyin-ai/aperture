@@ -133,3 +133,16 @@ fn outside_a_checkout_says_so() {
         stderr(&output)
     );
 }
+
+#[cfg(feature = "development")]
+#[test]
+fn verify_spec_rejects_conflicting_json_and_packet_flags() {
+    let home = tempfile::tempdir().unwrap();
+    let output = aperture(home.path())
+        .args(["dev", "verify", "spec", "001", "--json", "--packet"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let err = stderr(&output);
+    assert!(err.contains("--json") && err.contains("--packet"), "{err}");
+}

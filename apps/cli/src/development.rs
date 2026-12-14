@@ -85,9 +85,9 @@ pub enum Verify {
     #[command(about = "Merge every check's report into the spec's verification.json")]
     Spec {
         spec: String,
-        #[arg(long, help = "Print verification.json")]
+        #[arg(long, conflicts_with = "packet", help = "Print verification.json")]
         json: bool,
-        #[arg(long, help = "Print the review packet")]
+        #[arg(long, conflicts_with = "json", help = "Print the review packet")]
         packet: bool,
         #[arg(
             long,
@@ -427,7 +427,10 @@ fn verify(repo: &Repo, command: Verify) -> Outcome {
                 }
             };
             if show_packet {
-                print!("{}", packet::render(repo, &dir, &scorecard, &base)?);
+                print!(
+                    "{}",
+                    packet::render(repo, &dir, &scorecard, &scorecard.base)?
+                );
             } else if json {
                 println!("{}", to_json(&scorecard)?);
             } else {

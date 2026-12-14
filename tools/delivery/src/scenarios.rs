@@ -118,19 +118,21 @@ struct OutputStep {
 }
 
 pub fn feature_text(title: &str, spec: &str) -> String {
-    let lines: Vec<&str> = spec.lines().collect();
-    let mut keep = vec![false; lines.len()];
+    let total = spec.lines().count();
+    let mut keep: Vec<Option<String>> = vec![None; total];
     for block in markdown::fenced_blocks(spec, "gherkin") {
-        for offset in 0..block.lines.len() {
-            if let Some(slot) = keep.get_mut(block.first_line - 1 + offset) {
-                *slot = true;
+        for (offset, content) in block.lines.into_iter().enumerate() {
+            let index = block.first_line - 1 + offset;
+            if index >= keep.len() {
+                keep.resize(index + 1, None);
             }
+            keep[index] = Some(content);
         }
     }
     let mut out = format!("Feature: {title}\n");
-    for (index, line) in lines.iter().enumerate().skip(1) {
-        if keep[index] {
-            out.push_str(line);
+    for line in keep.into_iter().skip(1) {
+        if let Some(content) = line {
+            out.push_str(&content);
         }
         out.push('\n');
     }
@@ -237,6 +239,17 @@ mod tests {
         assert_eq!(lines[5], "@AC-1 @persona-developer");
         assert_eq!(lines[6], "Scenario: x");
         assert_eq!(lines[2], "");
+    }
+
+    #[test]
+    fn the_feature_uses_parsed_fence_contents_inside_blockquotes() {
+        let spec =
+            "# 001. Title\n\n> ```gherkin\n> @AC-1 @persona-developer\n> Scenario: quoted\n> ```\n";
+        let feature = feature_text("001", spec);
+        let lines: Vec<&str> = feature.lines().collect();
+        assert_eq!(lines[0], "Feature: 001");
+        assert_eq!(lines[3], "@AC-1 @persona-developer");
+        assert_eq!(lines[4], "Scenario: quoted");
     }
 
     #[test]

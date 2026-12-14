@@ -10,11 +10,18 @@ export interface SpecFolder {
   readonly state: State;
 }
 
+export interface TerminalReplacement {
+  readonly spec: string;
+  readonly tag: string;
+  readonly file: string;
+}
+
 export interface RetiredCase {
   readonly file: string;
   readonly tag: string;
   readonly titlePathChunks: readonly (readonly string[])[];
   readonly siblingPatterns: readonly string[];
+  readonly terminalReplacement?: TerminalReplacement;
 }
 
 interface LockedTest {
@@ -24,14 +31,14 @@ interface LockedTest {
 }
 
 interface RetiredEntry {
-  readonly scenario?: string;
-  readonly file?: string;
-  readonly sha256?: string;
+  readonly scenario: string;
+  readonly file: string;
+  readonly sha256: string;
   readonly replacement?: string | null;
 }
 
 interface Lock {
-  readonly tests?: readonly LockedTest[];
+  readonly tests: readonly LockedTest[];
   readonly retires?: readonly RetiredEntry[];
 }
 
@@ -44,15 +51,17 @@ interface Supersede {
 interface CandidateRetirement {
   readonly targetSpec: string;
   readonly targetTag: string;
+  readonly targetFile: string;
   readonly replacementSpec: string;
   readonly replacementTag: string;
+  readonly replacementFile: string;
   readonly relFile: string;
   readonly retiredAbs: string;
 }
 
 const SPEC_NAME = /^\d{3}-[a-z0-9-]+$/;
-const SUPERSEDE = /^-\s+`?([A-Za-z0-9][\w-]*)\s+(@AC-\d+)`?/;
-const REPLACED = /replaced by `?(@AC-\d+)/i;
+const SUPERSEDE = /^`?([A-Za-z0-9][\w-]*)\s+(@AC-\d+)`?(?![A-Za-z0-9_-])/;
+const REPLACED = /\breplaced by\s+`?(@AC-\d+)`?(?![A-Za-z0-9_-])/i;
 const AC_TAG = /^@AC-\d+$/;
 const TEST_MODIFIERS = new Set(["only", "skip", "fixme", "fail"]);
 const DESCRIBE_MODIFIERS = new Set(["only", "skip", "fixme", "serial", "parallel"]);
@@ -85,11 +94,64 @@ function fenceRun(line: string): { marker: string; len: number; info: string } |
   return { marker, len, info: trimmed.slice(len) };
 }
 
+function atxH2Title(line: string): string | null {
+  const match = /^ {0,3}##(?:[ \t]+(.*)|[ \t]*)$/.exec(line);
+  if (!match) {
+    return null;
+  }
+  let title = (match[1] ?? "").trim();
+  title = title.replace(/(?:^|[ \t]+)#+[ \t]*$/, "").trim();
+  return title;
+}
+
+function fenceLanguage(info: string): string {
+  const trimmed = info.trim();
+  if (!trimmed) {
+    return "";
+  }
+  return (trimmed.split(/\s+/)[0] ?? "").toLowerCase();
+}
+
+function stripBlockquotePrefix(line: string): string {
+  let current = line;
+  while (true) {
+    const next = current.replace(/^ {0,3}> ?/, "");
+    if (next === current) {
+      return current;
+    }
+    current = next;
+  }
+}
+
 function parseSupersedes(specText: string): Supersede[] {
   const entries: Supersede[] = [];
+  const lines = specText.split(/\r?\n/);
   let fence: { marker: string; len: number } | null = null;
+  let inHtmlComment = false;
   let inSupersedes = false;
-  for (const rawLine of specText.split(/\r?\n/)) {
+  let paragraphLines: string[] = [];
+  let activeItem: string | null = null;
+
+  const flushItem = () => {
+    if (activeItem === null) {
+      return;
+    }
+    const text = activeItem.trim();
+    activeItem = null;
+    const match = SUPERSEDE.exec(text);
+    if (match?.[1] && match[2]) {
+      const replaced = REPLACED.exec(text)?.[1] ?? null;
+      entries.push({ spec: match[1], tag: match[2], replacedBy: replaced });
+    }
+  };
+
+  for (const rawLine of lines) {
+    if (inHtmlComment) {
+      if (rawLine.includes("-->")) {
+        inHtmlComment = false;
+      }
+      continue;
+    }
     const run = fenceRun(rawLine);
     if (fence) {
       if (run && run.marker === fence.marker && run.len >= fence.len && run.info.trim() === "") {
@@ -97,33 +159,86 @@ function parseSupersedes(specText: string): Supersede[] {
       }
       continue;
     }
+    if (/^ {0,3}<!--/.test(rawLine)) {
+      flushItem();
+      paragraphLines = [];
+      if (!rawLine.includes("-->")) {
+        inHtmlComment = true;
+      }
+      continue;
+    }
     if (run && (run.marker === "~" || !run.info.includes("`"))) {
+      flushItem();
+      paragraphLines = [];
       fence = { marker: run.marker, len: run.len };
       continue;
     }
-    const heading = /^##\s+(.+?)\s*$/.exec(rawLine);
-    if (heading) {
-      inSupersedes = heading[1]?.toLowerCase() === "supersedes";
+    if (paragraphLines.length > 0 && /^ {0,3}-+[ \t]*$/.test(rawLine)) {
+      flushItem();
+      const setextTitle = paragraphLines.join(" ").trim();
+      paragraphLines = [];
+      inSupersedes = setextTitle.toLowerCase() === "supersedes";
       continue;
     }
-    if (!inSupersedes) {
+    if (/^ {0,3}>/.test(rawLine)) {
+      flushItem();
+      paragraphLines = [];
       continue;
     }
-    const match = SUPERSEDE.exec(rawLine.trim());
-    if (match?.[1] && match[2]) {
-      const replaced = REPLACED.exec(rawLine)?.[1] ?? null;
-      entries.push({ spec: match[1], tag: match[2], replacedBy: replaced });
+    const h2 = atxH2Title(rawLine);
+    if (h2 !== null) {
+      flushItem();
+      paragraphLines = [];
+      inSupersedes = h2.toLowerCase() === "supersedes";
+      continue;
     }
+    if (/^ {0,3}#(?:[ \t]|$)/.test(rawLine) || /^ {0,3}#{3,}(?:[ \t]|$)/.test(rawLine)) {
+      flushItem();
+      paragraphLines = [];
+      continue;
+    }
+    const isIndentedCode = /^(?: {4}|\t)/.test(rawLine);
+    if (rawLine.trim() === "") {
+      flushItem();
+      paragraphLines = [];
+      continue;
+    }
+    if (isIndentedCode && activeItem === null && paragraphLines.length === 0) {
+      continue;
+    }
+    const listMatch = /^ {0,3}[-*+][ \t]+(.*)$/.exec(rawLine);
+    if (listMatch) {
+      flushItem();
+      paragraphLines = [];
+      if (inSupersedes) {
+        activeItem = (listMatch[1] ?? "").replace(/<!--[\s\S]*?-->/g, "");
+      }
+      continue;
+    }
+    if (inSupersedes && activeItem !== null) {
+      activeItem = `${activeItem} ${rawLine.trim().replace(/<!--[\s\S]*?-->/g, "")}`;
+      continue;
+    }
+    paragraphLines.push(rawLine.trim());
   }
+  flushItem();
   return entries;
 }
 
 function hasScenarioTag(specText: string, tag: string): boolean {
   const pattern = new RegExp(`(?<![A-Za-z0-9_@-])${escapeRegExp(tag)}(?![A-Za-z0-9_-])`);
   let fence: { marker: string; len: number; gherkin: boolean } | null = null;
+  let inHtmlComment = false;
   let pendingTags: string[] = [];
   for (const rawLine of specText.split(/\r?\n/)) {
-    const run = fenceRun(rawLine);
+    const line = stripBlockquotePrefix(rawLine);
+    if (inHtmlComment) {
+      if (line.includes("-->")) {
+        inHtmlComment = false;
+      }
+      continue;
+    }
+    const run = fenceRun(line);
     if (fence) {
       if (run && run.marker === fence.marker && run.len >= fence.len && run.info.trim() === "") {
         fence = null;
@@ -133,11 +248,11 @@ function hasScenarioTag(specText: string, tag: string): boolean {
       if (!fence.gherkin) {
         continue;
       }
-      const trimmed = rawLine.trim();
+      const trimmed = line.trim();
       if (trimmed.startsWith("@")) {
         pendingTags.push(trimmed);
       } else if (/^Scenario(?: Outline)?:/i.test(trimmed)) {
-        if (pendingTags.some((line) => pattern.test(line))) {
+        if (pendingTags.some((tagLine) => pattern.test(tagLine))) {
           return true;
         }
         pendingTags = [];
@@ -146,11 +261,17 @@ function hasScenarioTag(specText: string, tag: string): boolean {
       }
       continue;
     }
+    if (/^ {0,3}<!--/.test(line)) {
+      if (!line.includes("-->")) {
+        inHtmlComment = true;
+      }
+      continue;
+    }
     if (run && (run.marker === "~" || !run.info.includes("`"))) {
       fence = {
         marker: run.marker,
         len: run.len,
-        gherkin: run.info.trim().toLowerCase() === "gherkin",
+        gherkin: fenceLanguage(run.info) === "gherkin",
       };
       pendingTags = [];
     }
@@ -173,12 +294,53 @@ function isWithinPrefix(file: string, prefix: string): boolean {
   return normalized === file && normalized.startsWith(`${prefix}/`);
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isLockedTest(value: unknown): value is LockedTest {
+  return (
+    isPlainObject(value) &&
+    typeof value["file"] === "string" &&
+    typeof value["scenario"] === "string" &&
+    typeof value["sha256"] === "string"
+  );
+}
+
+function isRetiredEntry(value: unknown): value is RetiredEntry {
+  if (
+    !isPlainObject(value) ||
+    typeof value["scenario"] !== "string" ||
+    typeof value["file"] !== "string" ||
+    typeof value["sha256"] !== "string"
+  ) {
+    return false;
+  }
+  const replacement = value["replacement"];
+  return replacement === undefined || replacement === null || typeof replacement === "string";
+}
+
 function loadLock(path: string): Lock | null {
   if (!existsSync(path)) {
     return null;
   }
   try {
-    return JSON.parse(readFileSync(path, "utf8")) as Lock;
+    const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (!isPlainObject(raw)) {
+      return null;
+    }
+    const testsRaw = raw["tests"];
+    if (!Array.isArray(testsRaw) || !testsRaw.every(isLockedTest)) {
+      return null;
+    }
+    const retiresRaw = raw["retires"];
+    if (retiresRaw !== undefined) {
+      if (!Array.isArray(retiresRaw) || !retiresRaw.every(isRetiredEntry)) {
+        return null;
+      }
+      return { tests: testsRaw, retires: retiresRaw };
+    }
+    return { tests: testsRaw };
   } catch {
     return null;
   }
@@ -350,38 +512,44 @@ function hasActiveTestForTag(fileAbs: string, tag: string): boolean {
   );
 }
 
-function resolvesToActiveReplacement(
-  startKey: string,
+function resolveTerminalReplacement(
+  start: CandidateRetirement,
   graph: ReadonlyMap<string, readonly CandidateRetirement[]>,
-): boolean {
+): TerminalReplacement | null {
+  const startKey = `${start.targetSpec} ${start.targetTag}`;
   const startEdges = graph.get(startKey);
-  if (!startEdges || startEdges.length === 0) {
-    return false;
+  if (!startEdges || startEdges.length !== 1) {
+    return null;
   }
-  const stack: { key: string; visited: ReadonlySet<string> }[] = startEdges.map((edge) => ({
-    key: `${edge.replacementSpec} ${edge.replacementTag}`,
-    visited: new Set([startKey, `${edge.replacementSpec} ${edge.replacementTag}`]),
-  }));
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (!current) {
-      continue;
+  const visited = new Set<string>([startKey]);
+  let current: TerminalReplacement = {
+    spec: start.replacementSpec,
+    tag: start.replacementTag,
+    file: start.replacementFile,
+  };
+  while (true) {
+    const currentKey = `${current.spec} ${current.tag}`;
+    if (visited.has(currentKey)) {
+      return null;
     }
-    const nextEdges = graph.get(current.key);
+    visited.add(currentKey);
+    const nextEdges = graph.get(currentKey);
     if (!nextEdges || nextEdges.length === 0) {
-      continue;
+      return current;
     }
-    for (const edge of nextEdges) {
-      const nextKey = `${edge.replacementSpec} ${edge.replacementTag}`;
-      if (current.visited.has(nextKey)) {
-        return false;
-      }
-      const nextVisited = new Set(current.visited);
-      nextVisited.add(nextKey);
-      stack.push({ key: nextKey, visited: nextVisited });
+    if (nextEdges.length !== 1) {
+      return null;
     }
+    const next = nextEdges[0];
+    if (!next || next.targetFile !== current.file) {
+      return null;
+    }
+    current = {
+      spec: next.replacementSpec,
+      tag: next.replacementTag,
+      file: next.replacementFile,
+    };
   }
-  return true;
 }
 
 export function specs(repository: string): SpecFolder[] {
@@ -497,8 +665,10 @@ export function retiredCases(repository: string): RetiredCase[] {
       candidates.push({
         targetSpec: target.name,
         targetTag,
+        targetFile: file,
         replacementSpec: spec.name,
         replacementTag: declared.replacedBy,
+        replacementFile: replacementLocked.file,
         relFile,
         retiredAbs,
       });
@@ -515,12 +685,14 @@ export function retiredCases(repository: string): RetiredCase[] {
 
   const cases: RetiredCase[] = [];
   for (const candidate of candidates) {
-    const key = `${candidate.targetSpec} ${candidate.targetTag}`;
-    if (!resolvesToActiveReplacement(key, graph)) {
+    const terminalReplacement = resolveTerminalReplacement(candidate, graph);
+    if (!terminalReplacement) {
       continue;
     }
     cases.push(
-      ...extractSafeRetiredCases(candidate.retiredAbs, candidate.relFile, candidate.targetTag),
+      ...extractSafeRetiredCases(candidate.retiredAbs, candidate.relFile, candidate.targetTag).map(
+        (item) => ({ ...item, terminalReplacement }),
+      ),
     );
   }
   return cases;

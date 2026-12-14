@@ -47,6 +47,17 @@ export function run(command: string, args: readonly string[], options: RunOption
   };
 }
 
+function defaultApertureCwd(): string {
+  const chosen = process.env["ACCEPTANCE_APERTURE_CWD"];
+  if (chosen) {
+    return isAbsolute(chosen) ? chosen : resolve(REPOSITORY, chosen);
+  }
+  return REPOSITORY;
+}
+
 export function aperture(args: readonly string[], options: RunOptions = {}): Run {
-  return run(apertureBinary(), args, options);
+  return run(apertureBinary(), args, {
+    ...options,
+    cwd: options.cwd ?? defaultApertureCwd(),
+  });
 }

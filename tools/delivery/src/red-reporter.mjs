@@ -105,12 +105,13 @@ export default class RedReporter {
     });
   }
 
-  onEnd() {
+  onEnd(result) {
     const output = process.env.APERTURE_RED_REPORT;
     if (!output) {
       return;
     }
     const payload = {
+      status: result?.status ?? null,
       errors: this.errors,
       suites: [{ specs: this.specs }],
     };

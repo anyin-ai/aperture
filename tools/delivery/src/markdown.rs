@@ -148,7 +148,7 @@ pub fn fenced_blocks(text: &str, language: &str) -> Vec<Block> {
         match event {
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
                 let lang = info.split_whitespace().next().unwrap_or_default();
-                if lang == language {
+                if lang.eq_ignore_ascii_case(language) {
                     let opening_line = line_of(&starts, range.start);
                     active = Some((opening_line + 1, String::new()));
                 }
@@ -170,9 +170,96 @@ pub fn fenced_blocks(text: &str, language: &str) -> Vec<Block> {
     blocks
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListItem {
+    pub line: usize,
+    pub text: String,
+}
+
+pub fn list_items(text: &str, first_line: usize) -> Vec<ListItem> {
+    let starts = line_starts(text);
+    let mut items = Vec::new();
+    let mut blockquote_depth = 0usize;
+    let mut list_stack: Vec<bool> = Vec::new();
+    let mut in_code = false;
+    let mut in_html = false;
+    let mut active: Option<(usize, String)> = None;
+
+    for (event, range) in Parser::new_ext(text, options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::BlockQuote(_)) => blockquote_depth += 1,
+            Event::End(TagEnd::BlockQuote(_)) => {
+                blockquote_depth = blockquote_depth.saturating_sub(1);
+            }
+            Event::Start(Tag::CodeBlock(_)) => in_code = true,
+            Event::End(TagEnd::CodeBlock) => in_code = false,
+            Event::Start(Tag::HtmlBlock) => in_html = true,
+            Event::End(TagEnd::HtmlBlock) => in_html = false,
+            Event::Start(Tag::List(ordered)) => {
+                list_stack.push(ordered.is_none());
+            }
+            Event::End(TagEnd::List(_)) => {
+                list_stack.pop();
+            }
+            Event::Start(Tag::Item)
+                if blockquote_depth == 0
+                    && list_stack.len() == 1
+                    && list_stack[0]
+                    && !in_code
+                    && !in_html =>
+            {
+                let line = first_line + line_of(&starts, range.start) - 1;
+                active = Some((line, String::new()));
+            }
+            Event::End(TagEnd::Item) if list_stack.len() == 1 => {
+                if let Some((line, item_text)) = active.take() {
+                    items.push(ListItem {
+                        line,
+                        text: item_text.trim().to_owned(),
+                    });
+                }
+            }
+            Event::Text(chunk) | Event::Code(chunk)
+                if !in_code && !in_html && blockquote_depth == 0 && list_stack.len() == 1 =>
+            {
+                if let Some((_, item_text)) = active.as_mut() {
+                    item_text.push_str(&chunk);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak
+                if !in_code && !in_html && blockquote_depth == 0 && list_stack.len() == 1 =>
+            {
+                if let Some((_, item_text)) = active.as_mut() {
+                    item_text.push(' ');
+                }
+            }
+            _ => {}
+        }
+    }
+    items
+}
+
+fn push_html_comment_ranges(text: &str, range: Range<usize>, out: &mut Vec<Range<usize>>) {
+    let slice = &text[range.clone()];
+    let mut cursor = 0usize;
+    while let Some(rel_start) = slice[cursor..].find("<!--") {
+        let abs_start = range.start + cursor + rel_start;
+        let after_open = cursor + rel_start + 4;
+        if let Some(rel_end) = slice[after_open..].find("-->") {
+            let end_in_slice = after_open + rel_end + 3;
+            out.push(abs_start..(range.start + end_in_slice));
+            cursor = end_in_slice;
+        } else {
+            out.push(abs_start..range.end);
+            break;
+        }
+    }
+}
+
 pub fn non_code_lines(text: &str) -> Vec<&str> {
-    let mut code_ranges: Vec<Range<usize>> = Vec::new();
+    let mut excluded: Vec<Range<usize>> = Vec::new();
     let mut code_start: Option<usize> = None;
+    let mut html_start: Option<usize> = None;
     for (event, range) in Parser::new_ext(text, options()).into_offset_iter() {
         match event {
             Event::Start(Tag::CodeBlock(_)) => {
@@ -180,23 +267,56 @@ pub fn non_code_lines(text: &str) -> Vec<&str> {
             }
             Event::End(TagEnd::CodeBlock) => {
                 if let Some(start) = code_start.take() {
-                    code_ranges.push(start..range.end);
+                    excluded.push(start..range.end);
                 }
+            }
+            Event::Start(Tag::HtmlBlock) => {
+                html_start = Some(range.start);
+            }
+            Event::End(TagEnd::HtmlBlock) => {
+                if let Some(start) = html_start.take() {
+                    push_html_comment_ranges(text, start..range.end, &mut excluded);
+                }
+            }
+            Event::InlineHtml(_) => {
+                push_html_comment_ranges(text, range, &mut excluded);
             }
             _ => {}
         }
     }
+    excluded.sort_by_key(|range| (range.start, range.end));
     let mut lines = Vec::new();
     let mut offset = 0usize;
     for line in text.split_inclusive('\n') {
         let end = offset + line.len();
         let trimmed = line.strip_suffix('\n').unwrap_or(line);
         let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
-        let in_code = code_ranges
-            .iter()
-            .any(|range| offset < range.end && end > range.start);
-        if !in_code {
+        let trimmed_end = offset + trimmed.len();
+        let mut cursor = offset;
+        let mut touched = false;
+        for range in &excluded {
+            if range.end <= offset || range.start >= end {
+                continue;
+            }
+            touched = true;
+            if range.start > cursor {
+                let seg = &text[cursor..range.start.min(trimmed_end)];
+                if !seg.trim().is_empty() {
+                    lines.push(seg);
+                }
+            }
+            cursor = cursor.max(range.end);
+            if cursor >= trimmed_end {
+                break;
+            }
+        }
+        if !touched {
             lines.push(trimmed);
+        } else if cursor < trimmed_end {
+            let seg = &text[cursor..trimmed_end];
+            if !seg.trim().is_empty() {
+                lines.push(seg);
+            }
         }
         offset = end;
     }
@@ -226,25 +346,61 @@ pub fn contains_phrase(haystack: &str, phrase: &str) -> bool {
     contains_exact(&haystack.to_lowercase(), &phrase.to_lowercase())
 }
 
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '-'
+}
+
 pub fn contains_exact(haystack: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return false;
     }
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    let starts_at = needle.starts_with('@');
     let mut start = 0;
     while let Some(found) = haystack[start..].find(needle) {
         let begin = start + found;
         let end = begin + needle.len();
         let before = haystack[..begin].chars().next_back();
         let after = haystack[end..].chars().next();
-        let boundary_before = before.is_none_or(|c| !is_word(c) || !needle.starts_with(is_word));
-        let boundary_after = after.is_none_or(|c| !is_word(c) || !needle.ends_with(is_word));
+        let boundary_before = if starts_at {
+            before.is_none_or(|c| !is_word_char(c) && c != '@')
+        } else {
+            before.is_none_or(|c| !is_word_char(c) || !needle.starts_with(is_word_char))
+        };
+        let boundary_after =
+            after.is_none_or(|c| !is_word_char(c) || !needle.ends_with(is_word_char));
         if boundary_before && boundary_after {
             return true;
         }
         start = begin + needle.chars().next().map_or(1, char::len_utf8);
     }
     false
+}
+
+pub fn ac_tags(text: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    let mut start = 0;
+    while let Some(found) = text[start..].find("@AC-") {
+        let begin = start + found;
+        let digits_start = begin + 4;
+        let digits_len = text[digits_start..]
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .count();
+        if digits_len > 0 {
+            let end = digits_start + digits_len;
+            let before = text[..begin].chars().next_back();
+            let after = text[end..].chars().next();
+            let ok_before = before.is_none_or(|c| !is_word_char(c) && c != '@');
+            let ok_after = after.is_none_or(|c| !is_word_char(c));
+            if ok_before && ok_after {
+                tags.push(text[begin..end].to_owned());
+                start = end;
+                continue;
+            }
+        }
+        start = begin + 1;
+    }
+    tags
 }
 
 #[cfg(test)]
@@ -337,5 +493,52 @@ mod tests {
         assert!(!contains_exact("a commit with Role: implementer", "role"));
         assert!(!contains_exact("the controller", "role"));
         assert!(contains_exact("in tests/acceptance/x", "tests/acceptance/"));
+        assert!(contains_exact("@AC-1 greeting", "@AC-1"));
+        assert!(!contains_exact("@AC-1-greeting", "@AC-1"));
+        assert!(!contains_exact("foo@AC-1 greeting", "@AC-1"));
+        assert!(!contains_exact("@@AC-1 greeting", "@AC-1"));
+    }
+
+    #[test]
+    fn non_code_lines_exclude_html_comments() {
+        let doc = concat!(
+            "Verdict: pass.\n\n",
+            "<!-- Last implementer commit verified: deadbee -->\n",
+            "<!--\nLast implementer commit verified: badc0de\n-->\n",
+            "Note <!-- Last implementer commit verified: cafebabe -->\n",
+            "Last implementer commit verified: `1234567`.\n",
+        );
+        let lines = non_code_lines(doc);
+        assert!(!lines.iter().any(|l| l.contains("deadbee")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("badc0de")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("cafebabe")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("1234567")), "{lines:?}");
+    }
+
+    #[test]
+    fn ac_tags_use_the_same_exact_boundary_as_contains_exact() {
+        assert_eq!(ac_tags("@AC-1 greeting"), ["@AC-1"]);
+        assert_eq!(ac_tags("@AC-1: greeting (@AC-2)"), ["@AC-1", "@AC-2"]);
+        assert!(ac_tags("@AC-1-greeting").is_empty());
+        assert!(ac_tags("foo@AC-1").is_empty());
+        assert!(ac_tags("@@AC-1").is_empty());
+        assert!(ac_tags("@AC-1_extra").is_empty());
+    }
+
+    #[test]
+    fn fenced_blocks_match_gherkin_with_info_string_and_list_items_ignore_code() {
+        let doc = "```gherkin title\n@AC-1\nScenario: titled\n```\n";
+        let blocks = fenced_blocks(doc, "gherkin");
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].lines, ["@AC-1", "Scenario: titled"]);
+
+        let section_body = concat!(
+            "\n```markdown\n- example @AC-1. Replaced by @AC-2.\n```\n\n",
+            "- `good @AC-1`. Replaced by `@AC-2`.\n",
+        );
+        let items = list_items(section_body, 10);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].line, 15);
+        assert!(items[0].text.contains("good @AC-1"));
     }
 }

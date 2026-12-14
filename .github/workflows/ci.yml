@@ -129,6 +129,7 @@ jobs:
       - name: Run the acceptance tests of delivered specs
         run: pnpm --dir tests/acceptance exec playwright test --project=required
       - name: Run the acceptance tests of specs not yet delivered
+        id: pending
         continue-on-error: true
         env:
           PLAYWRIGHT_JUNIT_OUTPUT_FILE: ../../reports/acceptance/pending.xml
@@ -137,7 +138,7 @@ jobs:
         if: always()
         run: ./aperture dev down || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure()
+        if: failure() || steps.pending.outcome == 'failure'
         with:
           name: acceptance-evidence
           path: |

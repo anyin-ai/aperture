@@ -106,44 +106,50 @@ pub fn scan(config: &AntiCheat, lines: &[DiffLine]) -> Result<Vec<Hit>> {
                     .as_ref()
                     .is_some_and(|unless| unless.is_match(&line.text))
         };
-        let mut added_per_path: BTreeMap<&str, usize> = BTreeMap::new();
-        let mut removed_per_path: BTreeMap<&str, usize> = BTreeMap::new();
-        for line in relevant
-            .iter()
-            .filter(|line| in_scope(line) && matches(line))
-        {
-            let counts = if !line.added {
-                &mut removed_per_path
-            } else if rule.lines == LineKind::Removed && vacuous(line) {
-                continue;
-            } else {
-                &mut added_per_path
-            };
-            *counts.entry(line.path.as_str()).or_default() += 1;
-        }
-        for line in relevant
-            .iter()
-            .filter(|line| in_scope(line) && matches(line))
-        {
-            let wanted = match rule.lines {
-                LineKind::Added => line.added,
-                LineKind::Removed => {
-                    !line.added
-                        && removed_per_path
-                            .get(line.path.as_str())
-                            .copied()
-                            .unwrap_or(0)
-                            > added_per_path.get(line.path.as_str()).copied().unwrap_or(0)
+        match rule.lines {
+            LineKind::Added => {
+                for line in relevant
+                    .iter()
+                    .filter(|line| line.added && in_scope(line) && matches(line))
+                {
+                    hits.push(Hit {
+                        path: line.path.clone(),
+                        line: line.line,
+                        rule: rule.id.clone(),
+                        message: rule.message.clone(),
+                        removed: false,
+                    });
                 }
-            };
-            if wanted {
-                hits.push(Hit {
-                    path: line.path.clone(),
-                    line: line.line,
-                    rule: rule.id.clone(),
-                    message: rule.message.clone(),
-                    removed: !line.added,
-                });
+            }
+            LineKind::Removed => {
+                let mut added_moves: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+                for line in relevant
+                    .iter()
+                    .filter(|line| line.added && in_scope(line) && matches(line) && !vacuous(line))
+                {
+                    *added_moves
+                        .entry((line.path.as_str(), line.text.trim()))
+                        .or_default() += 1;
+                }
+                for line in relevant
+                    .iter()
+                    .filter(|line| !line.added && in_scope(line) && matches(line))
+                {
+                    if let Some(remaining) =
+                        added_moves.get_mut(&(line.path.as_str(), line.text.trim()))
+                        && *remaining > 0
+                    {
+                        *remaining -= 1;
+                        continue;
+                    }
+                    hits.push(Hit {
+                        path: line.path.clone(),
+                        line: line.line,
+                        rule: rule.id.clone(),
+                        message: rule.message.clone(),
+                        removed: true,
+                    });
+                }
             }
         }
     }
@@ -428,15 +434,33 @@ mod tests {
             line("tests/a.spec.ts", 5, "expect(a).toBe(1);", true),
         ];
         let hits = scan(&config(), &lines).unwrap();
-        assert_eq!(hits.len(), 2);
-        assert!(hits.iter().all(|hit| hit.removed));
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].removed);
+        assert_eq!(hits[0].line, 6);
+    }
+
+    #[test]
+    fn swapping_for_an_unrelated_assertion_is_still_weakening() {
+        let lines = [
+            line("tests/a.spec.ts", 5, "expect(status).toBe(403);", false),
+            line(
+                "tests/a.spec.ts",
+                5,
+                "expect(headers).toHaveProperty(\"content-type\");",
+                true,
+            ),
+        ];
+        let hits = scan(&config(), &lines).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(hits[0].removed);
+        assert_eq!(hits[0].rule, "weakened-assertion");
     }
 
     #[test]
     fn a_moved_assertion_is_not_weakening() {
         let lines = [
-            line("tests/a.spec.ts", 5, "expect(a).toBe(1);", false),
-            line("tests/a.spec.ts", 9, "expect(a).toBe(1);", true),
+            line("tests/a.spec.ts", 5, "  expect(a).toBe(1);", false),
+            line("tests/a.spec.ts", 9, "    expect(a).toBe(1);", true),
         ];
         assert!(scan(&config(), &lines).unwrap().is_empty());
     }

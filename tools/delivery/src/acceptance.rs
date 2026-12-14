@@ -7,6 +7,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::markdown;
 use crate::repo::{self, Repo, SpecDir};
 use crate::typescript;
 
@@ -32,7 +33,6 @@ static CALL: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
-static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@AC-\d+\b").unwrap());
 
 #[derive(Serialize)]
 struct FileInput {
@@ -55,6 +55,8 @@ struct BridgeCase {
     file: String,
     title: String,
     line: usize,
+    #[serde(default)]
+    literal_chunks: Option<Vec<String>>,
 }
 
 pub fn files(repo: &Repo, spec: &SpecDir) -> Result<Vec<String>> {
@@ -148,10 +150,11 @@ fn parse_with_typescript(tooling: &Path, inputs: &[FileInput]) -> Result<Vec<Tes
         .cases
         .into_iter()
         .map(|case| {
-            let tags = TAG
-                .find_iter(&case.title)
-                .map(|tag| tag.as_str().to_owned())
-                .collect();
+            let tag_source = match &case.literal_chunks {
+                Some(chunks) => chunks.join("x"),
+                None => case.title.clone(),
+            };
+            let tags = markdown::ac_tags(&tag_source);
             TestCase {
                 file: case.file,
                 title: case.title,
@@ -169,10 +172,7 @@ pub fn parse(file: &str, text: &str) -> Vec<TestCase> {
             let title = text.get(code.literal(call.end() - 1)?)?.to_owned();
             let offset = call.as_str().find("test").unwrap_or(0);
             let line = text[..call.start() + offset].matches('\n').count() + 1;
-            let tags = TAG
-                .find_iter(&title)
-                .map(|tag| tag.as_str().to_owned())
-                .collect();
+            let tags = markdown::ac_tags(&title);
             Some(TestCase {
                 file: file.to_owned(),
                 title,

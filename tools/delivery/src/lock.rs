@@ -104,9 +104,13 @@ impl Lock {
     }
 }
 
+pub fn sha256_bytes(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
 pub fn sha256(path: &Path) -> Result<String> {
     let bytes = std::fs::read(path).map_err(|error| Error::io(path, &error))?;
-    Ok(hex(&Sha256::digest(&bytes)))
+    Ok(sha256_bytes(&bytes))
 }
 
 pub fn hex(bytes: &[u8]) -> String {

@@ -300,18 +300,25 @@ impl<'a> Checker<'a> {
         Ok(findings)
     }
 
-    fn retirement_graph(&self) -> Result<RetirementGraph> {
+    fn retirement_graph(&self, source_state: State) -> Result<RetirementGraph> {
         let mut graph: RetirementGraph = BTreeMap::new();
         let Ok(all) = self.repo.specs() else {
             return Ok(graph);
         };
         for spec_dir in all {
+            let state = self.repo.state(&spec_dir);
+            if source_state != State::Approved && state != State::Delivered {
+                continue;
+            }
             let path = self.repo.path(&spec_dir.spec());
             if !path.is_file() {
                 continue;
             }
             let text = crate::error::read(&path)?;
             for entry in crate::spec::supersedes_in(&text) {
+                if state != State::Delivered && entry.replaced_by.is_none() {
+                    continue;
+                }
                 let Ok(target) = self.repo.resolve(&entry.spec) else {
                     continue;
                 };
@@ -342,7 +349,7 @@ impl<'a> Checker<'a> {
             );
             return Ok(());
         }
-        let graph = self.retirement_graph()?;
+        let graph = self.retirement_graph(self.repo.state(link.source_spec))?;
         let start = (link.target_spec.name.clone(), link.target_tag.to_owned());
         let first = (
             link.source_spec.name.clone(),
@@ -404,13 +411,16 @@ impl<'a> Checker<'a> {
                     );
                 } else if self.repo.state(&term_dir) != State::Approved {
                     let term_cases = acceptance::cases(self.repo, &term_dir)?;
-                    let has_case = term_cases
-                        .iter()
-                        .any(|case| case.tags.iter().any(|tag| tag == &current.1));
-                    let has_lock = Lock::load(self.repo, &term_dir)?.is_some_and(|lock| {
-                        lock.tests.iter().any(|test| test.scenario == current.1)
+                    let has_active_locked = Lock::load(self.repo, &term_dir)?.is_some_and(|lock| {
+                        lock.tests.iter().any(|locked| {
+                            locked.scenario == current.1
+                                && term_cases.iter().any(|case| {
+                                    case.file == locked.file
+                                        && case.tags.iter().any(|tag| tag == &current.1)
+                                })
+                        })
                     });
-                    if !has_case || !has_lock {
+                    if !has_active_locked {
                         findings.push(
                             Finding::new(
                                 link.check,
@@ -721,19 +731,17 @@ impl<'a> Checker<'a> {
                 );
             }
         }
-        if !lock.support.is_empty() {
-            let support = lock::support(self.repo, spec)?;
-            let names: BTreeSet<&String> = support.keys().chain(lock.support.keys()).collect();
-            for name in names {
-                if support.get(name) != lock.support.get(name) && !disputes.accepted(name) {
-                    findings.push(
-                        Finding::new(
-                            INTEGRITY,
-                            format!("{name} differs from the support hash acceptance.lock records"),
-                        )
-                        .at(name.as_str()),
-                    );
-                }
+        let support = lock::support(self.repo, spec)?;
+        let names: BTreeSet<&String> = support.keys().chain(lock.support.keys()).collect();
+        for name in names {
+            if support.get(name) != lock.support.get(name) && !disputes.accepted(name) {
+                findings.push(
+                    Finding::new(
+                        INTEGRITY,
+                        format!("{name} differs from the support hash acceptance.lock records"),
+                    )
+                    .at(name.as_str()),
+                );
             }
         }
         let mut seen_retired = BTreeSet::new();
@@ -1733,5 +1741,126 @@ mod tests {
             "{}",
             probe_findings[0].message
         );
+    }
+
+    #[test]
+    fn integrity_flags_support_file_added_to_empty_support_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(root.join("quality")).unwrap();
+        std::fs::create_dir_all(root.join("specs/001-good")).unwrap();
+        std::fs::create_dir_all(root.join("tests/acceptance/001-good")).unwrap();
+        std::fs::write(
+            root.join("docs/glossary.md"),
+            "| Word | Means |\n|---|---|\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("quality/review-rules.yaml"),
+            "spec_layout:\n  spec_headings: []\n  plan_headings: []\nscenario_tags: []\nobservable: []\nbanned_phrases: []\nrisk_rules: []\nanti_cheat:\n  code_extensions: [rs]\n  test_paths: []\n  rules: []\n",
+        )
+        .unwrap();
+        let test_file = "tests/acceptance/001-good/ac-1.spec.ts";
+        std::fs::write(root.join(test_file), "test(\"@AC-1 x\", async () => {});\n").unwrap();
+        std::fs::write(
+            root.join("tests/acceptance/001-good/helper.ts"),
+            "export const x = 1;\n",
+        )
+        .unwrap();
+        let sha = lock::sha256(&root.join(test_file)).unwrap();
+        let repo = Repo::new(root.to_path_buf(), None);
+        let checker = Checker::new(&repo).unwrap();
+        let spec_dir = SpecDir::parse("001-good").unwrap();
+        let spec_doc = SpecDoc::from_parts(
+            spec_dir,
+            "# 001. Good\n".into(),
+            None,
+            Parsed {
+                scenarios: vec![scenario(&["@AC-1"], 1)],
+                errors: vec![],
+            },
+        );
+        let empty_support_lock = Lock {
+            version: 1,
+            spec: "001-good".into(),
+            base: "a".repeat(40),
+            runner: "@playwright/test 1.65.2".into(),
+            harness: BTreeMap::new(),
+            tests: vec![lock::LockedTest {
+                file: test_file.into(),
+                scenario: "@AC-1".into(),
+                sha256: sha,
+            }],
+            retires: vec![],
+            support: BTreeMap::new(),
+        };
+        let findings = checker
+            .integrity(
+                &spec_doc,
+                &empty_support_lock,
+                &[case(test_file, &["@AC-1"])],
+            )
+            .unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.check == INTEGRITY && f.message.contains("helper.ts")),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn draft_supersedes_does_not_break_delivered_retirement_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(root.join("quality")).unwrap();
+        std::fs::create_dir_all(root.join("specs/001-good")).unwrap();
+        std::fs::create_dir_all(root.join("specs/002-superseder")).unwrap();
+        std::fs::create_dir_all(root.join("specs/003-draft")).unwrap();
+        std::fs::write(
+            root.join("docs/glossary.md"),
+            "| Word | Means |\n|---|---|\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("quality/review-rules.yaml"),
+            "spec_layout:\n  spec_headings: []\n  plan_headings: []\nscenario_tags: []\nobservable: []\nbanned_phrases: []\nrisk_rules: []\nanti_cheat:\n  code_extensions: [rs]\n  test_paths: []\n  rules: []\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("specs/001-good/spec.md"), "# 001\n").unwrap();
+        std::fs::write(root.join("specs/001-good/verification.md"), "pass\n").unwrap();
+        std::fs::write(
+            root.join("specs/002-superseder/spec.md"),
+            "# 002\n\n## Supersedes\n\n- `good @AC-1`. Replaced by `@AC-1`.\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("specs/002-superseder/verification.md"), "pass\n").unwrap();
+        std::fs::write(
+            root.join("specs/003-draft/spec.md"),
+            "# 003\n\n## Supersedes\n\n- `superseder @AC-1`. Draft without replacement yet.\n",
+        )
+        .unwrap();
+
+        let repo = Repo::new(root.to_path_buf(), None);
+        let checker = Checker::new(&repo).unwrap();
+        let good = SpecDir::parse("001-good").unwrap();
+        let superseder = SpecDir::parse("002-superseder").unwrap();
+        let mut findings = Vec::new();
+        checker
+            .check_retirement_chain(
+                &RetirementLink {
+                    check: INTEGRITY,
+                    location: "specs/002-superseder/acceptance.lock",
+                    source_spec: &superseder,
+                    target_spec: &good,
+                    target_tag: "@AC-1",
+                    replacement_tag: "@AC-1",
+                },
+                &mut findings,
+            )
+            .unwrap();
+        assert!(findings.is_empty(), "{findings:?}");
     }
 }

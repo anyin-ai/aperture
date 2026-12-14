@@ -33,12 +33,13 @@ pub struct SpecDoc {
     pub plan: Option<String>,
 }
 
-static TIER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Tier\s+(\d)").unwrap());
+static TIER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^Tier\s+([12])(?:\.(?:\s|$)|[:;,—–\-]|\s|$)").unwrap());
 static SUPERSEDE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^-\s+`?(?P<spec>[A-Za-z0-9][\w-]*)\s+(?P<tag>@AC-\d+)`?").unwrap()
+    Regex::new(r"^`?(?P<spec>[A-Za-z0-9][\w-]*)\s+(?P<tag>@AC-\d+)`?(?:[^A-Za-z0-9_-]|$)").unwrap()
 });
 static REPLACED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)replaced by `?(@AC-\d+)").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)\breplaced by\s+`?(@AC-\d+)`?(?:[^A-Za-z0-9_-]|$)").unwrap());
 
 impl SpecDoc {
     pub fn load(repo: &Repo, dir: &SpecDir) -> Result<Self> {
@@ -66,8 +67,7 @@ impl SpecDoc {
         let tier = sections
             .iter()
             .find(|section| section.title.eq_ignore_ascii_case("Risk tier"))
-            .and_then(|section| TIER.captures(&section.body))
-            .and_then(|captures| captures[1].parse().ok());
+            .and_then(|section| parse_tier(&section.body));
         let supersedes = sections
             .iter()
             .find(|section| section.title.eq_ignore_ascii_case("Supersedes"))
@@ -114,6 +114,14 @@ impl SpecDoc {
     }
 }
 
+pub fn parse_tier(body: &str) -> Option<u8> {
+    let first = markdown::non_code_lines(body)
+        .into_iter()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    TIER.captures(first)?.get(1)?.as_str().parse().ok()
+}
+
 pub fn supersedes_in(text: &str) -> Vec<Supersede> {
     markdown::section(text, "Supersedes")
         .map(|section| parse_supersedes(&section.body, section.body_line))
@@ -121,15 +129,15 @@ pub fn supersedes_in(text: &str) -> Vec<Supersede> {
 }
 
 pub fn parse_supersedes(body: &str, first_line: usize) -> Vec<Supersede> {
-    body.lines()
-        .enumerate()
-        .filter_map(|(offset, line)| {
-            let captures = SUPERSEDE.captures(line.trim())?;
+    markdown::list_items(body, first_line)
+        .into_iter()
+        .filter_map(|item| {
+            let captures = SUPERSEDE.captures(item.text.trim())?;
             Some(Supersede {
                 spec: captures["spec"].to_owned(),
                 tag: captures["tag"].to_owned(),
-                replaced_by: REPLACED.captures(line).map(|c| c[1].to_owned()),
-                line: first_line + offset,
+                replaced_by: REPLACED.captures(&item.text).map(|c| c[1].to_owned()),
+                line: item.line,
             })
         })
         .collect()
@@ -170,5 +178,42 @@ mod tests {
         );
         assert_eq!(doc.tier, Some(2));
         assert_eq!(doc.what_enters(), ["frob launch"]);
+    }
+
+    #[test]
+    fn unsupported_risk_tiers_are_rejected_and_explanations_preserved() {
+        let tier_of = |body: &str| {
+            let dir = SpecDir::parse("007-red").unwrap();
+            SpecDoc::from_parts(
+                dir,
+                format!("# 007\n\n## Risk tier\n\n{body}\n"),
+                None,
+                scenarios::Parsed::default(),
+            )
+            .tier
+        };
+        assert_eq!(tier_of("Tier 1."), Some(1));
+        assert_eq!(tier_of("Tier 2. Sign-in."), Some(2));
+        assert_eq!(tier_of("Tier 10."), None);
+        assert_eq!(tier_of("Tier 20. Extra."), None);
+        assert_eq!(tier_of("Tier 3."), None);
+        assert_eq!(tier_of("Tier 0."), None);
+        assert_eq!(tier_of("Tier 1.5."), None);
+    }
+
+    #[test]
+    fn supersedes_ignores_code_examples_and_html_comments() {
+        let body = concat!(
+            "\nExample:\n\n```markdown\n",
+            "- example @AC-1. Replaced by @AC-2.\n",
+            "```\n\n",
+            "    - indented @AC-3. Replaced by @AC-4.\n\n",
+            "<!--\n- commented @AC-5. Replaced by @AC-6.\n-->\n\n",
+            "- `good @AC-1`. Replaced by `@AC-2`.\n",
+        );
+        let entries = parse_supersedes(body, 20);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].key(), "good @AC-1");
+        assert_eq!(entries[0].replaced_by.as_deref(), Some("@AC-2"));
     }
 }

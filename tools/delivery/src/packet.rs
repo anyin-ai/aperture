@@ -12,6 +12,9 @@ use crate::spec::SpecDoc;
 use crate::verify::{self, Scorecard, Status};
 
 static NUMBERED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(\d+)\.\s+([^:]+):").unwrap());
+static VERIFIED_COMMIT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)last implementer commit(?: verified)?:\s*`?([0-9a-f]{7,40})`?").unwrap()
+});
 
 pub fn sections(agents: &str) -> Result<Vec<String>> {
     let lines: Vec<&str> = agents.lines().collect();
@@ -72,7 +75,7 @@ pub fn render(repo: &Repo, spec: &SpecDir, scorecard: &Scorecard, base: &str) ->
     for (index, title) in titles.iter().enumerate() {
         let _ = write!(out, "\n## {}. {title}\n\n", index + 1);
         let body = match index {
-            0 => outcome(&doc, written(index, title)),
+            0 => outcome(&doc, scorecard, written(index, title), &verification),
             1 => evidence(&doc, scorecard, written(index, title)),
             2 => written(index, title).unwrap_or_else(|| {
                 format!(
@@ -83,7 +86,7 @@ pub fn render(repo: &Repo, spec: &SpecDir, scorecard: &Scorecard, base: &str) ->
             3 | 4 => written(index, title)
                 .unwrap_or_else(|| "None recorded in verification.md.".to_owned()),
             5 => not_verified(scorecard, written(index, title)),
-            6 => where_to_read(repo, base, written(index, title))?,
+            6 => where_to_read(repo, base, &scorecard.commit, written(index, title))?,
             _ => scorecard_table(scorecard, written(index, title)),
         };
         out.push_str(body.trim_end());
@@ -92,8 +95,42 @@ pub fn render(repo: &Repo, spec: &SpecDir, scorecard: &Scorecard, base: &str) ->
     Ok(out)
 }
 
-fn outcome(doc: &SpecDoc, written: Option<String>) -> String {
-    written.unwrap_or_else(|| doc.outcome())
+fn written_revision(verification: &str) -> Option<String> {
+    markdown::non_code_lines(verification)
+        .into_iter()
+        .find_map(|line| {
+            VERIFIED_COMMIT
+                .captures(line)
+                .map(|captures| captures[1].to_ascii_lowercase())
+        })
+}
+
+fn outcome(
+    doc: &SpecDoc,
+    scorecard: &Scorecard,
+    written: Option<String>,
+    verification: &str,
+) -> String {
+    let mut out = format!(
+        "Current scorecard status: **{}** (commit `{}`).\n",
+        scorecard.status, scorecard.commit
+    );
+    match written {
+        Some(text) => {
+            let label = match written_revision(verification) {
+                Some(rev) => format!("Written verdict in verification.md (commit `{rev}`):"),
+                None => "Written verdict in verification.md (revision not recorded):".to_owned(),
+            };
+            let _ = write!(out, "\n{label}\n\n{text}");
+        }
+        None => {
+            let spec_outcome = doc.outcome();
+            if !spec_outcome.is_empty() {
+                let _ = write!(out, "\n{spec_outcome}");
+            }
+        }
+    }
+    out
 }
 
 fn evidence(doc: &SpecDoc, scorecard: &Scorecard, written: Option<String>) -> String {
@@ -154,9 +191,9 @@ fn not_verified(scorecard: &Scorecard, written: Option<String>) -> String {
     }
 }
 
-fn where_to_read(repo: &Repo, base: &str, written: Option<String>) -> Result<String> {
+fn where_to_read(repo: &Repo, base: &str, commit: &str, written: Option<String>) -> Result<String> {
     let rules = ReviewRules::load(&repo.tooling)?;
-    let changed = git::diff_paths(&repo.root, base)?;
+    let changed = git::diff_paths_between(&repo.root, base, commit)?;
     let mut lines = Vec::new();
     for rule in &rules.risk_rules {
         let globs = Globs::new(&rule.paths)?;
@@ -281,5 +318,46 @@ mod tests {
         assert!(rendered.contains("Commit `aaaa"));
         assert!(rendered.contains("Last implementer commit verified: `deadbeef1234`"));
         assert!(rendered.contains("CI run: 999"));
+    }
+
+    #[test]
+    fn outcome_separates_current_scorecard_status_from_written_verdict() {
+        let dir = SpecDir::parse("001-good").unwrap();
+        let doc = SpecDoc::from_parts(
+            dir,
+            "# 001\n\n## Outcome\n\nSpec outcome.\n".into(),
+            None,
+            crate::scenarios::Parsed::default(),
+        );
+        let scorecard = Scorecard {
+            spec: Some("001-good".into()),
+            state: Some("delivered".into()),
+            tier: Some(1),
+            commit: "a".repeat(40),
+            base: "b".repeat(40),
+            environment: "local".into(),
+            status: Status::Fail,
+            entries: vec![],
+        };
+        let verification = "## Outcome\n\n**PASS** — all scenarios passed.\n\nLast implementer commit verified: `deadbeef1234`.\n";
+        let rendered = outcome(
+            &doc,
+            &scorecard,
+            written_section(verification, 0, "Outcome"),
+            verification,
+        );
+        assert!(
+            rendered.contains("Current scorecard status: **fail**"),
+            "{rendered}"
+        );
+        assert!(rendered.contains(&"a".repeat(40)), "{rendered}");
+        assert!(
+            rendered.contains("Written verdict in verification.md (commit `deadbeef1234`)"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("**PASS** — all scenarios passed."),
+            "{rendered}"
+        );
     }
 }
