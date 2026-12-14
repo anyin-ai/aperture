@@ -16,6 +16,7 @@ clap = { version = "4.6", features = ["derive"] }
 config = { version = "0.15", default-features = false, features = ["yaml"] }
 getrandom = "0.4"
 glob = "0.3"
+pulldown-cmark = { version = "0.13", default-features = false }
 quick-xml = "0.42"
 regex = "1.13"
 serde = { version = "1", features = ["derive"] }

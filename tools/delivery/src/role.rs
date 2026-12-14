@@ -306,37 +306,10 @@ enum VerifiedCommit {
     Missing,
 }
 
-fn fence_run(line: &str) -> Option<(u8, usize, &str)> {
-    let trimmed = line.trim_start_matches([' ', '\t']);
-    let marker = *trimmed.as_bytes().first()?;
-    if marker != b'`' && marker != b'~' {
-        return None;
-    }
-    let len = trimmed.bytes().take_while(|&b| b == marker).count();
-    (len >= 3).then_some((marker, len, &trimmed[len..]))
-}
-
 fn verified_commit(text: &str) -> VerifiedCommit {
-    let mut fence: Option<(u8, usize)> = None;
     let mut named = Vec::new();
     let mut malformed = None;
-    for line in text.lines() {
-        if let Some((marker, min_len)) = fence {
-            if let Some((ch, len, rest)) = fence_run(line)
-                && ch == marker
-                && len >= min_len
-                && rest.trim().is_empty()
-            {
-                fence = None;
-            }
-            continue;
-        }
-        if let Some((ch, len, rest)) = fence_run(line)
-            && (ch == b'~' || !rest.contains('`'))
-        {
-            fence = Some((ch, len));
-            continue;
-        }
+    for line in crate::markdown::non_code_lines(text) {
         for matched in VERIFIED_LABEL.find_iter(line) {
             let rest = &line[matched.end()..];
             match VERIFIED_SHA.captures(rest).and_then(|captures| {
