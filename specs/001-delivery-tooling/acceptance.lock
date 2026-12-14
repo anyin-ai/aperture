@@ -7,7 +7,7 @@
     "tests/acceptance/_harness/cli.ts": "f24f959762953282e798e7d70ba05aa9cca1148eab8133fe32056507e030de68",
     "tests/acceptance/_harness/index.ts": "f4a1f5adccf5a22f4386600d2adbde942de61af1c2f7bb0b4d844d44a0efa33a",
     "tests/acceptance/_harness/steps.ts": "79332edf5e01adfddf428adcaedb6c441a4c212b0e3147b57b91ee29cd4d2c1c",
-    "tests/acceptance/_harness/suite.ts": "7651c65bb9ab649df21970d2e7fff72979f589d33bff257102c17ac9e5c67079"
+    "tests/acceptance/_harness/suite.ts": "1bc9c261a7a170e5431b68b93f87feb42d168b2903afca3b28e7eba81ddeaa68"
   },
   "tests": [
     {

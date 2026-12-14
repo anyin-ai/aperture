@@ -14,6 +14,7 @@ export interface RetiredCase {
   readonly file: string;
   readonly tag: string;
   readonly titlePathChunks: readonly (readonly string[])[];
+  readonly siblingPatterns: readonly string[];
 }
 
 interface LockedTest {
@@ -240,34 +241,46 @@ function titleChunks(node: ts.Expression | undefined): string[] | null {
   return null;
 }
 
-function extractMatchingTitlePaths(fileAbs: string, tag: string): (readonly string[])[][] {
+interface FileTestCase {
+  readonly titlePathChunks: readonly (readonly string[])[] | null;
+  readonly ownTitleChunks: readonly string[] | null;
+}
+
+function extractFileTests(fileAbs: string): FileTestCase[] {
   let text: string;
   try {
     text = readFileSync(fileAbs, "utf8");
   } catch {
     return [];
   }
-  const tagPattern = new RegExp(`(?<![A-Za-z0-9_@-])${escapeRegExp(tag)}(?![A-Za-z0-9_-])`);
   const source = ts.createSourceFile(fileAbs, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const results: (readonly string[])[][] = [];
+  const results: FileTestCase[] = [];
 
-  function visit(node: ts.Node, describeStack: readonly (readonly string[])[]): void {
+  function visit(node: ts.Node, describeStack: readonly (readonly string[] | null)[]): void {
     if (ts.isCallExpression(node)) {
       if (isDescribeCallee(node.expression)) {
-        const chunks = titleChunks(node.arguments[0]);
-        const nextStack =
-          chunks && chunks.some((chunk) => chunk.length > 0)
-            ? [...describeStack, chunks]
-            : describeStack;
-        for (const arg of node.arguments.slice(chunks ? 1 : 0)) {
-          visit(arg, nextStack);
+        if (node.arguments.length >= 2) {
+          const chunks = titleChunks(node.arguments[0]);
+          const nextStack =
+            chunks === null
+              ? [...describeStack, null]
+              : chunks.some((chunk) => chunk.length > 0)
+                ? [...describeStack, chunks]
+                : describeStack;
+          for (const arg of node.arguments.slice(1)) {
+            visit(arg, nextStack);
+          }
+          return;
         }
-        return;
-      }
-      if (isTestCallee(node.expression)) {
-        const chunks = titleChunks(node.arguments[0]);
-        if (chunks && chunks.some((chunk) => tagPattern.test(chunk))) {
-          results.push([...describeStack, chunks]);
+      } else if (isTestCallee(node.expression)) {
+        const ownTitleChunks = titleChunks(node.arguments[0]);
+        if (ownTitleChunks === null || describeStack.some((entry) => entry === null)) {
+          results.push({ titlePathChunks: null, ownTitleChunks });
+        } else {
+          results.push({
+            titlePathChunks: [...(describeStack as readonly (readonly string[])[]), ownTitleChunks],
+            ownTitleChunks,
+          });
         }
       }
     }
@@ -276,6 +289,65 @@ function extractMatchingTitlePaths(fileAbs: string, tag: string): (readonly stri
 
   visit(source, []);
   return results;
+}
+
+function sampleTitlePath(titlePathChunks: readonly (readonly string[])[]): string {
+  return titlePathChunks.map((chunks) => chunks.join("__sample__")).join(" ");
+}
+
+function extractSafeRetiredCases(fileAbs: string, relFile: string, tag: string): RetiredCase[] {
+  const allTests = extractFileTests(fileAbs);
+  const tagPattern = new RegExp(`(?<![A-Za-z0-9_@-])${escapeRegExp(tag)}(?![A-Za-z0-9_-])`);
+  const matching: FileTestCase[] = [];
+  const siblings: FileTestCase[] = [];
+  for (const item of allTests) {
+    if (item.ownTitleChunks?.some((chunk) => tagPattern.test(chunk))) {
+      matching.push(item);
+    } else {
+      siblings.push(item);
+    }
+  }
+  if (matching.length === 0) {
+    return [];
+  }
+  const hasOpaqueSibling = siblings.some((sib) => sib.titlePathChunks === null);
+  const siblingPatterns = siblings
+    .filter(
+      (sib): sib is FileTestCase & { titlePathChunks: readonly (readonly string[])[] } =>
+        sib.titlePathChunks !== null,
+    )
+    .map((sib) => sib.titlePathChunks.map(chunksPattern).join(" "));
+
+  const safe: RetiredCase[] = [];
+  for (const item of matching) {
+    if (item.titlePathChunks === null) {
+      return [];
+    }
+    const hasWildcard = item.titlePathChunks.some((chunks) => chunks.length > 1);
+    if (hasWildcard && hasOpaqueSibling) {
+      return [];
+    }
+    const sample = sampleTitlePath(item.titlePathChunks);
+    for (const sibPattern of siblingPatterns) {
+      if (new RegExp(`^${sibPattern}(?: @\\S+)*$`).test(sample)) {
+        return [];
+      }
+    }
+    safe.push({
+      file: relFile,
+      tag,
+      titlePathChunks: item.titlePathChunks,
+      siblingPatterns,
+    });
+  }
+  return safe;
+}
+
+function hasActiveTestForTag(fileAbs: string, tag: string): boolean {
+  const tagPattern = new RegExp(`(?<![A-Za-z0-9_@-])${escapeRegExp(tag)}(?![A-Za-z0-9_-])`);
+  return extractFileTests(fileAbs).some(
+    (item) => item.ownTitleChunks?.some((chunk) => tagPattern.test(chunk)) ?? false,
+  );
 }
 
 function resolvesToActiveReplacement(
@@ -418,7 +490,7 @@ export function retiredCases(repository: string): RetiredCase[] {
       if (!existsSync(replacementAbs) || sha256(replacementAbs) !== replacementLocked.sha256) {
         continue;
       }
-      if (extractMatchingTitlePaths(replacementAbs, declared.replacedBy).length === 0) {
+      if (!hasActiveTestForTag(replacementAbs, declared.replacedBy)) {
         continue;
       }
       const relFile = relative(acceptance, retiredAbs).split(sep).join("/");
@@ -447,10 +519,9 @@ export function retiredCases(repository: string): RetiredCase[] {
     if (!resolvesToActiveReplacement(key, graph)) {
       continue;
     }
-    const titlePaths = extractMatchingTitlePaths(candidate.retiredAbs, candidate.targetTag);
-    for (const titlePathChunks of titlePaths) {
-      cases.push({ file: candidate.relFile, tag: candidate.targetTag, titlePathChunks });
-    }
+    cases.push(
+      ...extractSafeRetiredCases(candidate.retiredAbs, candidate.relFile, candidate.targetTag),
+    );
   }
   return cases;
 }
@@ -466,12 +537,13 @@ function chunksPattern(chunks: readonly string[]): string {
 function retiredInvert(projectName: string, cases: readonly RetiredCase[]): RegExp[] {
   return cases.map((item) => {
     const filePattern = escapeRegExp(item.file).replaceAll("/", "[\\\\/]");
-    const parts = [
-      escapeRegExp(projectName),
-      filePattern,
-      ...item.titlePathChunks.map(chunksPattern),
-    ];
-    return new RegExp(`^${parts.join(" ")}(?: @\\S+)*$`);
+    const tagNumber = item.tag.replace(/^@AC-/, "");
+    const otherAcGuard = `(?!.*(?<![A-Za-z0-9_@-])@AC-(?!${escapeRegExp(tagNumber)}(?![0-9]))\\d+(?![A-Za-z0-9_-]))`;
+    const siblingGuards = item.siblingPatterns.map((pat) => `(?!${pat}(?: @\\S+)*$)`).join("");
+    const casePattern = item.titlePathChunks.map(chunksPattern).join(" ");
+    return new RegExp(
+      `^${escapeRegExp(projectName)} ${filePattern} ${siblingGuards}${otherAcGuard}${casePattern}(?: @\\S+)*$`,
+    );
   });
 }
 
