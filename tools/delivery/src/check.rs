@@ -1558,7 +1558,6 @@ mod tests {
             "{unresolved_trace:?}"
         );
 
-        // Self-retirement rejected across structure, trace, and integrity
         let self_doc = SpecDoc::from_parts(
             new_spec.clone(),
             "# 002. New\n\n## Supersedes\n\n- `new @AC-1`. Replaced by `@AC-1`.\n".into(),
@@ -1594,7 +1593,6 @@ mod tests {
             "expected self-retirement integrity finding"
         );
 
-        // Circular retirement (001-good -> 002-new -> 001-good) rejected across trace and integrity
         std::fs::write(
             root.join("specs/001-good/spec.md"),
             "# 001. Good\n\n## Supersedes\n\n- `new @AC-1`. Replaced by `@AC-1`.\n",

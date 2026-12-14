@@ -514,13 +514,11 @@ mod tests {
         let repo = Repo::new(root.to_path_buf(), None);
         let spec = SpecDir::parse("013-approved-only").unwrap();
 
-        // Explicit --reports skips cache read entirely (even when cache is malformed)
         assert!(
             load_cached_scorecard(&repo, &spec, "base", true, false, true)
                 .unwrap()
                 .is_none()
         );
-        // Non-packet or --json rebuilds also skip cache read
         assert!(
             load_cached_scorecard(&repo, &spec, "base", false, false, false)
                 .unwrap()
@@ -531,7 +529,6 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        // Ordinary no-override --packet path still surfaces malformed cache errors
         let err = load_cached_scorecard(&repo, &spec, "base", true, false, false).unwrap_err();
         assert!(err.to_string().contains("verification.json"), "{err}");
     }

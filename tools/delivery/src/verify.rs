@@ -1524,7 +1524,6 @@ mod tests {
         );
 
         let normal = SpecDir::parse("001-good").unwrap();
-        // Product-only commit atop locked_base: trusted ancestor + unchanged RED inputs -> Pass (reused)
         std::fs::write(root.join("README.md"), "product change\n").unwrap();
         git::run(root, &["add", "README.md"]).unwrap();
         git::run(
@@ -1554,7 +1553,6 @@ mod tests {
         .unwrap();
         assert_eq!(reused.status, Status::Pass, "{reused:?}");
 
-        // No trusted base (neither explicit --base nor origin/main/main) -> Fail (never default to HEAD)
         let no_base =
             red_proof(&repo, &normal, None, &locked_base, State::Delivered, true).unwrap();
         assert_eq!(no_base.status, Status::Fail, "{no_base:?}");
@@ -1567,7 +1565,6 @@ mod tests {
             no_base.evidence
         );
 
-        // Changing a relevant shared input (_harness) upstream -> Fail even when merge base advances past it
         std::fs::create_dir_all(root.join("tests/acceptance/_harness")).unwrap();
         std::fs::write(
             root.join("tests/acceptance/_harness/suite.ts"),
