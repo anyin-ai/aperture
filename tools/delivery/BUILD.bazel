@@ -5,6 +5,7 @@ rust_library(
     name = "delivery",
     srcs = glob(["src/**/*.rs"]),
     compile_data = [
+        "src/acceptance-cases.mjs",
         "src/red-reporter.mjs",
         "src/scenarios.mjs",
     ],

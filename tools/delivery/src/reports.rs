@@ -7,21 +7,32 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 
-pub fn find(dir: &Path, extensions: &[&str]) -> Vec<PathBuf> {
+pub fn find(dir: &Path, extensions: &[&str]) -> Result<Vec<PathBuf>> {
+    match std::fs::metadata(dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(Error::io(dir, &error)),
+        Ok(meta) if !meta.is_dir() => {
+            return Err(Error::new(format!(
+                "{}: expected a directory of reports",
+                dir.display()
+            )));
+        }
+        Ok(_) => {}
+    }
     let mut found = Vec::new();
-    walk(dir, extensions, &mut found);
+    walk(dir, extensions, &mut found)?;
     found.sort();
-    found
+    Ok(found)
 }
 
-fn walk(dir: &Path, extensions: &[&str], found: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
+fn walk(dir: &Path, extensions: &[&str], found: &mut Vec<PathBuf>) -> Result<()> {
+    let entries = std::fs::read_dir(dir).map_err(|error| Error::io(dir, &error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| Error::io(dir, &error))?;
         let path = entry.path();
-        if path.is_dir() {
-            walk(&path, extensions, found);
+        let meta = std::fs::metadata(&path).map_err(|error| Error::io(&path, &error))?;
+        if meta.is_dir() {
+            walk(&path, extensions, found)?;
         } else if path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -30,6 +41,7 @@ fn walk(dir: &Path, extensions: &[&str], found: &mut Vec<PathBuf>) {
             found.push(path);
         }
     }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,30 +138,98 @@ pub fn sarif(path: &Path) -> Result<Vec<SarifResult>> {
     let text = crate::error::read(path)?;
     let value: Value = serde_json::from_str(&text)
         .map_err(|error| Error::new(format!("{}: {error}", path.display())))?;
-    Ok(parse_sarif(&value))
+    parse_sarif(&value).map_err(|error| Error::new(format!("{}: {error}", path.display())))
 }
 
-pub fn parse_sarif(value: &Value) -> Vec<SarifResult> {
+pub fn parse_sarif(value: &Value) -> std::result::Result<Vec<SarifResult>, String> {
+    let root = value
+        .as_object()
+        .ok_or_else(|| "SARIF document must be a JSON object".to_owned())?;
+    let version = root
+        .get("version")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "missing string field `version`".to_owned())?;
+    if version != "2.1.0" {
+        return Err(format!(
+            "unsupported SARIF version {version:?}; expected \"2.1.0\""
+        ));
+    }
+    let runs = root
+        .get("runs")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "missing array field `runs`".to_owned())?;
+    if runs.is_empty() {
+        return Err("`runs` must contain at least one tool run".to_owned());
+    }
     let mut results = Vec::new();
-    for run in value["runs"].as_array().into_iter().flatten() {
-        for result in run["results"].as_array().into_iter().flatten() {
-            let physical = &result["locations"][0]["physicalLocation"];
+    for (run_index, run_val) in runs.iter().enumerate() {
+        let run = run_val
+            .as_object()
+            .ok_or_else(|| format!("`runs[{run_index}]` must be an object"))?;
+        let driver = run
+            .get("tool")
+            .and_then(Value::as_object)
+            .and_then(|tool| tool.get("driver"))
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("`runs[{run_index}].tool.driver` must be an object"))?;
+        let name = driver
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| {
+                format!("`runs[{run_index}].tool.driver.name` must be a non-empty string")
+            })?;
+        let _ = name;
+        let run_results = run
+            .get("results")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("`runs[{run_index}].results` must be an array"))?;
+        for (res_index, result_val) in run_results.iter().enumerate() {
+            let result = result_val.as_object().ok_or_else(|| {
+                format!("`runs[{run_index}].results[{res_index}]` must be an object")
+            })?;
+            let level = match result.get("level") {
+                None => "warning",
+                Some(val) => val.as_str().ok_or_else(|| {
+                    format!("`runs[{run_index}].results[{res_index}].level` must be a string")
+                })?,
+            };
+            let rule = match result.get("ruleId") {
+                None => "",
+                Some(val) => val.as_str().ok_or_else(|| {
+                    format!("`runs[{run_index}].results[{res_index}].ruleId` must be a string")
+                })?,
+            };
+            let message = match result.get("message") {
+                None => "",
+                Some(val) => {
+                    let msg = val.as_object().ok_or_else(|| {
+                        format!(
+                            "`runs[{run_index}].results[{res_index}].message` must be an object"
+                        )
+                    })?;
+                    match msg.get("text") {
+                        None => "",
+                        Some(text) => text.as_str().ok_or_else(|| {
+                            format!("`runs[{run_index}].results[{res_index}].message.text` must be a string")
+                        })?,
+                    }
+                }
+            };
+            let physical = &result_val["locations"][0]["physicalLocation"];
             let uri = physical["artifactLocation"]["uri"]
                 .as_str()
                 .unwrap_or_default();
             let line = physical["region"]["startLine"].as_u64().unwrap_or(0);
             results.push(SarifResult {
-                level: result["level"].as_str().unwrap_or("warning").to_owned(),
-                rule: result["ruleId"].as_str().unwrap_or_default().to_owned(),
-                message: result["message"]["text"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned(),
+                level: level.to_owned(),
+                rule: rule.to_owned(),
+                message: message.to_owned(),
                 location: format!("{uri}:{line}"),
             });
         }
     }
-    results
+    Ok(results)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -219,17 +299,59 @@ mod tests {
     }
 
     #[test]
-    fn sarif_results_default_to_warnings() {
+    fn sarif_results_default_to_warnings_and_validate_structure() {
         let value: Value = serde_json::from_str(
-            r#"{"runs":[{"results":[
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint"}},"results":[
               {"level":"error","ruleId":"no-eval","message":{"text":"eval"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.ts"},"region":{"startLine":3}}}]},
               {"ruleId":"style","message":{"text":"s"}}]}]}"#,
         )
         .unwrap();
-        let results = parse_sarif(&value);
+        let results = parse_sarif(&value).unwrap();
         assert_eq!(results[0].level, "error");
         assert_eq!(results[0].location, "a.ts:3");
         assert_eq!(results[1].level, "warning");
+
+        let zero_finding: Value = serde_json::from_str(
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"clippy"}},"results":[]}]}"#,
+        )
+        .unwrap();
+        assert!(parse_sarif(&zero_finding).unwrap().is_empty());
+
+        for bad in [
+            r#"{}"#,
+            r#"{"version":"1.0.0","runs":[{"tool":{"driver":{"name":"x"}},"results":[]}]}"#,
+            r#"{"version":"2.1.0","runs":[]}"#,
+            r#"{"version":"2.1.0","runs":[{"results":[]}]}"#,
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":""}},"results":[]}]}"#,
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"x"}}}]}"#,
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"x"}},"results":"bad"}]}"#,
+        ] {
+            let v: Value = serde_json::from_str(bad).unwrap();
+            assert!(parse_sarif(&v).is_err(), "expected error for {bad}");
+        }
+    }
+
+    #[test]
+    fn find_distinguishes_absent_root_from_unreadable_subtree() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            find(&dir.path().join("missing"), &["sarif"])
+                .unwrap()
+                .is_empty()
+        );
+
+        let root = dir.path().join("sarif");
+        let blocked = root.join("blocked");
+        std::fs::create_dir_all(&blocked).unwrap();
+        std::fs::write(root.join("ok.sarif"), "{}").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let err = find(&root, &["sarif"]).unwrap_err().to_string();
+            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(err.contains("blocked"), "{err}");
+        }
     }
 
     #[test]

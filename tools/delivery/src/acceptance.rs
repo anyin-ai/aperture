@@ -1,11 +1,16 @@
+use std::io::Write;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::repo::{Repo, SpecDir};
+use crate::repo::{self, Repo, SpecDir};
 use crate::typescript;
+
+const BRIDGE: &str = include_str!("acceptance-cases.mjs");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestCase {
@@ -22,9 +27,32 @@ impl TestCase {
 }
 
 static CALL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?m)^[ \t]*test(?:\.(?:only|skip|fixme|fail))?\(\s*["'`]"#).unwrap()
+    Regex::new(r#"(?m)(?:^|[^A-Za-z0-9_$.])test(?:\.(?:only|skip|fixme|fail))?\(\s*["'`]"#).unwrap()
 });
 static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@AC-\d+\b").unwrap());
+
+#[derive(Serialize)]
+struct FileInput {
+    file: String,
+    text: String,
+}
+
+#[derive(Serialize)]
+struct BridgeInput {
+    files: Vec<FileInput>,
+}
+
+#[derive(Deserialize)]
+struct BridgeOutput {
+    cases: Vec<BridgeCase>,
+}
+
+#[derive(Deserialize)]
+struct BridgeCase {
+    file: String,
+    title: String,
+    line: usize,
+}
 
 pub fn files(repo: &Repo, spec: &SpecDir) -> Result<Vec<String>> {
     let mut found = Vec::new();
@@ -61,12 +89,74 @@ pub fn relative(root: &Path, path: &Path) -> String {
 }
 
 pub fn cases(repo: &Repo, spec: &SpecDir) -> Result<Vec<TestCase>> {
-    let mut cases = Vec::new();
-    for file in files(repo, spec)? {
-        let text = crate::error::read(&repo.path(&file))?;
-        cases.extend(parse(&file, &text));
+    let paths = files(repo, spec)?;
+    if paths.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(cases)
+    let mut inputs = Vec::with_capacity(paths.len());
+    for file in paths {
+        let text = crate::error::read(&repo.path(&file))?;
+        inputs.push(FileInput { file, text });
+    }
+    parse_with_typescript(&repo.tooling, &inputs)
+}
+
+fn parse_with_typescript(tooling: &Path, inputs: &[FileInput]) -> Result<Vec<TestCase>> {
+    let acceptance = tooling.join(repo::ACCEPTANCE);
+    let payload = serde_json::to_vec(&BridgeInput {
+        files: inputs
+            .iter()
+            .map(|entry| FileInput {
+                file: entry.file.clone(),
+                text: entry.text.clone(),
+            })
+            .collect(),
+    })
+    .map_err(|error| Error::new(format!("cannot encode test files: {error}")))?;
+    let mut child = Command::new("node")
+        .arg("--input-type=module")
+        .arg("-e")
+        .arg(BRIDGE)
+        .arg(&acceptance)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| Error::new(format!("cannot run node to parse tests: {error}")))?;
+    child
+        .stdin
+        .take()
+        .ok_or_else(|| Error::new("cannot write to node"))?
+        .write_all(&payload)
+        .map_err(|error| Error::new(format!("cannot write to node: {error}")))?;
+    let output = child
+        .wait_with_output()
+        .map_err(|error| Error::new(format!("node failed: {error}")))?;
+    if !output.status.success() {
+        return Err(Error::new(format!(
+            "the TypeScript test parser failed; run `pnpm install --dir {}`: {}",
+            acceptance.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let parsed: BridgeOutput = serde_json::from_slice(&output.stdout)
+        .map_err(|error| Error::new(format!("bad TypeScript test parser output: {error}")))?;
+    Ok(parsed
+        .cases
+        .into_iter()
+        .map(|case| {
+            let tags = TAG
+                .find_iter(&case.title)
+                .map(|tag| tag.as_str().to_owned())
+                .collect();
+            TestCase {
+                file: case.file,
+                title: case.title,
+                line: case.line,
+                tags,
+            }
+        })
+        .collect())
 }
 
 pub fn parse(file: &str, text: &str) -> Vec<TestCase> {
@@ -74,7 +164,8 @@ pub fn parse(file: &str, text: &str) -> Vec<TestCase> {
     CALL.find_iter(&code.text)
         .filter_map(|call| {
             let title = text.get(code.literal(call.end() - 1)?)?.to_owned();
-            let line = text[..call.start()].matches('\n').count() + 1;
+            let offset = call.as_str().find("test").unwrap_or(0);
+            let line = text[..call.start() + offset].matches('\n').count() + 1;
             let tags = TAG
                 .find_iter(&title)
                 .map(|tag| tag.as_str().to_owned())
@@ -250,6 +341,24 @@ mod tests {
         assert_eq!(
             files(&repo, &spec).unwrap(),
             ["tests/acceptance/001-good/ac-1.spec.ts"]
+        );
+    }
+
+    #[test]
+    fn wrapped_test_registrations_and_crlf_continuations_are_handled() {
+        let text = concat!(
+            "void test(\"@AC-1 wrapped\", () => {});\r\n",
+            "const other = \"\\\r\n",
+            "test('@AC-2 inside crlf string', () => {});\";\r\n",
+            "for (const row of [1, 2]) { (test(`@AC-3 row ${row}`, () => {})); }\r\n",
+        );
+        let cases = parse("f", text);
+        assert_eq!(
+            cases
+                .iter()
+                .map(|c| (c.line, c.tags.clone()))
+                .collect::<Vec<_>>(),
+            vec![(1, vec!["@AC-1".into()]), (4, vec!["@AC-3".into()])]
         );
     }
 }

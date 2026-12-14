@@ -510,7 +510,7 @@ fn anti_cheat(repo: &Repo, base: &str) -> Result<Entry> {
 }
 
 fn junit_cases(dir: &Path) -> Result<Option<Vec<reports::JunitCase>>> {
-    let files = reports::find(dir, &["xml"]);
+    let files = reports::find(dir, &["xml"])?;
     if files.is_empty() {
         return Ok(None);
     }
@@ -768,7 +768,7 @@ fn static_analysis(
         .map(Problem::evidence)
         .collect();
     let mut warnings = dependencies.len() - errors.len();
-    let files = reports::find(&reports.join("sarif"), &["sarif", "json"]);
+    let files = reports::find(&reports.join("sarif"), &["sarif", "json"])?;
     if files.is_empty() {
         let status = if errors.len() as u64 > max_errors {
             Status::Fail
@@ -841,7 +841,7 @@ fn mutation(
         "{}% of the mutants on changed lines from {} mutants; listed, not gated, below that",
         limits.mutation.score, limits.mutation.minimum_mutants
     );
-    let files = reports::find(&reports.join("mutation"), &["json"]);
+    let files = reports::find(&reports.join("mutation"), &["json"])?;
     if files.is_empty() {
         return Ok(entry.measured(
             missing(state),

@@ -50,6 +50,14 @@ fn is_none(text: &str) -> bool {
     trimmed.is_empty() || trimmed == "none"
 }
 
+fn written_section(verification: &str, index: usize, title: &str) -> Option<String> {
+    let numbered = format!("{}. {title}", index + 1);
+    markdown::section(verification, title)
+        .or_else(|| markdown::section(verification, &numbered))
+        .map(|section| section.body.trim().to_owned())
+        .filter(|body| !body.is_empty())
+}
+
 pub fn render(repo: &Repo, spec: &SpecDir, scorecard: &Scorecard, base: &str) -> Result<String> {
     let titles = sections(&crate::error::read(&repo.path("AGENTS.md"))?)?;
     let doc = SpecDoc::load(repo, spec)?;
@@ -59,26 +67,23 @@ pub fn render(repo: &Repo, spec: &SpecDir, scorecard: &Scorecard, base: &str) ->
         .then(|| crate::error::read(&verification_path))
         .transpose()?
         .unwrap_or_default();
-    let written = |title: &str| {
-        markdown::section(&verification, title)
-            .map(|section| section.body.trim().to_owned())
-            .filter(|body| !body.is_empty())
-    };
+    let written = |index: usize, title: &str| written_section(&verification, index, title);
     let mut out = format!("# Review packet: spec {}\n", spec.name);
     for (index, title) in titles.iter().enumerate() {
         let _ = write!(out, "\n## {}. {title}\n\n", index + 1);
         let body = match index {
-            0 => outcome(&doc, written(title)),
-            1 => evidence(&doc, scorecard, written(title)),
-            2 => written(title).unwrap_or_else(|| {
+            0 => outcome(&doc, written(index, title)),
+            1 => evidence(&doc, scorecard, written(index, title)),
+            2 => written(index, title).unwrap_or_else(|| {
                 format!(
                     "```bash\naperture dev spec check {name}\naperture dev verify spec {name} --packet\n```",
                     name = spec.name
                 )
             }),
-            3 | 4 => written(title).unwrap_or_else(|| "None recorded in verification.md.".to_owned()),
-            5 => not_verified(scorecard, written(title)),
-            6 => where_to_read(repo, base, written(title))?,
+            3 | 4 => written(index, title)
+                .unwrap_or_else(|| "None recorded in verification.md.".to_owned()),
+            5 => not_verified(scorecard, written(index, title)),
+            6 => where_to_read(repo, base, written(index, title))?,
             _ => scorecard_table(scorecard),
         };
         out.push_str(body.trim_end());
@@ -224,5 +229,32 @@ mod tests {
             assert!(is_none(text), "{text:?}");
         }
         assert!(!is_none("The mutation score, because no JSON was written."));
+    }
+
+    #[test]
+    fn written_section_prefers_plain_heading_then_exact_ordinal_only() {
+        let both = "## Unrequested changes\n\nPlain text.\n\n## 4. Unrequested changes\n\nNumbered text.\n";
+        assert_eq!(
+            written_section(both, 3, "Unrequested changes").as_deref(),
+            Some("Plain text.")
+        );
+
+        let numbered = "## 4. Unrequested changes\n\nNumbered text.\n\n## 6. Not verified\n\nDocker skipped.\n";
+        assert_eq!(
+            written_section(numbered, 3, "Unrequested changes").as_deref(),
+            Some("Numbered text.")
+        );
+        assert_eq!(
+            written_section(numbered, 5, "Not verified").as_deref(),
+            Some("Docker skipped.")
+        );
+
+        let wrong_ordinal =
+            "## 5. Unrequested changes\n\nWrong slot.\n\n## 9. Not verified\n\nAlso wrong.\n";
+        assert_eq!(
+            written_section(wrong_ordinal, 3, "Unrequested changes"),
+            None
+        );
+        assert_eq!(written_section(wrong_ordinal, 5, "Not verified"), None);
     }
 }

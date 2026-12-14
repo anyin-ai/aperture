@@ -55,7 +55,52 @@ impl Lock {
         let mut text = serde_json::to_string_pretty(self)
             .map_err(|error| Error::new(format!("cannot write the lock: {error}")))?;
         text.push('\n');
-        crate::error::write(&repo.path(&spec.lock()), &text)
+        let target = repo.path(&spec.lock());
+        let parent = target
+            .parent()
+            .ok_or_else(|| Error::new(format!("invalid lock path: {}", target.display())))?;
+        std::fs::create_dir_all(parent).map_err(|error| Error::io(parent, &error))?;
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let mut temp_path = None;
+        let mut file = None;
+        for attempt in 0u32..1000 {
+            let candidate = parent.join(format!(".acceptance.lock.{pid}.{nanos}.{attempt}.tmp"));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(opened) => {
+                    temp_path = Some(candidate);
+                    file = Some(opened);
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(Error::io(&candidate, &error)),
+            }
+        }
+        let (Some(temp_path), Some(mut file)) = (temp_path, file) else {
+            return Err(Error::new("cannot allocate temporary lock file"));
+        };
+        let write_result = (|| -> std::io::Result<()> {
+            use std::io::Write as _;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        drop(file);
+        if let Err(error) = write_result {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(Error::io(&temp_path, &error));
+        }
+        if let Err(error) = std::fs::rename(&temp_path, &target) {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(Error::io(&target, &error));
+        }
+        Ok(())
     }
 }
 

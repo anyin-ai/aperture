@@ -165,12 +165,10 @@ pub fn changed_paths(root: &Path, sha: &str) -> Result<Vec<String>> {
 }
 
 pub fn diff_paths(root: &Path, base: &str) -> Result<Vec<String>> {
-    Ok(
-        run(root, &["diff", "--name-only", "--no-renames", base, "HEAD"])?
-            .lines()
-            .map(str::to_owned)
-            .collect(),
-    )
+    Ok(nul_paths(&run(
+        root,
+        &["diff", "--name-only", "--no-renames", "-z", base, "HEAD"],
+    )?))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,39 +180,144 @@ pub struct DiffLine {
 }
 
 pub fn diff_lines(root: &Path, base: &str) -> Result<Vec<DiffLine>> {
-    let diff = run(
-        root,
-        &[
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-renames",
-            "-U0",
-            base,
-            "HEAD",
-        ],
-    )?;
-    Ok(parse_diff(&diff))
+    let mut lines = Vec::new();
+    for path in diff_paths(root, base)? {
+        let patch = run(
+            root,
+            &[
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-renames",
+                "-U0",
+                base,
+                "HEAD",
+                "--",
+                &path,
+            ],
+        )?;
+        parse_file_diff(&path, &patch, &mut lines);
+    }
+    Ok(lines)
+}
+
+fn parse_file_diff(path: &str, patch: &str, lines: &mut Vec<DiffLine>) {
+    let mut in_hunk = false;
+    let mut old_line = 0;
+    let mut new_line = 0;
+    for line in patch.lines() {
+        if let Some(header) = line.strip_prefix("@@ ") {
+            let mut parts = header.split_whitespace();
+            old_line = hunk_start(parts.next().unwrap_or_default());
+            new_line = hunk_start(parts.next().unwrap_or_default());
+            in_hunk = true;
+        } else if !in_hunk {
+            continue;
+        } else if line.starts_with("diff --git ") {
+            in_hunk = false;
+        } else if let Some(text) = line.strip_prefix('+') {
+            lines.push(DiffLine {
+                path: path.to_owned(),
+                line: new_line,
+                text: text.to_owned(),
+                added: true,
+            });
+            new_line += 1;
+        } else if let Some(text) = line.strip_prefix('-') {
+            lines.push(DiffLine {
+                path: path.to_owned(),
+                line: old_line,
+                text: text.to_owned(),
+                added: false,
+            });
+            old_line += 1;
+        }
+    }
+}
+
+fn unquote_git_path(raw: &str) -> String {
+    let Some(inner) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return raw.to_owned();
+    };
+    let bytes = inner.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'n' => {
+                    out.push(b'\n');
+                    i += 2;
+                }
+                b'r' => {
+                    out.push(b'\r');
+                    i += 2;
+                }
+                b't' => {
+                    out.push(b'\t');
+                    i += 2;
+                }
+                b'"' => {
+                    out.push(b'"');
+                    i += 2;
+                }
+                b'\\' => {
+                    out.push(b'\\');
+                    i += 2;
+                }
+                b'0'..=b'3' if i + 3 < bytes.len() => {
+                    if let Ok(octal) = std::str::from_utf8(&bytes[i + 1..i + 4])
+                        && let Ok(val) = u8::from_str_radix(octal, 8)
+                    {
+                        out.push(val);
+                        i += 4;
+                        continue;
+                    }
+                    out.push(bytes[i + 1]);
+                    i += 2;
+                }
+                other => {
+                    out.push(other);
+                    i += 2;
+                }
+            }
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_owned())
 }
 
 pub fn parse_diff(diff: &str) -> Vec<DiffLine> {
     let mut lines = Vec::new();
     let mut path = String::new();
+    let mut in_hunk = false;
     let mut old_line = 0;
     let mut new_line = 0;
     for line in diff.lines() {
-        if let Some(target) = line.strip_prefix("+++ ") {
-            if let Some(target) = target.strip_prefix("b/") {
+        if line.starts_with("diff --git ") {
+            path.clear();
+            in_hunk = false;
+        } else if !in_hunk && let Some(target) = line.strip_prefix("+++ ") {
+            let unquoted = unquote_git_path(target);
+            if let Some(target) = unquoted.strip_prefix("b/") {
                 target.clone_into(&mut path);
             }
-        } else if line.starts_with("--- ") {
-            if let Some(source) = line.strip_prefix("--- a/") {
-                path = source.to_owned();
+        } else if !in_hunk && let Some(source) = line.strip_prefix("--- ") {
+            let unquoted = unquote_git_path(source);
+            if let Some(source) = unquoted.strip_prefix("a/") {
+                source.clone_into(&mut path);
             }
         } else if let Some(header) = line.strip_prefix("@@ ") {
             let mut parts = header.split_whitespace();
             old_line = hunk_start(parts.next().unwrap_or_default());
             new_line = hunk_start(parts.next().unwrap_or_default());
+            in_hunk = true;
+        } else if !in_hunk {
+            continue;
         } else if let Some(text) = line.strip_prefix('+') {
             lines.push(DiffLine {
                 path: path.clone(),
@@ -359,5 +462,52 @@ mod tests {
         let error = changed_paths(root, &octopus).unwrap_err().to_string();
         assert!(error.contains("3 parents"), "{error}");
         assert!(changed_paths(root, "0000000000000000000000000000000000000000").is_err());
+    }
+
+    #[test]
+    fn diff_paths_and_lines_preserve_special_filenames_across_consecutive_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git_in(root, &["init", "--quiet", "--initial-branch=main"]);
+        write_file(root, "base.ts", "export const a = 1;\n");
+        git_in(root, &["add", "--all"]);
+        git_in(root, &["commit", "--quiet", "-m", "base"]);
+        let base = git_in(root, &["rev-parse", "HEAD"]);
+
+        let special_files = [
+            ("src/café.ts", "export const cafe = 1;\n"),
+            ("src/tab\t\"quote\".ts", "export const q = 2;\n"),
+            ("src/line1\nline2.ts", "export const nl = 3;\n"),
+            ("src/plain.ts", "export const plain = 4;\n"),
+        ];
+        for (rel, body) in special_files {
+            write_file(root, rel, body);
+        }
+        git_in(root, &["add", "--all"]);
+        git_in(root, &["commit", "--quiet", "-m", "special files"]);
+
+        let paths = diff_paths(root, &base).unwrap();
+        for (rel, _) in special_files {
+            assert!(
+                paths.iter().any(|p| p == rel),
+                "missing {rel:?} in {paths:?}"
+            );
+        }
+        let lines = diff_lines(root, &base).unwrap();
+        for (rel, body) in special_files {
+            assert!(
+                lines.iter().any(|line| line.path == rel
+                    && line.added
+                    && line.line == 1
+                    && line.text == body.trim_end()),
+                "missing diff line for {rel:?} in {lines:?}"
+            );
+        }
+
+        let quoted_diff = "diff --git \"a/caf\\303\\251.ts\" \"b/caf\\303\\251.ts\"\n--- /dev/null\n+++ \"b/caf\\303\\251.ts\"\n@@ -0,0 +1 @@\n+hello\n";
+        let parsed = parse_diff(quoted_diff);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].path, "café.ts");
+        assert_eq!(parsed[0].text, "hello");
     }
 }

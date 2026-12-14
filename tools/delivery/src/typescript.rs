@@ -140,7 +140,13 @@ impl Scanner<'_> {
         self.regex_allowed = false;
         while let Some(byte) = self.at(index) {
             match byte {
-                b'\\' => index += 2,
+                b'\\' => {
+                    if self.at(index + 1) == Some(b'\r') && self.at(index + 2) == Some(b'\n') {
+                        index += 3;
+                    } else {
+                        index += 2;
+                    }
+                }
                 b'\n' => break,
                 _ if byte == quote => {
                     self.blank(open + 1..index);

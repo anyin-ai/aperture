@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
@@ -539,6 +540,111 @@ pub fn differences(committed: &Lock, proven: &Lock) -> Vec<String> {
     fields
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InputSnapshot {
+    runner: String,
+    harness: BTreeMap<String, String>,
+    support: BTreeMap<String, String>,
+    tests: BTreeMap<String, String>,
+    retires: BTreeMap<String, String>,
+}
+
+impl InputSnapshot {
+    fn capture(repo: &Repo, doc: &SpecDoc) -> Result<Self> {
+        let runner = lock::runner_version(repo)?;
+        let harness = lock::harness(repo)?;
+        let support = lock::support(repo, &doc.dir)?;
+        let mut tests = BTreeMap::new();
+        for file in acceptance::files(repo, &doc.dir)? {
+            tests.insert(file.clone(), lock::sha256(&repo.path(&file))?);
+        }
+        let mut retires = BTreeMap::new();
+        for entry in &doc.supersedes {
+            if let Ok(target) = repo.resolve(&entry.spec) {
+                for file in acceptance::files(repo, &target)? {
+                    retires.insert(file.clone(), lock::sha256(&repo.path(&file))?);
+                }
+            }
+        }
+        Ok(Self {
+            runner,
+            harness,
+            support,
+            tests,
+            retires,
+        })
+    }
+
+    fn drift(&self, after: &Self) -> Vec<String> {
+        let mut changes = Vec::new();
+        if self.runner != after.runner {
+            changes.push(format!("runner ({:?} -> {:?})", self.runner, after.runner));
+        }
+        for (label, before, now) in [
+            ("test", &self.tests, &after.tests),
+            ("harness", &self.harness, &after.harness),
+            ("support", &self.support, &after.support),
+            ("retired test", &self.retires, &after.retires),
+        ] {
+            let keys: BTreeSet<&String> = before.keys().chain(now.keys()).collect();
+            for key in keys {
+                if before.get(key) != now.get(key) {
+                    changes.push(format!("{label} {key}"));
+                }
+            }
+        }
+        changes
+    }
+}
+
+fn outcome_matches_case(outcome: &Outcome, case: &acceptance::TestCase) -> bool {
+    if outcome.file != case.file {
+        return false;
+    }
+    if case.title.contains("${") {
+        !case.tags.is_empty()
+            && case
+                .tags
+                .iter()
+                .all(|tag| markdown::contains_exact(&outcome.title, tag))
+    } else {
+        outcome.title == case.title
+    }
+}
+
+pub fn cross_check_outcomes(cases: &[acceptance::TestCase], outcomes: &[Outcome]) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for case in cases {
+        if !outcomes
+            .iter()
+            .any(|outcome| outcome_matches_case(outcome, case))
+        {
+            findings.push(
+                Finding::new(
+                    RED,
+                    format!("{}: test {:?} did not run", case.file, case.title),
+                )
+                .at(&case.file),
+            );
+        }
+    }
+    for outcome in outcomes {
+        if !cases.iter().any(|case| outcome_matches_case(outcome, case)) {
+            findings.push(
+                Finding::new(
+                    RED,
+                    format!(
+                        "{}: reported test {:?} was not discovered by scenario-trace",
+                        outcome.file, outcome.title
+                    ),
+                )
+                .at(&outcome.file),
+            );
+        }
+    }
+    findings
+}
+
 pub fn lock(
     repo: &Repo,
     spec: &SpecDir,
@@ -573,6 +679,7 @@ pub fn lock(
     };
     let checker = Checker::new(repo)?;
     let doc = SpecDoc::load(repo, spec)?;
+    let snapshot_before = InputSnapshot::capture(repo, &doc)?;
     let cases = acceptance::cases(repo, spec)?;
     let mut findings = checker.structure(&doc)?;
     findings.extend(checker.glossary(&doc));
@@ -622,19 +729,20 @@ pub fn lock(
     }
     let outcomes = evaluate(&report, &doc.what_enters());
     findings.extend(outcomes.iter().filter_map(Outcome::finding));
-    for case in &cases {
-        if !outcomes
-            .iter()
-            .any(|outcome| outcome.file == case.file && outcome.title == case.title)
-        {
-            findings.push(
-                Finding::new(
-                    RED,
-                    format!("{}: test {:?} did not run", case.file, case.title),
-                )
-                .at(&case.file),
-            );
-        }
+    findings.extend(cross_check_outcomes(&cases, &outcomes));
+    let snapshot_after = InputSnapshot::capture(repo, &doc)?;
+    let drift = snapshot_before.drift(&snapshot_after);
+    if !drift.is_empty() {
+        findings.push(
+            Finding::new(
+                RED,
+                format!(
+                    "acceptance inputs changed during RED proof ({}); re-run `aperture dev spec lock`",
+                    drift.join(", ")
+                ),
+            )
+            .at(spec.lock()),
+        );
     }
     if !findings.is_empty() {
         return Ok(LockResult {
@@ -644,7 +752,7 @@ pub fn lock(
             product: described,
         });
     }
-    let built = build(repo, &doc, &cases, base)?;
+    let built = build(repo, &doc, &cases, base, snapshot_before)?;
     if check_only {
         match Lock::load(repo, spec)? {
             None => findings.push(
@@ -681,13 +789,25 @@ pub fn lock(
     })
 }
 
-fn build(repo: &Repo, doc: &SpecDoc, cases: &[acceptance::TestCase], base: String) -> Result<Lock> {
+fn build(
+    repo: &Repo,
+    doc: &SpecDoc,
+    cases: &[acceptance::TestCase],
+    base: String,
+    snapshot: InputSnapshot,
+) -> Result<Lock> {
     let mut tests = Vec::new();
     for case in cases {
+        let sha256 = snapshot.tests.get(&case.file).cloned().ok_or_else(|| {
+            Error::new(format!(
+                "{} was missing from the pre-run snapshot",
+                case.file
+            ))
+        })?;
         tests.push(LockedTest {
             file: case.file.clone(),
             scenario: case.tags.first().cloned().unwrap_or_default(),
-            sha256: lock::sha256(&repo.path(&case.file))?,
+            sha256,
         });
     }
     let mut retires = Vec::new();
@@ -703,10 +823,20 @@ fn build(repo: &Repo, doc: &SpecDoc, cases: &[acceptance::TestCase], base: Strin
                     entry.key()
                 ))
             })?;
+        let sha256 = snapshot
+            .retires
+            .get(&retired.file)
+            .cloned()
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "{} was missing from the pre-run snapshot",
+                    retired.file
+                ))
+            })?;
         retires.push(Retired {
             scenario: format!("{} {}", target.slug, entry.tag),
             file: retired.file.clone(),
-            sha256: lock::sha256(&repo.path(&retired.file))?,
+            sha256,
             replacement: entry.replaced_by.as_ref().and_then(|tag| {
                 cases
                     .iter()
@@ -719,11 +849,11 @@ fn build(repo: &Repo, doc: &SpecDoc, cases: &[acceptance::TestCase], base: Strin
         version: 1,
         spec: doc.dir.name.clone(),
         base,
-        runner: lock::runner_version(repo)?,
-        harness: lock::harness(repo)?,
+        runner: snapshot.runner,
+        harness: snapshot.harness,
         tests,
         retires,
-        support: lock::support(repo, &doc.dir)?,
+        support: snapshot.support,
     })
 }
 
@@ -1225,5 +1355,76 @@ mod tests {
 
         let missing_err = lock(&repo, &sign_in, None, false).unwrap_err().to_string();
         assert!(missing_err.contains("--product"), "{missing_err}");
+    }
+
+    #[test]
+    fn cross_check_outcomes_checks_both_directions_and_preserves_outline_rows() {
+        let cases = vec![
+            acceptance::TestCase {
+                file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
+                title: "@AC-1 outline ${row}".into(),
+                line: 2,
+                tags: vec!["@AC-1".into()],
+            },
+            acceptance::TestCase {
+                file: "tests/acceptance/001-good/ac-2.spec.ts".into(),
+                title: "@AC-2 plain".into(),
+                line: 2,
+                tags: vec!["@AC-2".into()],
+            },
+        ];
+        let outcomes = vec![
+            Outcome {
+                file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
+                title: "@AC-1 outline row-a".into(),
+                verdict: Verdict::Red,
+            },
+            Outcome {
+                file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
+                title: "@AC-1 outline row-b".into(),
+                verdict: Verdict::Red,
+            },
+            Outcome {
+                file: "tests/acceptance/001-good/ac-2.spec.ts".into(),
+                title: "@AC-2 plain".into(),
+                verdict: Verdict::Red,
+            },
+        ];
+        assert!(cross_check_outcomes(&cases, &outcomes).is_empty());
+
+        let mut with_extra = outcomes;
+        with_extra.push(Outcome {
+            file: "tests/acceptance/001-good/ac-2.spec.ts".into(),
+            title: "@AC-9 undiscovered".into(),
+            verdict: Verdict::Red,
+        });
+        let findings = cross_check_outcomes(&cases, &with_extra);
+        assert_eq!(findings.len(), 1);
+        assert!(
+            findings[0].message.contains("was not discovered"),
+            "{}",
+            findings[0]
+        );
+    }
+
+    #[test]
+    fn snapshot_drift_detects_runner_and_file_changes() {
+        let before = InputSnapshot {
+            runner: "@playwright/test 1.65.2".into(),
+            harness: [("tests/acceptance/_harness/steps.ts".into(), "h1".into())].into(),
+            support: BTreeMap::new(),
+            tests: [("tests/acceptance/007-red/ac-1.spec.ts".into(), "t1".into())].into(),
+            retires: BTreeMap::new(),
+        };
+        assert!(before.drift(&before).is_empty());
+        let mut after = before.clone();
+        after.runner = "@playwright/test 1.66.0".into();
+        after
+            .tests
+            .insert("tests/acceptance/007-red/ac-1.spec.ts".into(), "t2".into());
+        let drift = before.drift(&after);
+        assert_eq!(drift.len(), 2, "{drift:?}");
+        assert!(drift[0].contains("runner"));
+        assert!(drift[1].contains("ac-1.spec.ts"));
     }
 }
