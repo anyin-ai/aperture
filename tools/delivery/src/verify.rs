@@ -1519,9 +1519,10 @@ fn static_analysis(
     let files = match reports::find(&reports.join("sarif"), &["sarif", "json"]) {
         Ok(files) => files,
         Err(error) => {
+            errors.push(error.to_string());
             return Ok(entry
                 .measured(Status::Fail, "unreadable SARIF report", threshold)
-                .with_evidence(vec![error.to_string()]));
+                .with_evidence(errors));
         }
     };
     if files.is_empty() {
@@ -1548,9 +1549,10 @@ fn static_analysis(
         let results = match reports::sarif(file) {
             Ok(results) => results,
             Err(error) => {
+                errors.push(error.to_string());
                 return Ok(entry
                     .measured(Status::Fail, "unreadable SARIF report", threshold)
-                    .with_evidence(vec![error.to_string()]));
+                    .with_evidence(errors));
             }
         };
         for result in results {
@@ -3410,9 +3412,23 @@ mod tests {
         std::fs::create_dir_all(&sarif_dir).unwrap();
         let bad_sarif = sarif_dir.join("broken.sarif");
         std::fs::write(&bad_sarif, "{not json").unwrap();
-        let sarif_entry = static_analysis(root, 0, State::Delivered, &[]).unwrap();
+        let dep_error = Problem {
+            level: Level::Error,
+            rule: "banned-dependency",
+            location: "Cargo.toml".into(),
+            message: "banned crate".into(),
+        };
+        let sarif_entry = static_analysis(root, 0, State::Delivered, &[dep_error]).unwrap();
         assert_eq!(sarif_entry.status, Status::Fail);
         assert_eq!(sarif_entry.route, Route::Impl);
+        assert!(
+            sarif_entry
+                .evidence
+                .iter()
+                .any(|line| line.contains("banned-dependency")),
+            "{:?}",
+            sarif_entry.evidence
+        );
         assert!(
             sarif_entry
                 .evidence
