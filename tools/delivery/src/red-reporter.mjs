@@ -213,9 +213,23 @@ function unwrapWhenCall(expr) {
   return null;
 }
 
-function resolveWhenBinding(sourceFile, testCallback, expectCall, rootName) {
-  const expectStart = expectCall.getStart(sourceFile);
-  let current = expectCall;
+function extractAliasRootIdentifier(expr) {
+  let current = unwrapExpr(expr);
+  while (current && (ts.isPropertyAccessExpression(current) || isStaticElementAccess(current))) {
+    current = unwrapExpr(current.expression);
+  }
+  return current && ts.isIdentifier(current) ? current.text : null;
+}
+
+function resolveWhenBinding(
+  sourceFile,
+  testCallback,
+  anchorNode,
+  rootName,
+  visitedDecls = new Set(),
+) {
+  const anchorStart = anchorNode.getStart(sourceFile);
+  let current = anchorNode;
   while (current) {
     if (ts.isFunctionLike(current)) {
       for (const param of current.parameters ?? []) {
@@ -232,9 +246,28 @@ function resolveWhenBinding(sourceFile, testCallback, expectCall, rootName) {
       return null;
     }
     if (ts.isBlock(current)) {
+      let matchedDecl = null;
+      let matchedIsConst = false;
       for (let i = current.statements.length - 1; i >= 0; i -= 1) {
         const stmt = current.statements[i];
-        if (stmt.getEnd() > expectStart) {
+        if (stmt.getStart(sourceFile) > anchorStart) {
+          if (ts.isVariableStatement(stmt)) {
+            const isBlockScoped =
+              (stmt.declarationList.flags & (ts.NodeFlags.Const | ts.NodeFlags.Let)) !== 0;
+            if (
+              isBlockScoped &&
+              stmt.declarationList.declarations.some((decl) =>
+                bindingDeclaresName(decl.name, rootName),
+              )
+            ) {
+              return null;
+            }
+          } else if (
+            (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) &&
+            stmt.name?.text === rootName
+          ) {
+            return null;
+          }
           continue;
         }
         if (ts.isVariableStatement(stmt)) {
@@ -242,17 +275,16 @@ function resolveWhenBinding(sourceFile, testCallback, expectCall, rootName) {
           for (let j = stmt.declarationList.declarations.length - 1; j >= 0; j -= 1) {
             const decl = stmt.declarationList.declarations[j];
             if (bindingDeclaresName(decl.name, rootName)) {
-              if (!isConst || !decl.initializer) {
+              if (decl.getEnd() > anchorStart) {
                 return null;
               }
-              if (
-                !ts.isIdentifier(decl.name) &&
-                !isSimpleObjectDestructuringMatch(decl.name, rootName)
-              ) {
-                return null;
-              }
-              return unwrapWhenCall(decl.initializer);
+              matchedDecl = decl;
+              matchedIsConst = isConst;
+              break;
             }
+          }
+          if (matchedDecl) {
+            break;
           }
         } else if (
           (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) &&
@@ -260,6 +292,33 @@ function resolveWhenBinding(sourceFile, testCallback, expectCall, rootName) {
         ) {
           return null;
         }
+      }
+      if (matchedDecl) {
+        if (!matchedIsConst || !matchedDecl.initializer || visitedDecls.has(matchedDecl)) {
+          return null;
+        }
+        if (
+          !ts.isIdentifier(matchedDecl.name) &&
+          !isSimpleObjectDestructuringMatch(matchedDecl.name, rootName)
+        ) {
+          return null;
+        }
+        const directWhen = unwrapWhenCall(matchedDecl.initializer);
+        if (directWhen) {
+          return directWhen;
+        }
+        const aliasRoot = extractAliasRootIdentifier(matchedDecl.initializer);
+        if (!aliasRoot) {
+          return null;
+        }
+        visitedDecls.add(matchedDecl);
+        return resolveWhenBinding(
+          sourceFile,
+          testCallback,
+          matchedDecl.initializer,
+          aliasRoot,
+          visitedDecls,
+        );
       }
     }
     if (current === testCallback) {
