@@ -288,6 +288,16 @@ function resolveBindingObservesWhen(
     ) {
       return false;
     }
+    if (
+      (ts.isForStatement(current) ||
+        ts.isForOfStatement(current) ||
+        ts.isForInStatement(current)) &&
+      current.initializer &&
+      ts.isVariableDeclarationList(current.initializer) &&
+      current.initializer.declarations.some((decl) => bindingDeclaresName(decl.name, rootName))
+    ) {
+      return false;
+    }
     if (ts.isBlock(current)) {
       let matchedDecl = null;
       let matchedIsConst = false;

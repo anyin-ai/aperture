@@ -67,17 +67,21 @@ struct SuiteCounts {
     tag: String,
     declared_failures: usize,
     declared_errors: usize,
-    failed_cases: usize,
+    failure_cases: usize,
+    error_cases: usize,
 }
 
 fn validate_suite_counts(counts: &SuiteCounts) -> std::result::Result<(), String> {
-    let declared = counts
-        .declared_failures
-        .saturating_add(counts.declared_errors);
-    if counts.failed_cases < declared {
+    if counts.failure_cases < counts.declared_failures {
         return Err(format!(
-            "JUnit <{}> declares {} failure(s) and {} error(s), but only {} failed testcase(s) were parsed",
-            counts.tag, counts.declared_failures, counts.declared_errors, counts.failed_cases
+            "JUnit <{}> declares {} failure(s), but only {} testcase(s) with <failure> were parsed",
+            counts.tag, counts.declared_failures, counts.failure_cases
+        ));
+    }
+    if counts.error_cases < counts.declared_errors {
+        return Err(format!(
+            "JUnit <{}> declares {} error(s), but only {} testcase(s) with <error> were parsed",
+            counts.tag, counts.declared_errors, counts.error_cases
         ));
     }
     Ok(())
@@ -94,6 +98,8 @@ pub fn parse_junit(xml: &str) -> std::result::Result<Vec<JunitCase>, String> {
     let mut reader = Reader::from_str(trimmed);
     let mut cases = Vec::new();
     let mut current: Option<JunitCase> = None;
+    let mut current_has_failure = false;
+    let mut current_has_error = false;
     let mut stack: Vec<String> = Vec::new();
     let mut suite_stack: Vec<SuiteCounts> = Vec::new();
     let mut saw_root = false;
@@ -115,18 +121,24 @@ pub fn parse_junit(xml: &str) -> std::result::Result<Vec<JunitCase>, String> {
                 if tag == "testcase"
                     && let Some(case) = current.take()
                 {
-                    if matches!(case.result, CaseResult::Failed(_))
-                        && let Some(suite) = suite_stack.last_mut()
-                    {
-                        suite.failed_cases += 1;
+                    if let Some(suite) = suite_stack.last_mut() {
+                        if current_has_failure {
+                            suite.failure_cases += 1;
+                        }
+                        if current_has_error {
+                            suite.error_cases += 1;
+                        }
                     }
+                    current_has_failure = false;
+                    current_has_error = false;
                     cases.push(case);
                 } else if matches!(tag, "testsuites" | "testsuite")
                     && let Some(counts) = suite_stack.pop()
                 {
                     validate_suite_counts(&counts)?;
                     if let Some(parent) = suite_stack.last_mut() {
-                        parent.failed_cases += counts.failed_cases;
+                        parent.failure_cases += counts.failure_cases;
+                        parent.error_cases += counts.error_cases;
                     }
                 }
                 (None, false)
@@ -195,7 +207,8 @@ pub fn parse_junit(xml: &str) -> std::result::Result<Vec<JunitCase>, String> {
                     tag: tag.to_owned(),
                     declared_failures: parse_count("failures")?,
                     declared_errors: parse_count("errors")?,
-                    failed_cases: 0,
+                    failure_cases: 0,
+                    error_cases: 0,
                 };
                 if empty {
                     validate_suite_counts(&counts)?;
@@ -221,11 +234,20 @@ pub fn parse_junit(xml: &str) -> std::result::Result<Vec<JunitCase>, String> {
                 if empty {
                     cases.push(case);
                 } else {
+                    current_has_failure = false;
+                    current_has_error = false;
                     current = Some(case);
                 }
             }
-            "failure" | "error" => {
+            "failure" => {
                 if let Some(case) = current.as_mut() {
+                    current_has_failure = true;
+                    case.result = CaseResult::Failed(attribute("message"));
+                }
+            }
+            "error" => {
+                if let Some(case) = current.as_mut() {
+                    current_has_error = true;
                     case.result = CaseResult::Failed(attribute("message"));
                 }
             }
@@ -476,34 +498,39 @@ fn resolve_sarif_rule<'a>(
     rule_id: &str,
     context: &str,
 ) -> std::result::Result<(SarifComponent, Option<ResolvedSarifRule<'a>>), String> {
-    if let Some(rule_ref_val) = result.get("rule") {
+    let (component, rules) = if let Some(rule_ref_val) = result.get("rule") {
         let rule_ref = rule_ref_val
             .as_object()
             .ok_or_else(|| format!("{context}.rule must be an object"))?;
-        let (component, resolved) = resolve_descriptor_ref(
-            rule_ref,
-            driver,
-            driver_rules,
-            extensions,
-            &format!("{context}.rule"),
-        )?;
+        let rule_ctx = format!("{context}.rule");
+        let (component, resolved) =
+            resolve_descriptor_ref(rule_ref, driver, driver_rules, extensions, &rule_ctx)?;
         if resolved.is_some() {
             return Ok((component, resolved));
         }
-    }
+        resolve_sarif_component(
+            rule_ref.get("toolComponent"),
+            driver,
+            driver_rules,
+            extensions,
+            &rule_ctx,
+        )?
+    } else {
+        (SarifComponent::Driver, driver_rules)
+    };
     if let Some(idx_val) = result.get("ruleIndex") {
         let idx = idx_val
             .as_i64()
             .ok_or_else(|| format!("{context}.ruleIndex must be an integer"))?;
         if idx >= 0 {
             let index = idx as usize;
-            let rule = driver_rules
+            let rule = rules
                 .get(index)
                 .ok_or_else(|| format!("{context}.ruleIndex {index} is out of bounds"))?;
             return Ok((
-                SarifComponent::Driver,
+                component,
                 Some(ResolvedSarifRule {
-                    component: SarifComponent::Driver,
+                    component,
                     index,
                     rule,
                 }),
@@ -512,11 +539,11 @@ fn resolve_sarif_rule<'a>(
     }
     if !rule_id.is_empty() {
         return Ok((
-            SarifComponent::Driver,
-            find_unique_rule(SarifComponent::Driver, driver_rules, "id", rule_id, context)?,
+            component,
+            find_unique_rule(component, rules, "id", rule_id, context)?,
         ));
     }
-    Ok((SarifComponent::Driver, None))
+    Ok((component, None))
 }
 
 fn parse_invocation_overrides<'a>(
@@ -1120,9 +1147,12 @@ mod tests {
         for bad in [
             r#"<testsuite name="s" errors="1"><testcase name="ok"/></testsuite>"#,
             r#"<testsuite name="s" failures="1"><testcase name="ok"/></testsuite>"#,
+            r#"<testsuite name="s" errors="1"><testcase name="a"><failure message="x"/></testcase></testsuite>"#,
+            r#"<testsuite name="s" failures="1"><testcase name="a"><error message="x"/></testcase></testsuite>"#,
             r#"<testsuite name="s" failures="1" errors="1"><testcase name="a"><failure message="x"/></testcase></testsuite>"#,
             r#"<testsuite name="s" errors="1"/>"#,
             r#"<testsuites errors="1"><testsuite name="s"><testcase name="ok"/></testsuite></testsuites>"#,
+            r#"<testsuites errors="1"><testsuite name="s" failures="1"><testcase name="a"><failure message="x"/></testcase></testsuite></testsuites>"#,
             r#"<testsuite name="s" errors="abc"><testcase name="ok"/></testsuite>"#,
             r#"<testsuite name="s" failures="-1"><testcase name="ok"/></testsuite>"#,
         ] {
@@ -1285,10 +1315,20 @@ mod tests {
             r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint","rules":[{"id":"r0","defaultConfiguration":{"level":"error"}}]}},"results":[{"rule":{"index":1},"message":{"text":"stale"}}]}]}"#,
             r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint"},"extensions":[{"name":"ext","rules":[{"id":"e0","defaultConfiguration":{"level":"error"}}]}]},"results":[{"rule":{"index":0,"toolComponent":{"index":1}},"message":{"text":"stale ext"}}]}]}"#,
             r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint"},"extensions":[{"name":"ext","rules":[{"id":"e0","defaultConfiguration":{"level":"error"}}]}]},"results":[{"rule":{"index":1,"toolComponent":{"index":0}},"message":{"text":"stale ext rule"}}]}]}"#,
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint","rules":[{"id":"r0","defaultConfiguration":{"level":"warning"}},{"id":"r1","defaultConfiguration":{"level":"warning"}}]},"extensions":[{"name":"ext","rules":[{"id":"e0","defaultConfiguration":{"level":"error"}}]}]},"results":[{"ruleIndex":1,"rule":{"toolComponent":{"index":0}},"message":{"text":"oob inherited ext rule"}}]}]}"#,
         ] {
             let v: Value = serde_json::from_str(bad).unwrap();
             assert!(parse_sarif(&v).is_err(), "expected error for {bad}");
         }
+
+        let inherited_ext: Value = serde_json::from_str(
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint"},"extensions":[{"name":"ext","rules":[{"id":"e0","defaultConfiguration":{"level":"error"}}]}]},"results":[{"ruleIndex":0,"rule":{"toolComponent":{"index":0}},"message":{"text":"inherited ext rule"}}]}]}"#,
+        )
+        .unwrap();
+        let parsed_ext = parse_sarif(&inherited_ext).unwrap();
+        assert_eq!(parsed_ext.len(), 1);
+        assert_eq!(parsed_ext[0].level, "error");
+        assert_eq!(parsed_ext[0].rule, "e0");
 
         let valid: Value = serde_json::from_str(
             r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint","rules":[{"id":"r0","defaultConfiguration":{"level":"error"}}]},"extensions":[{"name":"ext","rules":[{"id":"e0","defaultConfiguration":{"level":"error"}}]}]},"results":[

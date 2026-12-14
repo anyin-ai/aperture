@@ -857,31 +857,43 @@ impl ProofCompose {
             .env("ACCEPTANCE_EDGE_PORT", &port);
     }
 
-    fn cleanup(&self) {
-        let Ok(ps) = Command::new("docker")
-            .args([
-                "ps",
-                "-a",
-                "-q",
-                "--filter",
-                &format!("label=com.docker.compose.project={}", self.project),
-            ])
-            .output()
-        else {
-            return;
-        };
-        if !ps.status.success() || String::from_utf8_lossy(&ps.stdout).trim().is_empty() {
+    fn has_labeled_resources(&self, docker: &Path) -> bool {
+        let filter = format!("label=com.docker.compose.project={}", self.project);
+        for args in [
+            &["ps", "-a", "-q", "--filter", filter.as_str()][..],
+            &["network", "ls", "-q", "--filter", filter.as_str()][..],
+            &["volume", "ls", "-q", "--filter", filter.as_str()][..],
+        ] {
+            let Ok(output) = Command::new(docker).args(args).output() else {
+                return false;
+            };
+            if output.status.success() && !String::from_utf8_lossy(&output.stdout).trim().is_empty()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn cleanup_with(&self, docker: &Path) {
+        if !self.project.starts_with("aperture-red-") || !self.has_labeled_resources(docker) {
             return;
         }
-        let mut down = Command::new("docker");
+        let mut down = Command::new(docker);
         down.arg("compose");
         if let Some(compose_file) = &self.compose_file
             && compose_file.is_file()
         {
             down.arg("-f").arg(compose_file);
         }
-        down.args(["-p", &self.project, "down", "--volumes", "--remove-orphans"]);
+        down.args(["-p", &self.project, "down", "--volumes", "--remove-orphans"])
+            .env("COMPOSE_PROJECT_NAME", &self.project)
+            .env("APERTURE_EDGE_PORT", self.edge_port.to_string());
         let _ = down.status();
+    }
+
+    fn cleanup(&self) {
+        self.cleanup_with(Path::new("docker"));
     }
 }
 
@@ -1741,7 +1753,12 @@ fn check_execution_hashes(
     findings
 }
 
-fn select_product_base(repo: &Repo, spec: &SpecDir, trusted_base: &str) -> Result<String> {
+fn select_product_base(
+    repo: &Repo,
+    spec: &SpecDir,
+    trusted_base: &str,
+    check_only: bool,
+) -> Result<String> {
     let Some(base_lock_text) = git::show_file(&repo.root, trusted_base, &spec.lock())? else {
         return Ok(trusted_base.to_owned());
     };
@@ -1776,15 +1793,24 @@ fn select_product_base(repo: &Repo, spec: &SpecDir, trusted_base: &str) -> Resul
             short_sha(&base_lock.base)
         )));
     }
-    if let Some(candidate) = Lock::load(repo, spec)?
-        && candidate.base != base_lock.base
-    {
-        return Err(Error::new(format!(
-            "{} shifted base from trusted {} to {}; existing delivered locks must keep their pre-feature base",
-            spec.lock(),
-            short_sha(&base_lock.base),
-            short_sha(&candidate.base)
-        )));
+    let local_path = repo.path(&spec.lock());
+    if local_path.is_file() {
+        let text = crate::error::read(&local_path)?;
+        match serde_json::from_str::<Lock>(&text) {
+            Ok(candidate) if candidate.base != base_lock.base => {
+                return Err(Error::new(format!(
+                    "{} shifted base from trusted {} to {}; existing delivered locks must keep their pre-feature base",
+                    spec.lock(),
+                    short_sha(&base_lock.base),
+                    short_sha(&candidate.base)
+                )));
+            }
+            Ok(_) => {}
+            Err(error) if check_only => {
+                return Err(Error::new(format!("{}: {error}", spec.lock())));
+            }
+            Err(_) => {}
+        }
     }
     Ok(base_lock.base)
 }
@@ -1896,7 +1922,7 @@ pub fn lock(
                 "no explicit --base and neither origin/main nor main exists; pass --base <ref>",
             )
         })?;
-        let product_base = select_product_base(repo, spec, &trusted_base)?;
+        let product_base = select_product_base(repo, spec, &trusted_base, check_only)?;
         let product = Product::at(repo, &product_base)?;
         let described = Some(product.description(&product_base));
         let report = run_with_cwd(
@@ -3213,12 +3239,43 @@ mod tests {
         let repo = Repo::new(root.to_path_buf(), None);
         let first_lock_spec = SpecDir::parse("003-new").unwrap();
         assert_eq!(
-            select_product_base(&repo, &first_lock_spec, &delivered_base).unwrap(),
+            select_product_base(&repo, &first_lock_spec, &delivered_base, false).unwrap(),
+            delivered_base
+        );
+        assert_eq!(
+            select_product_base(&repo, &first_lock_spec, &delivered_base, true).unwrap(),
             delivered_base
         );
 
-        let chosen = select_product_base(&repo, &spec, &delivered_base).unwrap();
+        let chosen = select_product_base(&repo, &spec, &delivered_base, true).unwrap();
         assert_eq!(chosen, pre_feature);
+        assert_eq!(
+            select_product_base(&repo, &spec, &delivered_base, false).unwrap(),
+            pre_feature
+        );
+
+        std::fs::write(root.join(spec.lock()), "{\"version\": 1,").unwrap();
+        assert_eq!(
+            select_product_base(&repo, &spec, &delivered_base, false).unwrap(),
+            pre_feature
+        );
+        let malformed_err = select_product_base(&repo, &spec, &delivered_base, true)
+            .unwrap_err()
+            .to_string();
+        assert!(malformed_err.contains(&spec.lock()), "{malformed_err}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let lock_path = root.join(spec.lock());
+            std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let unreadable = std::fs::read_to_string(&lock_path).is_err();
+            let io_result = select_product_base(&repo, &spec, &delivered_base, false);
+            std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            if unreadable {
+                assert!(io_result.is_err());
+            }
+        }
 
         let shifted = Lock {
             base: delivered_base.clone(),
@@ -3229,10 +3286,12 @@ mod tests {
             serde_json::to_string_pretty(&shifted).unwrap(),
         )
         .unwrap();
-        let err = select_product_base(&repo, &spec, &delivered_base)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("base"), "{err}");
+        for check_only in [false, true] {
+            let err = select_product_base(&repo, &spec, &delivered_base, check_only)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("base"), "{err}");
+        }
     }
 
     #[test]
@@ -3267,6 +3326,68 @@ mod tests {
             envs.get("ACCEPTANCE_EDGE_PORT").map(String::as_str),
             Some(first.edge_port.to_string().as_str())
         );
+
+        first.cleanup_with(Path::new("/nonexistent/aperture-missing-docker"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn proof_compose_cleanup_tears_down_labeled_network_or_volume_only_for_generated_project() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let make_fake_docker = |name: &str, body: &str| -> (PathBuf, PathBuf) {
+            let log = dir.path().join(format!("{name}.log"));
+            let script = dir.path().join(format!("{name}.sh"));
+            let content = format!(
+                "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$*\" \"$COMPOSE_PROJECT_NAME\" \"$APERTURE_EDGE_PORT\" >> '{}'\n{body}\n",
+                log.display()
+            );
+            std::fs::write(&script, content).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+            (script, log)
+        };
+
+        let generated = ProofCompose::new(None, false).unwrap();
+
+        let (net_docker, net_log) =
+            make_fake_docker("net", "if [ \"$1\" = \"network\" ]; then echo net-1; fi");
+        generated.cleanup_with(&net_docker);
+        let net_calls = std::fs::read_to_string(&net_log).unwrap();
+        assert!(
+            net_calls.contains(&format!(
+                "compose -p {} down --volumes --remove-orphans|{}|{}",
+                generated.project, generated.project, generated.edge_port
+            )),
+            "{net_calls}"
+        );
+
+        let (vol_docker, vol_log) =
+            make_fake_docker("vol", "if [ \"$1\" = \"volume\" ]; then echo vol-1; fi");
+        generated.cleanup_with(&vol_docker);
+        let vol_calls = std::fs::read_to_string(&vol_log).unwrap();
+        assert!(
+            vol_calls.contains(&format!(
+                "compose -p {} down --volumes --remove-orphans",
+                generated.project
+            )),
+            "{vol_calls}"
+        );
+
+        let (empty_docker, empty_log) = make_fake_docker("empty", ":");
+        generated.cleanup_with(&empty_docker);
+        let empty_calls = std::fs::read_to_string(&empty_log).unwrap();
+        assert!(!empty_calls.contains("compose "), "{empty_calls}");
+
+        let existing = ProofCompose {
+            project: "aperture".to_owned(),
+            edge_port: generated.edge_port,
+            compose_file: None,
+            cleanup_on_drop: false,
+        };
+        let (guard_docker, guard_log) = make_fake_docker("guard", "echo unexpected");
+        existing.cleanup_with(&guard_docker);
+        assert!(!guard_log.exists());
     }
 
     #[test]

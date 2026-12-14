@@ -374,10 +374,11 @@ pub(crate) enum VerifiedCommit {
     Missing,
 }
 
-fn strip_html_comments(lines: &[&str]) -> Vec<String> {
+fn strip_html_comments(lines: &[impl AsRef<str>]) -> Vec<String> {
     let mut out = Vec::with_capacity(lines.len());
     let mut in_comment = false;
     for line in lines {
+        let line = line.as_ref();
         let mut cleaned = String::with_capacity(line.len());
         let bytes = line.as_bytes();
         let mut i = 0;

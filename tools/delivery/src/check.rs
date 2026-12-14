@@ -315,6 +315,38 @@ impl<'a> Checker<'a> {
         Ok(findings)
     }
 
+    fn retired_matches_target(
+        &self,
+        retired: &lock::Retired,
+        target: &SpecDir,
+        tag: &str,
+    ) -> Result<bool> {
+        let target_prefix = format!("{}/", target.tests());
+        if !retired.file.starts_with(&target_prefix)
+            || retired.file.split('/').any(|part| part == "..")
+        {
+            return Ok(false);
+        }
+        let path = self.repo.path(&retired.file);
+        if !path.is_file() || lock::sha256(&path)? != retired.sha256 {
+            return Ok(false);
+        }
+        match Lock::load(self.repo, target) {
+            Ok(Some(target_lock)) => Ok(target_lock.tests.iter().any(|locked_test| {
+                locked_test.file == retired.file
+                    && locked_test.scenario == tag
+                    && locked_test.sha256 == retired.sha256
+            })),
+            Ok(None) if UNLOCKED_SPECS.contains(&target.name.as_str()) => {
+                let target_cases = acceptance::cases(self.repo, target)?;
+                Ok(target_cases
+                    .iter()
+                    .any(|case| case.file == retired.file && case.tags.iter().any(|t| t == tag)))
+            }
+            Ok(None) | Err(_) => Ok(false),
+        }
+    }
+
     fn retirement_graph(&self, source_state: State) -> Result<RetirementGraph> {
         let mut graph: RetirementGraph = BTreeMap::new();
         let Ok(all) = self.repo.specs() else {
@@ -348,18 +380,26 @@ impl<'a> Checker<'a> {
                     },
                     Some(replaced_by) if state == State::Delivered => {
                         let wanted = format!("{} {}", target.name, entry.tag);
-                        let has_matching_lock_retirement =
-                            delivered_lock.as_ref().is_some_and(|lock| {
-                                lock.retires.iter().any(|retired| {
-                                    self.normalise_key(&retired.scenario) == wanted
-                                        && retired.replacement.as_deref().is_some_and(|rep| {
-                                            lock.tests.iter().any(|locked_test| {
+                        let mut has_matching_lock_retirement = false;
+                        if let Some(lock) = delivered_lock.as_ref() {
+                            for retired in &lock.retires {
+                                let matches_replacement =
+                                    retired.replacement.as_deref().is_some_and(|rep| {
+                                        rep != retired.file
+                                            && lock.tests.iter().any(|locked_test| {
                                                 locked_test.file == rep
                                                     && locked_test.scenario == replaced_by
                                             })
-                                        })
-                                })
-                            });
+                                    });
+                                if self.normalise_key(&retired.scenario) == wanted
+                                    && matches_replacement
+                                    && self.retired_matches_target(retired, &target, &entry.tag)?
+                                {
+                                    has_matching_lock_retirement = true;
+                                    break;
+                                }
+                            }
+                        }
                         if has_matching_lock_retirement {
                             RetirementEdge::Active {
                                 spec: spec_dir.name.clone(),
@@ -1946,6 +1986,7 @@ mod tests {
         std::fs::create_dir_all(root.join("specs/001-a")).unwrap();
         std::fs::create_dir_all(root.join("specs/002-b")).unwrap();
         std::fs::create_dir_all(root.join("specs/003-c")).unwrap();
+        std::fs::create_dir_all(root.join("tests/acceptance/001-a")).unwrap();
         std::fs::create_dir_all(root.join("tests/acceptance/002-b")).unwrap();
         std::fs::create_dir_all(root.join("tests/acceptance/003-c")).unwrap();
         std::fs::write(
@@ -1973,12 +2014,35 @@ mod tests {
         .unwrap();
         std::fs::write(root.join("specs/003-c/verification.md"), "pass\n").unwrap();
 
+        let a_file = "tests/acceptance/001-a/ac-1.spec.ts";
         let b_file = "tests/acceptance/002-b/ac-1.spec.ts";
         let c_file = "tests/acceptance/003-c/ac-1.spec.ts";
+        std::fs::write(root.join(a_file), "test(\"@AC-1 a\", async () => {});\n").unwrap();
         std::fs::write(root.join(b_file), "test(\"@AC-1 b\", async () => {});\n").unwrap();
         std::fs::write(root.join(c_file), "test(\"@AC-1 c\", async () => {});\n").unwrap();
+        let a_sha = lock::sha256(&root.join(a_file)).unwrap();
         let b_sha = lock::sha256(&root.join(b_file)).unwrap();
         let c_sha = lock::sha256(&root.join(c_file)).unwrap();
+
+        let b_lock = Lock {
+            version: 1,
+            spec: "002-b".into(),
+            base: "a".repeat(40),
+            runner: "@playwright/test 1.65.2".into(),
+            harness: BTreeMap::new(),
+            tests: vec![lock::LockedTest {
+                file: b_file.into(),
+                scenario: "@AC-1".into(),
+                sha256: b_sha.clone(),
+            }],
+            retires: vec![],
+            support: BTreeMap::new(),
+        };
+        std::fs::write(
+            root.join("specs/002-b/acceptance.lock"),
+            serde_json::to_string_pretty(&b_lock).unwrap(),
+        )
+        .unwrap();
 
         let c_lock_missing_retire = Lock {
             version: 1,
@@ -2035,6 +2099,77 @@ mod tests {
                 .any(|f| f.message.contains("no matching retirement record")),
             "{missing_findings:?}"
         );
+
+        let c_lock_wrong_file = Lock {
+            retires: vec![lock::Retired {
+                scenario: "b @AC-1".into(),
+                file: a_file.into(),
+                sha256: a_sha,
+                replacement: Some(c_file.into()),
+            }],
+            ..c_lock_missing_retire.clone()
+        };
+        std::fs::write(
+            root.join("specs/003-c/acceptance.lock"),
+            serde_json::to_string_pretty(&c_lock_wrong_file).unwrap(),
+        )
+        .unwrap();
+
+        let wrong_file_graph = checker.retirement_graph(State::Delivered).unwrap();
+        let wrong_file_edges = wrong_file_graph
+            .get(&("002-b".to_owned(), "@AC-1".to_owned()))
+            .unwrap();
+        assert_eq!(wrong_file_edges.len(), 1);
+        assert!(matches!(
+            &wrong_file_edges[0],
+            RetirementEdge::MissingLockRetirement { spec } if spec == "003-c"
+        ));
+
+        let mut wrong_file_findings = Vec::new();
+        checker
+            .check_retirement_chain(
+                &RetirementLink {
+                    check: INTEGRITY,
+                    location: "specs/002-b/acceptance.lock",
+                    source_spec: &b_spec,
+                    target_spec: &a_spec,
+                    target_tag: "@AC-1",
+                    replacement_tag: "@AC-1",
+                },
+                &mut wrong_file_findings,
+            )
+            .unwrap();
+        assert!(
+            wrong_file_findings
+                .iter()
+                .any(|f| f.message.contains("no matching retirement record")),
+            "{wrong_file_findings:?}"
+        );
+
+        let c_lock_wrong_sha = Lock {
+            retires: vec![lock::Retired {
+                scenario: "b @AC-1".into(),
+                file: b_file.into(),
+                sha256: "0".repeat(64),
+                replacement: Some(c_file.into()),
+            }],
+            ..c_lock_missing_retire.clone()
+        };
+        std::fs::write(
+            root.join("specs/003-c/acceptance.lock"),
+            serde_json::to_string_pretty(&c_lock_wrong_sha).unwrap(),
+        )
+        .unwrap();
+
+        let wrong_sha_graph = checker.retirement_graph(State::Delivered).unwrap();
+        let wrong_sha_edges = wrong_sha_graph
+            .get(&("002-b".to_owned(), "@AC-1".to_owned()))
+            .unwrap();
+        assert_eq!(wrong_sha_edges.len(), 1);
+        assert!(matches!(
+            &wrong_sha_edges[0],
+            RetirementEdge::MissingLockRetirement { spec } if spec == "003-c"
+        ));
 
         let c_lock_with_retire = Lock {
             retires: vec![lock::Retired {

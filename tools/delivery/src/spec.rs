@@ -117,9 +117,8 @@ impl SpecDoc {
 pub fn parse_tier(body: &str) -> Option<u8> {
     let first = markdown::non_code_lines(body)
         .into_iter()
-        .map(str::trim)
-        .find(|line| !line.is_empty())?;
-    TIER.captures(first)?.get(1)?.as_str().parse().ok()
+        .find(|line| !line.trim().is_empty())?;
+    TIER.captures(first.trim())?.get(1)?.as_str().parse().ok()
 }
 
 pub fn supersedes_in(text: &str) -> Vec<Supersede> {

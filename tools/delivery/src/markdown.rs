@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -258,7 +259,7 @@ fn push_html_comment_ranges(text: &str, range: Range<usize>, out: &mut Vec<Range
     }
 }
 
-pub fn non_code_lines(text: &str) -> Vec<&str> {
+pub fn non_code_lines(text: &str) -> Vec<Cow<'_, str>> {
     let mut excluded: Vec<Range<usize>> = Vec::new();
     let mut code_start: Option<usize> = None;
     let mut html_start: Option<usize> = None;
@@ -296,19 +297,19 @@ pub fn non_code_lines(text: &str) -> Vec<&str> {
         let trimmed_end = offset + trimmed.len();
         let mut cursor = offset;
         let mut touched = false;
-        let mut surviving: Option<(usize, usize)> = None;
+        let mut visible: Option<Cow<'_, str>> = None;
         for range in &excluded {
             if range.end <= offset || range.start >= end {
                 continue;
             }
             touched = true;
             if range.start > cursor {
-                let seg_end = range.start.min(trimmed_end);
-                if !text[cursor..seg_end].trim().is_empty() {
-                    surviving = Some(match surviving {
-                        Some((first, _)) => (first, seg_end),
-                        None => (cursor, seg_end),
-                    });
+                let segment = &text[cursor..range.start.min(trimmed_end)];
+                if !segment.is_empty() {
+                    match &mut visible {
+                        None => visible = Some(Cow::Borrowed(segment)),
+                        Some(existing) => existing.to_mut().push_str(segment),
+                    }
                 }
             }
             cursor = cursor.max(range.end);
@@ -317,16 +318,21 @@ pub fn non_code_lines(text: &str) -> Vec<&str> {
             }
         }
         if !touched {
-            lines.push(trimmed);
+            lines.push(Cow::Borrowed(trimmed));
         } else {
-            if cursor < trimmed_end && !text[cursor..trimmed_end].trim().is_empty() {
-                surviving = Some(match surviving {
-                    Some((first, _)) => (first, trimmed_end),
-                    None => (cursor, trimmed_end),
-                });
+            if cursor < trimmed_end {
+                let segment = &text[cursor..trimmed_end];
+                if !segment.is_empty() {
+                    match &mut visible {
+                        None => visible = Some(Cow::Borrowed(segment)),
+                        Some(existing) => existing.to_mut().push_str(segment),
+                    }
+                }
             }
-            if let Some((first, last)) = surviving {
-                lines.push(&text[first..last]);
+            if let Some(visible) = visible
+                && !visible.trim().is_empty()
+            {
+                lines.push(visible);
             }
         }
         offset = end;
@@ -531,16 +537,22 @@ mod tests {
         let doc = concat!(
             "Last implementer commit verified: 0123456<!--note-->-dirty.\n",
             "Last implementer commit verified: <!--note-->0123456.\n",
+            "Note <!-- Verdict: pass. --> continued\n",
+            "Code `<!-- kept -->` span\n",
             "<!--\nmultiline hidden\n-->\n",
             "<!-- lead -->after\n",
+            "<!--note-->-dirty\n",
         );
         let lines = non_code_lines(doc);
         assert_eq!(
             lines,
             vec![
-                "Last implementer commit verified: 0123456<!--note-->-dirty.",
-                "Last implementer commit verified: <!--note-->0123456.",
+                "Last implementer commit verified: 0123456-dirty.",
+                "Last implementer commit verified: 0123456.",
+                "Note  continued",
+                "Code `<!-- kept -->` span",
                 "after",
+                "-dirty",
             ]
         );
     }

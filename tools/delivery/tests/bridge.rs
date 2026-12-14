@@ -723,3 +723,99 @@ fn bridge_and_suite_resolve_const_and_concat_titles_with_shadowing() {
         serde_json::json!([["grp"], ["@AC-2 concat"]])
     );
 }
+
+#[test]
+fn red_reporter_honors_loop_shadowing_of_outer_when_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let spec_file = root.join("loop-shadow.spec.ts");
+    let report_file = root.join("red-report.json");
+    let source = concat!(
+        "test(\"@AC-1 shadowed for-of\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ code: 0 }));\n",
+        "  for (const result of [{ code: 1 }]) {\n",
+        "    expect(result.code === 0).toBe(true);\n",
+        "  }\n",
+        "});\n",
+        "test(\"@AC-2 shadowed for-init\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ code: 0 }));\n",
+        "  for (let result = 1; result < 2; result += 1) {\n",
+        "    expect(result === 0).toBe(true);\n",
+        "  }\n",
+        "});\n",
+        "test(\"@AC-3 unshadowed in loop\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ code: 0 }));\n",
+        "  for (const item of [{ code: 1 }]) {\n",
+        "    expect(result.code === item.code).toBe(true);\n",
+        "  }\n",
+        "});\n",
+    );
+    std::fs::write(&spec_file, source).unwrap();
+
+    let reporter = workspace_root().join("tools/delivery/src/red-reporter.mjs");
+    let script = concat!(
+        "import { pathToFileURL } from 'node:url';\n",
+        "const { default: RedReporter } = await import(pathToFileURL(process.argv[1]).href);\n",
+        "const specFile = process.argv[2];\n",
+        "const outFile = process.argv[3];\n",
+        "const rootDir = process.argv[4];\n",
+        "process.env.APERTURE_RED_REPORT = outFile;\n",
+        "const reporter = new RedReporter();\n",
+        "reporter.onBegin({ rootDir });\n",
+        "const cases = [\n",
+        "  { id: '1', title: '@AC-1 shadowed for-of', testLine: 1, expectLine: 4, expectCol: 5 },\n",
+        "  { id: '2', title: '@AC-2 shadowed for-init', testLine: 7, expectLine: 10, expectCol: 5 },\n",
+        "  { id: '3', title: '@AC-3 unshadowed in loop', testLine: 13, expectLine: 16, expectCol: 5 },\n",
+        "];\n",
+        "for (const c of cases) {\n",
+        "  const test = { id: c.id, title: c.title, location: { file: specFile, line: c.testLine } };\n",
+        "  reporter.onTestBegin(test);\n",
+        "  reporter.onTestEnd(test, {\n",
+        "    status: 'failed',\n",
+        "    errors: [],\n",
+        "    steps: [{\n",
+        "      title: 'Then',\n",
+        "      error: null,\n",
+        "      steps: [{\n",
+        "        category: 'expect',\n",
+        "        title: 'expect(received).toBe(expected)',\n",
+        "        location: { file: specFile, line: c.expectLine, column: c.expectCol },\n",
+        "        error: { message: 'expected true', stack: '' },\n",
+        "        steps: [],\n",
+        "      }],\n",
+        "    }],\n",
+        "  });\n",
+        "}\n",
+        "reporter.onEnd({ status: 'failed' });\n",
+    );
+    let output = Command::new("node")
+        .current_dir(workspace_root())
+        .arg("--input-type=module")
+        .arg("-e")
+        .arg(script)
+        .arg(&reporter)
+        .arg(&spec_file)
+        .arg(&report_file)
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&report_file).unwrap()).unwrap();
+    let specs = report["suites"][0]["specs"].as_array().unwrap();
+    assert_eq!(specs.len(), 3, "{report}");
+    let observed: Vec<bool> = specs
+        .iter()
+        .map(|spec| {
+            spec["tests"][0]["results"][0]["steps"][0]["expectSteps"][0]["observesNearestWhen"]
+                .as_bool()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(observed, vec![false, false, true]);
+}
