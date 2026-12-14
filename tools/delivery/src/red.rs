@@ -369,7 +369,12 @@ fn asserts_when_outcome(title: &str) -> bool {
     })
 }
 
-fn step_needs_planned(steps: &[&Value], failing_index: usize, what_enters: &[String]) -> bool {
+fn step_needs_planned(
+    steps: &[&Value],
+    failing_index: usize,
+    what_enters: &[String],
+    observes_nearest_when: Option<bool>,
+) -> bool {
     let Some(failing_step) = steps.get(failing_index) else {
         return false;
     };
@@ -380,8 +385,14 @@ fn step_needs_planned(steps: &[&Value], failing_index: usize, what_enters: &[Str
     if phases.get(failing_index).copied().flatten() != Some(StepPhase::Then) {
         return false;
     }
-    let failing_title = failing_step["title"].as_str().unwrap_or_default();
-    if !asserts_when_outcome(failing_title) {
+    let observes = match observes_nearest_when {
+        Some(value) => value,
+        None => {
+            let failing_title = failing_step["title"].as_str().unwrap_or_default();
+            asserts_when_outcome(failing_title)
+        }
+    };
+    if !observes {
         return false;
     }
     let mut seen_when = false;
@@ -461,7 +472,7 @@ fn structured_verdict(result: &Value, steps: &[&Value], what_enters: &[String]) 
                 message: first_line(message),
             };
         }
-        let mut earliest_step: Option<(usize, &str)> = None;
+        let mut earliest_step: Option<(usize, &str, Option<bool>)> = None;
         for (step_index, step, expect_step) in matched {
             let step_title = step["title"].as_str().unwrap_or_default();
             if let Err(problem) = validate_expect_step(expect_step, message) {
@@ -470,16 +481,31 @@ fn structured_verdict(result: &Value, steps: &[&Value], what_enters: &[String]) 
                     message: problem,
                 };
             }
-            if earliest_step.is_none_or(|(best, _)| step_index < best) {
-                earliest_step = Some((step_index, step_title));
+            let observes = expect_step
+                .get("observesNearestWhen")
+                .and_then(Value::as_bool);
+            match earliest_step {
+                None => earliest_step = Some((step_index, step_title, observes)),
+                Some((best, _, _)) if step_index < best => {
+                    earliest_step = Some((step_index, step_title, observes));
+                }
+                Some((best, title, prev)) if step_index == best => {
+                    let combined = match (prev, observes) {
+                        (Some(a), Some(b)) => Some(a && b),
+                        (Some(a), None) | (None, Some(a)) => Some(a),
+                        (None, None) => None,
+                    };
+                    earliest_step = Some((best, title, combined));
+                }
+                _ => {}
             }
         }
-        let Some((failing_index, failing_title)) = earliest_step else {
+        let Some((failing_index, failing_title, observes_nearest_when)) = earliest_step else {
             return Verdict::OutsideSteps {
                 message: first_line(message),
             };
         };
-        if !step_needs_planned(steps, failing_index, what_enters) {
+        if !step_needs_planned(steps, failing_index, what_enters, observes_nearest_when) {
             return Verdict::NeedsNothing {
                 step: failing_title.to_owned(),
             };
@@ -528,7 +554,7 @@ fn verdict(result: &Value, what_enters: &[String]) -> Verdict {
             message: error_summary(message),
         };
     }
-    if step_needs_planned(&steps, failing, what_enters) {
+    if step_needs_planned(&steps, failing, what_enters, None) {
         Verdict::Red
     } else {
         Verdict::NeedsNothing { step: title }
@@ -2825,6 +2851,99 @@ mod tests {
         ]);
         assert_eq!(
             evaluate(&report(planned_in_and_step, "failed"), &enters())[0].verdict,
+            Verdict::Red
+        );
+    }
+
+    #[test]
+    fn structured_observation_flag_overrides_title_vocabulary_and_preserves_guards() {
+        let make = |steps: Value| {
+            json!({"suites": [{"specs": [{
+                "title": "@AC-1 x", "file": "007-red/ac-1.spec.ts",
+                "tests": [{"results": [{
+                    "status": "failed",
+                    "errors": [{"message": EXPECT, "stack": "s1"}],
+                    "steps": steps
+                }]}]
+            }]}]})
+        };
+
+        let arbitrary_wording = make(json!([
+            {"title": "Given a checkout", "expectSteps": []},
+            {"title": "When the developer runs \"frob launch\"", "expectSteps": []},
+            {
+                "title": "Then the greeting is shown",
+                "error": {"message": EXPECT, "stack": "s1"},
+                "expectSteps": [{
+                    "title": "Expect \"toContain\"",
+                    "message": EXPECT,
+                    "stack": "s1",
+                    "observesNearestWhen": true
+                }]
+            }
+        ]));
+        assert_eq!(
+            evaluate(&arbitrary_wording, &enters())[0].verdict,
+            Verdict::Red
+        );
+
+        let unrelated_despite_title = make(json!([
+            {"title": "Given a checkout", "expectSteps": []},
+            {"title": "When the developer runs \"frob launch\"", "expectSteps": []},
+            {
+                "title": "Then the output matches",
+                "error": {"message": EXPECT, "stack": "s1"},
+                "expectSteps": [{
+                    "title": "Expect \"toBe\"",
+                    "message": EXPECT,
+                    "stack": "s1",
+                    "observesNearestWhen": false
+                }]
+            }
+        ]));
+        assert_eq!(
+            evaluate(&unrelated_despite_title, &enters())[0].verdict,
+            Verdict::NeedsNothing {
+                step: "Then the output matches".into()
+            }
+        );
+
+        let separate_when_observed = make(json!([
+            {"title": "When the developer runs \"frob launch\"", "expectSteps": []},
+            {"title": "When the developer runs \"git status\"", "expectSteps": []},
+            {
+                "title": "Then the greeting is shown",
+                "error": {"message": EXPECT, "stack": "s1"},
+                "expectSteps": [{
+                    "title": "Expect \"toContain\"",
+                    "message": EXPECT,
+                    "stack": "s1",
+                    "observesNearestWhen": true
+                }]
+            }
+        ]));
+        assert_eq!(
+            evaluate(&separate_when_observed, &enters())[0].verdict,
+            Verdict::NeedsNothing {
+                step: "Then the greeting is shown".into()
+            }
+        );
+
+        let direct_planned_step = make(json!([
+            {"title": "Given a checkout", "expectSteps": []},
+            {
+                "title": "Then \"frob launch\" prints the greeting",
+                "error": {"message": EXPECT, "stack": "s1"},
+                "expectSteps": [{
+                    "title": "Expect \"toContain\"",
+                    "message": EXPECT,
+                    "stack": "s1",
+                    "observesNearestWhen": false
+                }]
+            }
+        ]));
+        assert_eq!(
+            evaluate(&direct_planned_step, &enters())[0].verdict,
             Verdict::Red
         );
     }

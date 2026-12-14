@@ -1,7 +1,268 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
+
+const ts = (() => {
+  try {
+    return createRequire(path.resolve(process.cwd(), "package.json"))("typescript");
+  } catch {
+    return null;
+  }
+})();
+
+const TEST_MODIFIERS = new Set(["only", "skip", "fixme", "fail"]);
+
+function unwrapExpr(expr) {
+  let current = expr;
+  while (
+    current &&
+    (ts.isParenthesizedExpression(current) ||
+      ts.isAsExpression(current) ||
+      ts.isSatisfiesExpression(current) ||
+      ts.isTypeAssertionExpression(current) ||
+      ts.isNonNullExpression(current))
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function isTestCallee(expr) {
+  const target = unwrapExpr(expr);
+  if (ts.isIdentifier(target)) {
+    return target.text === "test";
+  }
+  if (ts.isPropertyAccessExpression(target)) {
+    const base = unwrapExpr(target.expression);
+    return ts.isIdentifier(base) && base.text === "test" && TEST_MODIFIERS.has(target.name.text);
+  }
+  return false;
+}
+
+function isExpectCall(node) {
+  if (!ts.isCallExpression(node)) {
+    return false;
+  }
+  const callee = unwrapExpr(node.expression);
+  if (ts.isIdentifier(callee)) {
+    return callee.text === "expect";
+  }
+  if (ts.isPropertyAccessExpression(callee)) {
+    const base = unwrapExpr(callee.expression);
+    return ts.isIdentifier(base) && base.text === "expect" && callee.name.text === "soft";
+  }
+  return false;
+}
+
+function extractExpectCall(node) {
+  if (isExpectCall(node)) {
+    return node;
+  }
+  if (!ts.isCallExpression(node)) {
+    return null;
+  }
+  let current = unwrapExpr(node.expression);
+  while (ts.isPropertyAccessExpression(current)) {
+    current = unwrapExpr(current.expression);
+    if (isExpectCall(current)) {
+      return current;
+    }
+  }
+  return null;
+}
+
+function findTestCallback(sourceFile, testLine) {
+  const matches = [];
+  function visit(node) {
+    if (
+      ts.isCallExpression(node) &&
+      isTestCallee(node.expression) &&
+      sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1 === testLine
+    ) {
+      matches.push(node);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sourceFile);
+  if (matches.length !== 1) {
+    return null;
+  }
+  const args = matches[0].arguments;
+  const last = args.length > 0 ? unwrapExpr(args[args.length - 1]) : null;
+  if (last && (ts.isArrowFunction(last) || ts.isFunctionExpression(last))) {
+    return last;
+  }
+  return null;
+}
+
+function findExpectCall(sourceFile, testCallback, expectLocation) {
+  if (!expectLocation || typeof expectLocation.line !== "number") {
+    return null;
+  }
+  let pos;
+  try {
+    const line = expectLocation.line - 1;
+    const character = Math.max(0, (expectLocation.column ?? 1) - 1);
+    pos = sourceFile.getPositionOfLineAndCharacter(line, character);
+  } catch {
+    return null;
+  }
+  let deepest = null;
+  function visit(node) {
+    if (node.getStart(sourceFile) <= pos && pos <= node.getEnd()) {
+      deepest = node;
+      ts.forEachChild(node, visit);
+    }
+  }
+  visit(testCallback);
+  let current = deepest;
+  while (current && current !== testCallback) {
+    const found = extractExpectCall(current);
+    if (found) {
+      return found;
+    }
+    current = current.parent;
+  }
+  return null;
+}
+
+function extractRootIdentifier(expr) {
+  let current = unwrapExpr(expr);
+  while (current && ts.isPropertyAccessExpression(current)) {
+    current = unwrapExpr(current.expression);
+  }
+  return current && ts.isIdentifier(current) ? current.text : null;
+}
+
+function bindingDeclaresName(nameNode, targetName) {
+  if (ts.isIdentifier(nameNode)) {
+    return nameNode.text === targetName;
+  }
+  if (ts.isObjectBindingPattern(nameNode) || ts.isArrayBindingPattern(nameNode)) {
+    return nameNode.elements.some(
+      (element) => ts.isBindingElement(element) && bindingDeclaresName(element.name, targetName),
+    );
+  }
+  return false;
+}
+
+function unwrapWhenCall(expr) {
+  let current = unwrapExpr(expr);
+  if (current && ts.isAwaitExpression(current)) {
+    current = unwrapExpr(current.expression);
+  }
+  if (current && ts.isCallExpression(current)) {
+    const callee = unwrapExpr(current.expression);
+    if (ts.isIdentifier(callee) && callee.text === "when") {
+      return current;
+    }
+  }
+  return null;
+}
+
+function resolveWhenBinding(sourceFile, testCallback, expectCall, rootName) {
+  const expectStart = expectCall.getStart(sourceFile);
+  let current = expectCall;
+  while (current) {
+    if (ts.isFunctionLike(current)) {
+      for (const param of current.parameters ?? []) {
+        if (bindingDeclaresName(param.name, rootName)) {
+          return null;
+        }
+      }
+    }
+    if (
+      ts.isCatchClause(current) &&
+      current.variableDeclaration &&
+      bindingDeclaresName(current.variableDeclaration.name, rootName)
+    ) {
+      return null;
+    }
+    if (ts.isBlock(current)) {
+      for (let i = current.statements.length - 1; i >= 0; i -= 1) {
+        const stmt = current.statements[i];
+        if (stmt.getEnd() > expectStart) {
+          continue;
+        }
+        if (ts.isVariableStatement(stmt)) {
+          const isConst = (stmt.declarationList.flags & ts.NodeFlags.Const) !== 0;
+          for (let j = stmt.declarationList.declarations.length - 1; j >= 0; j -= 1) {
+            const decl = stmt.declarationList.declarations[j];
+            if (bindingDeclaresName(decl.name, rootName)) {
+              if (!isConst || !ts.isIdentifier(decl.name) || !decl.initializer) {
+                return null;
+              }
+              return unwrapWhenCall(decl.initializer);
+            }
+          }
+        } else if (
+          (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) &&
+          stmt.name?.text === rootName
+        ) {
+          return null;
+        }
+      }
+    }
+    if (current === testCallback) {
+      break;
+    }
+    current = current.parent;
+  }
+  return null;
+}
+
+function findNearestWhenBefore(sourceFile, testCallback, expectCall) {
+  const expectStart = expectCall.getStart(sourceFile);
+  let nearest = null;
+  let nearestStart = -1;
+  function visit(node) {
+    if (node !== testCallback && ts.isCallExpression(node) && isTestCallee(node.expression)) {
+      return;
+    }
+    if (ts.isCallExpression(node)) {
+      const callee = unwrapExpr(node.expression);
+      if (ts.isIdentifier(callee) && callee.text === "when" && node.getEnd() <= expectStart) {
+        const start = node.getStart(sourceFile);
+        if (start > nearestStart) {
+          nearestStart = start;
+          nearest = node;
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(testCallback);
+  return nearest;
+}
+
+function observesNearestWhen(sourceFile, testLocation, expectLocation) {
+  if (!ts || !sourceFile || !testLocation?.file || !expectLocation?.file) {
+    return false;
+  }
+  if (path.resolve(testLocation.file) !== path.resolve(expectLocation.file)) {
+    return false;
+  }
+  const testCallback = findTestCallback(sourceFile, testLocation.line);
+  if (!testCallback) {
+    return false;
+  }
+  const expectCall = findExpectCall(sourceFile, testCallback, expectLocation);
+  if (!expectCall || expectCall.arguments.length === 0) {
+    return false;
+  }
+  const rootName = extractRootIdentifier(expectCall.arguments[0]);
+  if (!rootName) {
+    return false;
+  }
+  const resolvedWhen = resolveWhenBinding(sourceFile, testCallback, expectCall, rootName);
+  if (!resolvedWhen) {
+    return false;
+  }
+  const nearestWhen = findNearestWhenBefore(sourceFile, testCallback, expectCall);
+  return nearestWhen === resolvedWhen;
+}
 
 function sha256File(filePath) {
   try {
@@ -32,7 +293,7 @@ function causalTitles(step, outerMessage, out) {
   }
 }
 
-function collectExpectErrors(step, out) {
+function collectExpectErrors(step, out, sourceFile, testLocation) {
   for (const child of step.steps ?? []) {
     if (child.category === "expect" && child.error) {
       const message = child.error.message ?? "";
@@ -46,9 +307,10 @@ function collectExpectErrors(step, out) {
         titles,
         message,
         stack: child.error.stack ?? "",
+        observesNearestWhen: observesNearestWhen(sourceFile, testLocation, child.location),
       });
     } else {
-      collectExpectErrors(child, out);
+      collectExpectErrors(child, out, sourceFile, testLocation);
     }
   }
 }
@@ -59,6 +321,26 @@ export default class RedReporter {
     this.errors = [];
     this.specs = [];
     this.beginHashes = new Map();
+    this.sourceFiles = new Map();
+  }
+
+  getSourceFile(filePath) {
+    if (!ts || !filePath) {
+      return null;
+    }
+    const resolved = path.resolve(filePath);
+    if (this.sourceFiles.has(resolved)) {
+      return this.sourceFiles.get(resolved);
+    }
+    try {
+      const text = fs.readFileSync(resolved, "utf8");
+      const sf = ts.createSourceFile(resolved, text, ts.ScriptTarget.Latest, true);
+      this.sourceFiles.set(resolved, sf);
+      return sf;
+    } catch {
+      this.sourceFiles.set(resolved, null);
+      return null;
+    }
   }
 
   onBegin(config) {
@@ -77,9 +359,10 @@ export default class RedReporter {
 
   onTestEnd(test, result) {
     const file = path.relative(this.rootDir, test.location.file).split(path.sep).join("/");
+    const sourceFile = this.getSourceFile(test.location.file);
     const steps = (result.steps ?? []).map((step) => {
       const expectSteps = [];
-      collectExpectErrors(step, expectSteps);
+      collectExpectErrors(step, expectSteps, sourceFile, test.location);
       return {
         title: step.title ?? "",
         error: step.error
