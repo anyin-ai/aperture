@@ -2,26 +2,41 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
-function deepestExpect(step) {
-  let deepest = step;
+function stripErrorPrefix(message) {
+  return message.replace(/^Error:[ \t]*/, "").trimStart();
+}
+
+function causalTitles(step, outerMessage, out) {
+  const outerBody = stripErrorPrefix(outerMessage);
   for (const child of step.steps ?? []) {
     if (child.category === "expect" && child.error) {
-      deepest = deepestExpect(child);
+      const childBody = stripErrorPrefix(child.error.message ?? "");
+      if (childBody && outerBody.includes(childBody)) {
+        if (child.title) {
+          out.push(child.title);
+        }
+        causalTitles(child, outerMessage, out);
+      }
+    } else {
+      causalTitles(child, outerMessage, out);
     }
   }
-  return deepest;
 }
 
 function collectExpectErrors(step, out) {
   for (const child of step.steps ?? []) {
     if (child.category === "expect" && child.error) {
-      const inner = deepestExpect(child);
+      const message = child.error.message ?? "";
+      const titles = [];
+      if (child.title) {
+        titles.push(child.title);
+      }
+      causalTitles(child, message, titles);
       out.push({
         title: child.title ?? "",
-        message: child.error.message ?? "",
+        titles,
+        message,
         stack: child.error.stack ?? "",
-        innerTitle: inner.title ?? "",
-        innerMessage: inner.error?.message ?? child.error.message ?? "",
       });
     } else {
       collectExpectErrors(child, out);

@@ -83,20 +83,23 @@ pub fn first_line(message: &str) -> String {
         .to_owned()
 }
 
-fn strip_custom_title(message: &str, title: &str) -> String {
+fn strip_custom_titles(message: &str, titles: &[&str]) -> String {
     let cleaned_message = ANSI.replace_all(message, "");
-    let cleaned_title = ANSI.replace_all(title, "");
     let mut rest = cleaned_message.trim_start();
     if let Some(after) = rest.strip_prefix("Error:") {
-        rest = after.trim_start_matches([' ', '\t']);
+        rest = after.trim_start();
     }
-    let normalized_title = cleaned_title.trim_start();
-    if !normalized_title.is_empty() {
+    for title in titles {
+        let cleaned_title = ANSI.replace_all(title, "");
+        let normalized_title = cleaned_title.trim_start();
+        if normalized_title.is_empty() {
+            continue;
+        }
         while let Some(after) = rest.strip_prefix(normalized_title) {
             if !after.starts_with('\n') && !after.starts_with("\r\n") {
                 break;
             }
-            let after = after.trim_start_matches(['\r', '\n']);
+            let after = after.trim_start();
             if after.is_empty() {
                 break;
             }
@@ -242,15 +245,13 @@ fn validate_expect_step(
     expect_step: &Value,
     fallback_message: &str,
 ) -> std::result::Result<(), String> {
-    let expect_title = expect_step["innerTitle"]
-        .as_str()
-        .or_else(|| expect_step["title"].as_str())
-        .unwrap_or_default();
-    let expect_message = expect_step["innerMessage"]
-        .as_str()
-        .or_else(|| expect_step["message"].as_str())
-        .unwrap_or(fallback_message);
-    let diagnostic = strip_custom_title(expect_message, expect_title);
+    let expect_message = expect_step["message"].as_str().unwrap_or(fallback_message);
+    let titles: Vec<&str> = expect_step
+        .get("titles")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_else(|| expect_step["title"].as_str().into_iter().collect());
+    let diagnostic = strip_custom_titles(expect_message, &titles);
     classify_expect_diagnostic(&diagnostic).map_err(|problem| {
         if problem.is_empty() {
             first_line(fallback_message)
@@ -1101,6 +1102,24 @@ mod tests {
             Verdict::Red
         );
 
+        let newline_valid = json!([
+            {"title": "When the developer runs \"frob launch\""},
+            {
+                "title": "Then the output matches",
+                "error": {"message": "Error: \nCLI output was unexpected\n\nexpect(received).toContain(expected) // indexOf\n\nExpected substring: \"frobnicated\"\nReceived string:    \"\"", "stack": "s3"},
+                "expectSteps": [{
+                    "title": "\nCLI output was unexpected",
+                    "titles": ["\nCLI output was unexpected"],
+                    "message": "Error: \nCLI output was unexpected\n\nexpect(received).toContain(expected) // indexOf\n\nExpected substring: \"frobnicated\"\nReceived string:    \"\"",
+                    "stack": "s3"
+                }]
+            }
+        ]);
+        assert_eq!(
+            evaluate(&report(newline_valid, "failed"), &enters())[0].verdict,
+            Verdict::Red
+        );
+
         let padded_valid = json!([
             {"title": "When the developer runs \"frob launch\""},
             {
@@ -1128,6 +1147,10 @@ mod tests {
             (
                 "\u{1b}[31mexpect(fake).toBe(1)\u{1b}[39m\n\nExpected: 1\nReceived: 2",
                 "Error: \u{1b}[31mexpect(fake).toBe(1)\u{1b}[39m\n\nExpected: 1\nReceived: 2\n\nexpect(received).resolves.toBe()\n\nMatcher error: received value must be a promise or a function returning a promise",
+            ),
+            (
+                "\nexpect(received).toBe(expected)\n\nExpected: 0\nReceived: 2",
+                "Error: \nexpect(received).toBe(expected)\n\nExpected: 0\nReceived: 2\n\nexpect(received).resolves.toBe()\n\nMatcher error: received value must be a promise or a function returning a promise",
             ),
             (
                 "Expect \"toHaveText\"",
