@@ -20,11 +20,6 @@ const SAFE_ALIAS_ACCESSOR_METHODS = new Set([
   "toLowerCase",
   "toUpperCase",
   "toString",
-  "split",
-  "slice",
-  "substring",
-  "at",
-  "get",
 ]);
 const COMPARISON_OPERATORS = new Set(
   ts
@@ -269,7 +264,7 @@ function extractAliasRootIdentifier(expr) {
       current = unwrapExpr(current.expression);
       continue;
     }
-    if (ts.isCallExpression(current)) {
+    if (ts.isCallExpression(current) && current.arguments.length === 0) {
       const callee = unwrapExpr(current.expression);
       if (
         callee &&
@@ -478,11 +473,9 @@ function findWhenAtLocation(sourceFile, testCallback, expectCall, whenLocation) 
       return;
     }
     if (node.getStart(sourceFile) <= pos && pos <= node.getEnd()) {
-      if (ts.isCallExpression(node)) {
-        const callee = unwrapExpr(node.expression);
-        if (ts.isIdentifier(callee) && callee.text === "when") {
-          matched = node;
-        }
+      const whenCall = unwrapWhenCall(node);
+      if (whenCall) {
+        matched = whenCall;
       }
       ts.forEachChild(node, visit);
     }

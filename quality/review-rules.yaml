@@ -161,6 +161,6 @@ anti_cheat:
       message: "an assertion that cannot fail asserts nothing; assert on what the scenario's Then names (AGENTS.md, Behavior by Example)"
     - id: suppression-without-reason
       applies_to: any
-      pattern: 'eslint-disable|@ts-ignore|@ts-nocheck|@ts-expect-error|#!?\[allow\(|//\s*nolint|#\s*noqa|@SuppressWarnings\('
-      unless: 'eslint-disable(?:-next-line|-line)?\s+[@\w/-]+(?:\s*,\s*[@\w/-]+)*\s+--\s+\S|@ts-expect-error(?::\s*\S|\s+--\s+\S)|#!?\[allow\([^)]*reason\s*=|//\s*nolint:\w[\w,-]*\s+//\s*\S|#\s*noqa:\s*[A-Z]+[0-9]+(?:\s*,\s*[A-Z]+[0-9]+)*\s+#\s*\S|@SuppressWarnings\("[^"]+"\)\s*//\s*\S'
+      pattern: 'eslint-disable|@ts-ignore|@ts-nocheck|@ts-expect-error|#!?\[allow\(|#!?\[cfg_attr\([^]]*\ballow\(|//\s*nolint|#\s*noqa|@SuppressWarnings\('
+      unless: 'eslint-disable(?:-next-line|-line)?\s+[@\w/-]+(?:\s*,\s*[@\w/-]+)*\s+--\s+\S|@ts-expect-error(?::\s*\S|\s+--\s+\S)|#!?\[allow\([^)]*reason\s*=|#!?\[cfg_attr\([^]]*\ballow\([^)]*reason\s*=|//\s*nolint:\w[\w,-]*\s+//\s*\S|#\s*noqa:\s*[A-Z]+[0-9]+(?:\s*,\s*[A-Z]+[0-9]+)*\s+#\s*\S|@SuppressWarnings\("[^"]+"\)\s*//\s*\S'
       message: 'a suppression needs the rule id and a reason on the same line, for example `#[allow(clippy::x, reason = "...")]` or `// eslint-disable-next-line rule -- reason`; @ts-ignore is never accepted, use @ts-expect-error with a reason (AGENTS.md, No Narrative Comments)'

@@ -1,9 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::acceptance;
@@ -19,6 +17,7 @@ use crate::repo::{self, Repo, SpecDir, State};
 use crate::reports::{self, CaseResult};
 use crate::role::{self, SEPARATION};
 use crate::rules::{Globs, Thresholds};
+use crate::scenarios::outline_row_id;
 use crate::spec::SpecDoc;
 
 pub const SPEC_CHECK: &str = "spec-check";
@@ -94,37 +93,6 @@ pub struct RowResult {
     pub row: usize,
     pub scenario: String,
     pub result: String,
-}
-
-static OUTLINE_ROW_AFTER_TAG: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^(?:\s*[:\-]\s*|\s+)row\s+(\d+)\b").unwrap());
-
-fn is_tag_char(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'@')
-}
-
-fn outline_row_id(name: &str, tag: &str) -> Option<usize> {
-    if tag.is_empty() {
-        return None;
-    }
-    let bytes = name.as_bytes();
-    let step = tag.chars().next().map_or(1, char::len_utf8);
-    let mut start = 0;
-    while let Some(offset) = name[start..].find(tag) {
-        let pos = start + offset;
-        let end = pos + tag.len();
-        let before_ok = pos == 0 || !is_tag_char(bytes[pos - 1]);
-        let after_ok = end == bytes.len() || !is_tag_char(bytes[end]);
-        if before_ok
-            && after_ok
-            && let Some(captures) = OUTLINE_ROW_AFTER_TAG.captures(&name[end..])
-            && let Some(row) = captures[1].parse::<usize>().ok().filter(|&row| row > 0)
-        {
-            return Some(row);
-        }
-        start = pos + step;
-    }
-    None
 }
 
 pub fn scenario_result(
@@ -1071,7 +1039,7 @@ fn replacement_targets_from(spec: &SpecDir, others: &[(SpecDoc, Option<Lock>)]) 
     targets.into_iter().collect()
 }
 
-fn validate_delivered_lock(repo: &Repo, lock: Lock) -> Result<Option<Lock>> {
+fn validate_delivered_lock(repo: &Repo, other_doc: &SpecDoc, lock: Lock) -> Result<Option<Lock>> {
     for retired in &lock.retires {
         let Some((target_ref, tag)) = retired.scenario.rsplit_once(' ') else {
             return Ok(None);
@@ -1086,7 +1054,19 @@ fn validate_delivered_lock(repo: &Repo, lock: Lock) -> Result<Option<Lock>> {
             if rep_file.split('/').any(|part| part == "..") {
                 return Ok(None);
             }
-            let Some(locked_test) = lock.tests.iter().find(|test| test.file == rep_file) else {
+            let Some(rep_tag) = other_doc
+                .supersedes
+                .iter()
+                .find(|entry| target.matches(&entry.spec) && entry.tag == tag)
+                .and_then(|entry| entry.replaced_by.as_deref())
+            else {
+                return Ok(None);
+            };
+            let Some(locked_test) = lock
+                .tests
+                .iter()
+                .find(|test| test.file == rep_file && test.scenario == rep_tag)
+            else {
                 return Ok(None);
             };
             let rep_path = repo.path(rep_file);
@@ -1104,11 +1084,11 @@ fn delivered_others(repo: &Repo, spec: &SpecDir) -> Result<Vec<(SpecDoc, Option<
         if other == *spec || repo.state(&other) != State::Delivered {
             continue;
         }
+        let other_doc = SpecDoc::load(repo, &other)?;
         let lock = match Lock::load(repo, &other)? {
-            Some(lock) => validate_delivered_lock(repo, lock)?,
+            Some(lock) => validate_delivered_lock(repo, &other_doc, lock)?,
             None => None,
         };
-        let other_doc = SpecDoc::load(repo, &other)?;
         others.push((other_doc, lock));
     }
     Ok(others)
@@ -1179,6 +1159,14 @@ fn acceptance_tests(
     let rerun = acceptance_rerun(repo, spec, base, reports)?;
     let entry = Entry::new(ACCEPTANCE_TESTS, Route::Impl, rerun);
     let threshold = "every scenario's test passes";
+    let cases = match junit_cases(&dir) {
+        Ok(cases) => cases,
+        Err(error) => {
+            return Ok(entry
+                .measured(Status::Fail, "unreadable acceptance JUnit XML", threshold)
+                .with_evidence(vec![error.to_string()]));
+        }
+    };
     if state == State::Approved {
         return Ok(entry.measured(
             Status::Skip,
@@ -1186,23 +1174,15 @@ fn acceptance_tests(
             threshold,
         ));
     }
-    let cases = match junit_cases(&dir) {
-        Ok(Some(cases)) => cases,
-        Ok(None) => {
-            return Ok(entry.measured(
-                missing(state),
-                missing_metric(
-                    state,
-                    &format!("no JUnit XML under {}", relative(repo, &dir)),
-                ),
-                threshold,
-            ));
-        }
-        Err(error) => {
-            return Ok(entry
-                .measured(Status::Fail, "unreadable acceptance JUnit XML", threshold)
-                .with_evidence(vec![error.to_string()]));
-        }
+    let Some(cases) = cases else {
+        return Ok(entry.measured(
+            missing(state),
+            missing_metric(
+                state,
+                &format!("no JUnit XML under {}", relative(repo, &dir)),
+            ),
+            threshold,
+        ));
     };
     let tests = acceptance::cases(repo, spec)?;
     let retired = retirements(repo, spec, &cases)?;
@@ -1596,17 +1576,38 @@ fn mutation(
             shell_quote(name)
         ),
     );
-    let Some(limits) = tier.and_then(|tier| thresholds.tier(tier)) else {
-        return Ok(entry.measured(
-            Status::Skip,
-            "no tier, so no mutation threshold",
-            "quality/thresholds.yaml by tier",
-        ));
-    };
-    let threshold = format!(
-        "{}% of the mutants on changed lines from {} mutants; listed, not gated, below that",
-        limits.mutation.score, limits.mutation.minimum_mutants
+    let limits = tier.and_then(|tier| thresholds.tier(tier));
+    let threshold = limits.map_or_else(
+        || "quality/thresholds.yaml by tier".to_owned(),
+        |limits| {
+            format!(
+                "{}% of the mutants on changed lines from {} mutants; listed, not gated, below that",
+                limits.mutation.score, limits.mutation.minimum_mutants
+            )
+        },
     );
+    let files = match reports::find(&reports.join("mutation"), &["json"]) {
+        Ok(files) => files,
+        Err(error) => {
+            return Ok(entry
+                .measured(Status::Fail, "unreadable mutation report", threshold)
+                .with_evidence(vec![error.to_string()]));
+        }
+    };
+    let mut parsed = Vec::with_capacity(files.len());
+    for file in &files {
+        match reports::mutation(file) {
+            Ok(report) => parsed.push(report),
+            Err(error) => {
+                return Ok(entry
+                    .measured(Status::Fail, "unreadable mutation report", threshold)
+                    .with_evidence(vec![error.to_string()]));
+            }
+        }
+    }
+    let Some(limits) = limits else {
+        return Ok(entry.measured(Status::Skip, "no tier, so no mutation threshold", threshold));
+    };
     let scope = Globs::new(&thresholds.mutation_scope)?;
     if let Some(changed_map) = changed
         && !changed_map.keys().any(|path| scope.matches(path))
@@ -1621,15 +1622,7 @@ fn mutation(
                 "no changed file matches mutation_scope in quality/thresholds.yaml".to_owned(),
             ]));
     }
-    let files = match reports::find(&reports.join("mutation"), &["json"]) {
-        Ok(files) => files,
-        Err(error) => {
-            return Ok(entry
-                .measured(Status::Fail, "unreadable mutation report", threshold)
-                .with_evidence(vec![error.to_string()]));
-        }
-    };
-    if files.is_empty() {
+    if parsed.is_empty() {
         return Ok(entry.measured(
             missing(state),
             missing_metric(state, "no mutation-testing JSON under reports/mutation"),
@@ -1639,15 +1632,7 @@ fn mutation(
     let mut detected = 0usize;
     let mut survivors = Vec::new();
     let mut outside = 0usize;
-    for file in &files {
-        let report = match reports::mutation(file) {
-            Ok(report) => report,
-            Err(error) => {
-                return Ok(entry
-                    .measured(Status::Fail, "unreadable mutation report", threshold)
-                    .with_evidence(vec![error.to_string()]));
-            }
-        };
+    for report in &parsed {
         for (path, mutants) in report.files.iter().filter(|(path, _)| scope.matches(path)) {
             for mutant in &mutants.mutants {
                 if !on_changed_line(changed, path, mutant.location.start.line) {
@@ -3310,7 +3295,8 @@ mod tests {
             result: CaseResult::Passed,
         }];
 
-        let valid = validate_delivered_lock(&repo, valid_lock.clone()).unwrap();
+        let sup_doc = make_sup_doc();
+        let valid = validate_delivered_lock(&repo, &sup_doc, valid_lock.clone()).unwrap();
         assert!(valid.is_some());
         let valid_others = vec![(make_sup_doc(), valid)];
         assert_eq!(
@@ -3323,7 +3309,7 @@ mod tests {
 
         let mut bad_retired_sha = valid_lock.clone();
         bad_retired_sha.retires[0].sha256 = "0".repeat(64);
-        let rejected = validate_delivered_lock(&repo, bad_retired_sha).unwrap();
+        let rejected = validate_delivered_lock(&repo, &sup_doc, bad_retired_sha).unwrap();
         assert!(rejected.is_none());
         let rejected_others = vec![(make_sup_doc(), rejected)];
         assert!(replacement_targets_from(&good, &rejected_others).is_empty());
@@ -3336,15 +3322,170 @@ mod tests {
             rejected_retired[0]
         );
 
-        let mut bad_rep_sha = valid_lock;
+        let mut bad_rep_sha = valid_lock.clone();
         bad_rep_sha.tests[0].sha256 = "0".repeat(64);
-        let rejected_rep = validate_delivered_lock(&repo, bad_rep_sha).unwrap();
+        let rejected_rep = validate_delivered_lock(&repo, &sup_doc, bad_rep_sha).unwrap();
         assert!(rejected_rep.is_none());
         let rejected_rep_others = vec![(make_sup_doc(), rejected_rep)];
         assert!(replacement_targets_from(&good, &rejected_rep_others).is_empty());
         let rejected_rep_retired = retirements_from(&good, &rejected_rep_others, &passing_rep);
         assert_eq!(rejected_rep_retired.len(), 1);
         assert!(!rejected_rep_retired[0].replaced());
+
+        let colocated_doc = SpecDoc::from_parts(
+            SpecDir::parse("011-superseder").unwrap(),
+            "# 011\n\n## Supersedes\n\n- `good @AC-1`. Replaced by `@AC-2`.\n".into(),
+            None,
+            crate::scenarios::Parsed {
+                scenarios: vec![
+                    crate::scenarios::Scenario {
+                        title: "Other".into(),
+                        line: 10,
+                        tags: vec!["@AC-1".into()],
+                        outline: false,
+                        examples: 0,
+                        steps: vec![],
+                    },
+                    crate::scenarios::Scenario {
+                        title: "Replacement".into(),
+                        line: 20,
+                        tags: vec!["@AC-2".into()],
+                        outline: false,
+                        examples: 0,
+                        steps: vec![],
+                    },
+                ],
+                errors: vec![],
+            },
+        );
+        let mut colocated_bad_target = valid_lock.clone();
+        colocated_bad_target.tests = vec![
+            crate::lock::LockedTest {
+                file: "tests/acceptance/011-superseder/ac-1-rep.spec.ts".into(),
+                scenario: "@AC-1".into(),
+                sha256: valid_lock.tests[0].sha256.clone(),
+            },
+            crate::lock::LockedTest {
+                file: "tests/acceptance/011-superseder/ac-1-rep.spec.ts".into(),
+                scenario: "@AC-2".into(),
+                sha256: "0".repeat(64),
+            },
+        ];
+        assert!(
+            validate_delivered_lock(&repo, &colocated_doc, colocated_bad_target)
+                .unwrap()
+                .is_none()
+        );
+
+        let mut colocated_good_target = valid_lock;
+        colocated_good_target.tests = vec![
+            crate::lock::LockedTest {
+                file: "tests/acceptance/011-superseder/ac-1-rep.spec.ts".into(),
+                scenario: "@AC-1".into(),
+                sha256: "0".repeat(64),
+            },
+            crate::lock::LockedTest {
+                file: "tests/acceptance/011-superseder/ac-1-rep.spec.ts".into(),
+                scenario: "@AC-2".into(),
+                sha256: colocated_good_target.tests[0].sha256.clone(),
+            },
+        ];
+        assert!(
+            validate_delivered_lock(&repo, &colocated_doc, colocated_good_target)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn supplied_malformed_reports_fail_before_state_or_scope_skips() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("specs")).unwrap();
+        let repo = Repo::new(root.to_path_buf(), None);
+        let spec = SpecDir::parse("001-good").unwrap();
+        let doc = SpecDoc::from_parts(
+            spec.clone(),
+            "# 001\n".into(),
+            None,
+            crate::scenarios::Parsed {
+                scenarios: vec![],
+                errors: vec![],
+            },
+        );
+        let reports_dir = root.join("reports");
+        let acc_dir = reports_dir.join("acceptance");
+        std::fs::create_dir_all(&acc_dir).unwrap();
+
+        let approved_absent =
+            acceptance_tests(&repo, &spec, &doc, State::Approved, "main", &reports_dir).unwrap();
+        assert_eq!(approved_absent.status, Status::Skip);
+
+        std::fs::write(acc_dir.join("junit.xml"), "<not valid xml").unwrap();
+        let approved_malformed =
+            acceptance_tests(&repo, &spec, &doc, State::Approved, "main", &reports_dir).unwrap();
+        assert_eq!(approved_malformed.status, Status::Fail);
+        assert_eq!(approved_malformed.metric, "unreadable acceptance JUnit XML");
+
+        std::fs::write(
+            acc_dir.join("junit.xml"),
+            r#"<testsuites><testsuite name="a"><testcase classname="001-good/ac-1.spec.ts" name="@AC-1"/></testsuite></testsuites>"#,
+        )
+        .unwrap();
+        let approved_valid =
+            acceptance_tests(&repo, &spec, &doc, State::Approved, "main", &reports_dir).unwrap();
+        assert_eq!(approved_valid.status, Status::Skip);
+
+        let thresholds = Thresholds {
+            tiers: [(
+                "1".to_owned(),
+                crate::rules::TierThresholds {
+                    mutation: crate::rules::MutationThreshold {
+                        score: 70.0,
+                        minimum_mutants: 10,
+                    },
+                    new_flaky_acceptance_tests: 0,
+                    verifiers: 1,
+                    verifier_model_family: "any".into(),
+                    human_code_read: "always".into(),
+                },
+            )]
+            .into(),
+            mutation_scope: vec!["**/domain/**".into()],
+            static_analysis: crate::rules::StaticAnalysis { max_errors: 0 },
+        };
+        let docs_only: ChangedLines = Some([("README.md".to_owned(), [1].into())].into());
+        let mut_dir = reports_dir.join("mutation");
+        std::fs::create_dir_all(&mut_dir).unwrap();
+
+        std::fs::write(mut_dir.join("report.json"), "{not json").unwrap();
+        let mut_malformed = mutation(
+            &reports_dir,
+            &thresholds,
+            Some(1),
+            "001-good",
+            State::Delivered,
+            &docs_only,
+        )
+        .unwrap();
+        assert_eq!(mut_malformed.status, Status::Fail);
+        assert_eq!(mut_malformed.metric, "unreadable mutation report");
+
+        std::fs::write(
+            mut_dir.join("report.json"),
+            r#"{"schemaVersion":"2","files":{}}"#,
+        )
+        .unwrap();
+        let mut_valid_out_of_scope = mutation(
+            &reports_dir,
+            &thresholds,
+            Some(1),
+            "001-good",
+            State::Delivered,
+            &docs_only,
+        )
+        .unwrap();
+        assert_eq!(mut_valid_out_of_scope.status, Status::Skip);
     }
 
     #[test]

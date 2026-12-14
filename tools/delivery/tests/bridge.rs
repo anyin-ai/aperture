@@ -837,6 +837,16 @@ fn red_reporter_traces_safe_derived_aliases_only() {
         "  const output = result.unrelated();\n",
         "  expect(output).toBe(\"ok\");\n",
         "});\n",
+        "test(\"@AC-3 constant slice alias\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ stdout: \" ok \" }));\n",
+        "  const output = result.stdout.slice(0, 0);\n",
+        "  expect(output).toBe(\"ok\");\n",
+        "});\n",
+        "test(\"@AC-4 constant split alias\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ stdout: \" ok \" }));\n",
+        "  const output = result.stdout.split(\"\", 0);\n",
+        "  expect(output).toBe(\"ok\");\n",
+        "});\n",
     );
     std::fs::write(&spec_file, source).unwrap();
 
@@ -853,6 +863,8 @@ fn red_reporter_traces_safe_derived_aliases_only() {
         "const cases = [\n",
         "  { id: '1', title: '@AC-1 derived trim alias', testLine: 1, expectLine: 4, expectCol: 3 },\n",
         "  { id: '2', title: '@AC-2 unrelated method alias', testLine: 6, expectLine: 9, expectCol: 3 },\n",
+        "  { id: '3', title: '@AC-3 constant slice alias', testLine: 11, expectLine: 14, expectCol: 3 },\n",
+        "  { id: '4', title: '@AC-4 constant split alias', testLine: 16, expectLine: 19, expectCol: 3 },\n",
         "];\n",
         "for (const c of cases) {\n",
         "  const test = { id: c.id, title: c.title, location: { file: specFile, line: c.testLine } };\n",
@@ -895,7 +907,7 @@ fn red_reporter_traces_safe_derived_aliases_only() {
     let report: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&report_file).unwrap()).unwrap();
     let specs = report["suites"][0]["specs"].as_array().unwrap();
-    assert_eq!(specs.len(), 2, "{report}");
+    assert_eq!(specs.len(), 4, "{report}");
     let observed: Vec<bool> = specs
         .iter()
         .map(|spec| {
@@ -904,7 +916,7 @@ fn red_reporter_traces_safe_derived_aliases_only() {
                 .unwrap()
         })
         .collect();
-    assert_eq!(observed, vec![true, false]);
+    assert_eq!(observed, vec![true, false, false, false]);
 }
 
 #[test]
@@ -953,9 +965,9 @@ fn red_reporter_prefers_executed_when_location_over_unexecuted_branch() {
         "const reporter = new RedReporter();\n",
         "reporter.onBegin({ rootDir });\n",
         "const cases = [\n",
-        "  { id: '1', title: '@AC-1 executed when before unexecuted branch', testLine: 1, whenTitle: 'When planned', whenLine: 2, whenCol: 24, expectLine: 7, expectCol: 5 },\n",
-        "  { id: '2', title: '@AC-2 earlier when after later executed when', testLine: 10, whenTitle: 'When second', whenLine: 12, whenCol: 9, expectLine: 14, expectCol: 5 },\n",
-        "  { id: '3', title: '@AC-3 when inside unrelated helper', testLine: 17, whenTitle: 'When helper', whenLine: 19, whenCol: 18, expectLine: 23, expectCol: 5 },\n",
+        "  { id: '1', title: '@AC-1 executed when before unexecuted branch', testLine: 1, whenTitle: 'When planned', whenLine: 2, whenCol: 18, expectLine: 7, expectCol: 5 },\n",
+        "  { id: '2', title: '@AC-2 earlier when after later executed when', testLine: 10, whenTitle: 'When second', whenLine: 12, whenCol: 3, expectLine: 14, expectCol: 5 },\n",
+        "  { id: '3', title: '@AC-3 when inside unrelated helper', testLine: 17, whenTitle: 'When helper', whenLine: 19, whenCol: 12, expectLine: 23, expectCol: 5 },\n",
         "];\n",
         "for (const c of cases) {\n",
         "  const test = { id: c.id, title: c.title, location: { file: specFile, line: c.testLine } };\n",

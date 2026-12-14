@@ -12,6 +12,7 @@ use crate::rules::{AntiCheat, Globs, LineKind, ReviewRules, Scope};
 
 pub const ANTI_CHEAT: &str = "anti-cheat";
 pub const SELF_COMPARISON: &str = "self-comparison";
+const SUPPRESSION_WITHOUT_REASON: &str = "suppression-without-reason";
 const SELF_COMPARISON_MESSAGE: &str = "an assertion that compares a value with itself cannot fail and asserts nothing; assert on what the scenario's Then names (AGENTS.md, Behavior by Example)";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -41,12 +42,73 @@ struct Compiled<'a> {
 
 impl Compiled<'_> {
     fn matches(&self, text: &str) -> bool {
-        self.pattern.is_match(text)
-            && !self
-                .unless
-                .as_ref()
-                .is_some_and(|unless| unless.is_match(text))
+        let pattern_hit = match &self.unless {
+            None => self.pattern.is_match(text),
+            Some(unless) => self.pattern.find_iter(text).any(|found| {
+                !unless
+                    .find_at(text, found.start())
+                    .is_some_and(|exempt| exempt.start() == found.start())
+            }),
+        };
+        pattern_hit
+            || (self.rule.id == SUPPRESSION_WITHOUT_REASON && unreasoned_cfg_attr_allow(text))
     }
+}
+
+fn unreasoned_cfg_attr_allow(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(pos) = rest.find('#') {
+        rest = &rest[pos + 1..];
+        let after_bang = rest.strip_prefix('!').unwrap_or(rest);
+        let Some(after_bracket) = after_bang.strip_prefix('[') else {
+            continue;
+        };
+        let after_ws = after_bracket.trim_start();
+        let Some(after_attr) = after_ws.strip_prefix("cfg_attr") else {
+            continue;
+        };
+        let after_attr_ws = after_attr.trim_start();
+        if !after_attr_ws.starts_with('(') {
+            continue;
+        }
+        let (inner, tail) = match balanced(after_attr_ws) {
+            Some((inner, tail)) => (inner, tail),
+            None => (after_attr_ws[1..].to_owned(), ""),
+        };
+        let mut scan = inner.as_str();
+        while let Some(start) = find_call(scan, "allow") {
+            match balanced(&scan[start..]) {
+                Some((args, next)) => {
+                    if !has_rust_reason(&args) {
+                        return true;
+                    }
+                    scan = next;
+                }
+                None => {
+                    if !has_rust_reason(&scan[start + 1..]) {
+                        return true;
+                    }
+                    break;
+                }
+            }
+        }
+        rest = tail;
+    }
+    false
+}
+
+fn has_rust_reason(args: &str) -> bool {
+    let mut offset = 0;
+    while let Some(found) = args[offset..].find("reason") {
+        let at = offset + found;
+        let before = args[..at].chars().next_back();
+        let after = args[at + "reason".len()..].trim_start();
+        if !before.is_some_and(|c| c.is_alphanumeric() || c == '_') && after.starts_with('=') {
+            return true;
+        }
+        offset = at + "reason".len();
+    }
+    false
 }
 
 pub fn run(repo: &Repo, base: &str) -> Result<Vec<Hit>> {
@@ -390,6 +452,8 @@ fn self_equality(expression: &str) -> bool {
 fn normalized(expression: &str) -> String {
     let mut out = String::with_capacity(expression.len());
     let mut quote: Option<char> = None;
+    let mut in_regex = false;
+    let mut in_class = false;
     let mut escaped = false;
     for c in expression.chars() {
         if let Some(q) = quote {
@@ -403,9 +467,32 @@ fn normalized(expression: &str) -> String {
             }
             continue;
         }
+        if in_regex {
+            out.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '[' {
+                in_class = true;
+            } else if c == ']' {
+                in_class = false;
+            } else if c == '/' && !in_class {
+                in_regex = false;
+            }
+            continue;
+        }
         match c {
             '"' | '\'' | '`' => {
                 quote = Some(c);
+                out.push(c);
+            }
+            '/' if !out.chars().next_back().is_some_and(|prev| {
+                prev.is_alphanumeric()
+                    || matches!(prev, '_' | '$' | ')' | ']' | '}' | '"' | '\'' | '`')
+            }) =>
+            {
+                in_regex = true;
                 out.push(c);
             }
             _ if c.is_whitespace() => {}
@@ -803,5 +890,97 @@ mod tests {
         assert_eq!(hits.len(), 1, "{hits:?}");
         assert!(hits[0].removed);
         assert_eq!(hits[0].rule, "weakened-assertion");
+    }
+
+    #[test]
+    fn suppression_exemptions_apply_per_directive_not_per_line() {
+        let mut cfg = config();
+        cfg.rules.push(rule(
+            "rust-suppression",
+            Scope::Any,
+            LineKind::Added,
+            r"#!?\[allow\(",
+            Some(r"#!?\[allow\([^)]*reason\s*="),
+        ));
+        let unreasoned_first = concat!(
+            "#[",
+            "allow(dead_code)] ",
+            "#[",
+            "allow(unused_variables, reason = \"kept for symmetry\")]"
+        );
+        let reasoned_first = concat!(
+            "#[",
+            "allow(unused_variables, reason = \"kept for symmetry\")] ",
+            "#[",
+            "allow(dead_code)]"
+        );
+        let both_reasoned = concat!(
+            "#[",
+            "allow(dead_code, reason = \"used in tests\")] ",
+            "#[",
+            "allow(unused_variables, reason = \"kept for symmetry\")]"
+        );
+        let hits = scan(
+            &cfg,
+            &[
+                line("src/a.rs", 1, unreasoned_first, true),
+                line("src/b.rs", 1, reasoned_first, true),
+                line("src/c.rs", 1, both_reasoned, true),
+            ],
+        )
+        .unwrap();
+        let paths: Vec<_> = hits.iter().map(|hit| hit.path.as_str()).collect();
+        assert_eq!(paths, ["src/a.rs", "src/b.rs"]);
+    }
+
+    #[test]
+    fn conditional_rust_allows_require_a_reason() {
+        let bare = concat!("#[", "cfg_attr(test, allow(dead_code))]");
+        let inner = concat!(
+            "#![",
+            "cfg_attr(all(test, feature = \"x\"), allow(dead_code))]"
+        );
+        let reasoned = concat!(
+            "#[",
+            "cfg_attr(test, allow(dead_code, reason = \"used in tests\"))]"
+        );
+        let mixed = concat!(
+            "#[",
+            "cfg_attr(test, allow(dead_code, reason = \"ok\"), allow(unused))]"
+        );
+        let other = concat!("#[", "cfg_attr(test, derive(Debug))]");
+        let lines = [
+            line("src/a.rs", 1, bare, true),
+            line("src/b.rs", 1, inner, true),
+            line("src/c.rs", 1, reasoned, true),
+            line("src/d.rs", 1, mixed, true),
+            line("src/e.rs", 1, other, true),
+        ];
+        let hits = scan(&config(), &lines).unwrap();
+        let paths: Vec<_> = hits.iter().map(|hit| hit.path.as_str()).collect();
+        assert_eq!(paths, ["src/a.rs", "src/b.rs", "src/d.rs"]);
+        assert!(
+            hits.iter()
+                .all(|hit| hit.rule == SUPPRESSION_WITHOUT_REASON)
+        );
+    }
+
+    #[test]
+    fn self_comparison_preserves_whitespace_inside_regex_literals() {
+        for text in [
+            "expect(/a b/.test(input)).toBe(/ab/.test(input));",
+            r"expect(/a\/ b/.test(input)).toBe(/a\/b/.test(input));",
+            "expect(/[a/ b]/.test(input)).toBe(/[a/b]/.test(input));",
+            "expect(input.match(/a b/)).toEqual(input.match(/ab/));",
+        ] {
+            assert!(!self_comparison(text), "{text}");
+        }
+        for text in [
+            "expect(/a b/.test(input)).toBe( /a b/ .test( input ) );",
+            "expect(a / b).toBe(a/b);",
+            "expect(f(a) / g(b)).toBe(f(a)/g(b));",
+        ] {
+            assert!(self_comparison(text), "{text}");
+        }
     }
 }

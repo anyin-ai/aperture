@@ -5,7 +5,7 @@ use glob::{MatchOptions, Pattern};
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
-use crate::repo::SpecDir;
+use crate::spec_dir::SpecDir;
 
 pub const ROLES: &str = "quality/roles.yaml";
 pub const REVIEW_RULES: &str = "quality/review-rules.yaml";

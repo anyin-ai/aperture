@@ -501,6 +501,31 @@ function describeCalleeStatus(expr: ts.Expression): TestRegistrationStatus | nul
   return null;
 }
 
+function evalStaticBool(
+  expr: ts.Expression,
+  scope: ReadonlyMap<string, string | null>,
+): boolean | null {
+  const unwrapped = unwrapExpr(expr);
+  if (unwrapped.kind === ts.SyntaxKind.TrueKeyword) {
+    return true;
+  }
+  if (
+    unwrapped.kind === ts.SyntaxKind.FalseKeyword ||
+    unwrapped.kind === ts.SyntaxKind.NullKeyword
+  ) {
+    return false;
+  }
+  if (
+    ts.isPrefixUnaryExpression(unwrapped) &&
+    unwrapped.operator === ts.SyntaxKind.ExclamationToken
+  ) {
+    const inner = evalStaticBool(unwrapped.operand, scope);
+    return inner === null ? null : !inner;
+  }
+  const str = evalStaticString(unwrapped, scope);
+  return str === null ? null : str.length > 0;
+}
+
 function evalStaticString(
   expr: ts.Expression,
   scope: ReadonlyMap<string, string | null>,
@@ -537,6 +562,13 @@ function evalStaticString(
       return null;
     }
     return left + right;
+  }
+  if (ts.isConditionalExpression(unwrapped)) {
+    const cond = evalStaticBool(unwrapped.condition, scope);
+    if (cond === null) {
+      return null;
+    }
+    return evalStaticString(cond ? unwrapped.whenTrue : unwrapped.whenFalse, scope);
   }
   return null;
 }

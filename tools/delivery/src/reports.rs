@@ -68,9 +68,11 @@ struct SuiteCounts {
     declared_tests: Option<usize>,
     declared_failures: usize,
     declared_errors: usize,
+    declared_skipped: Option<usize>,
     parsed_cases: usize,
     failure_cases: usize,
     error_cases: usize,
+    skipped_cases: usize,
 }
 
 fn validate_suite_counts(counts: &SuiteCounts) -> std::result::Result<(), String> {
@@ -92,6 +94,14 @@ fn validate_suite_counts(counts: &SuiteCounts) -> std::result::Result<(), String
         return Err(format!(
             "JUnit <{}> declares {} error(s), but only {} testcase(s) with <error> were parsed",
             counts.tag, counts.declared_errors, counts.error_cases
+        ));
+    }
+    if let Some(declared_skipped) = counts.declared_skipped
+        && counts.skipped_cases != declared_skipped
+    {
+        return Err(format!(
+            "JUnit <{}> declares {} skipped test(s), but {} skipped testcase(s) were parsed",
+            counts.tag, declared_skipped, counts.skipped_cases
         ));
     }
     Ok(())
@@ -139,6 +149,9 @@ pub fn parse_junit(xml: &str) -> std::result::Result<Vec<JunitCase>, String> {
                         if current_has_error {
                             suite.error_cases += 1;
                         }
+                        if matches!(case.result, CaseResult::Skipped) {
+                            suite.skipped_cases += 1;
+                        }
                     }
                     current_has_failure = false;
                     current_has_error = false;
@@ -151,6 +164,7 @@ pub fn parse_junit(xml: &str) -> std::result::Result<Vec<JunitCase>, String> {
                         parent.parsed_cases += counts.parsed_cases;
                         parent.failure_cases += counts.failure_cases;
                         parent.error_cases += counts.error_cases;
+                        parent.skipped_cases += counts.skipped_cases;
                     }
                 }
                 (None, false)
@@ -221,9 +235,11 @@ pub fn parse_junit(xml: &str) -> std::result::Result<Vec<JunitCase>, String> {
                     declared_tests: parse_optional_count("tests")?,
                     declared_failures: parse_optional_count("failures")?.unwrap_or(0),
                     declared_errors: parse_optional_count("errors")?.unwrap_or(0),
+                    declared_skipped: parse_optional_count("skipped")?,
                     parsed_cases: 0,
                     failure_cases: 0,
                     error_cases: 0,
+                    skipped_cases: 0,
                 };
                 if empty {
                     validate_suite_counts(&counts)?;
@@ -541,25 +557,35 @@ fn resolve_sarif_rule<'a>(
     driver: &'a serde_json::Map<String, Value>,
     driver_rules: &'a [Value],
     extensions: &'a [(Option<&'a str>, &'a [Value])],
-    rule_id: &str,
+    rule_id: &'a str,
     context: &str,
-) -> std::result::Result<(SarifComponent, Option<ResolvedSarifRule<'a>>), String> {
-    let (component, rules, mut resolved) = if let Some(rule_ref_val) = result.get("rule") {
+) -> std::result::Result<(SarifComponent, Option<ResolvedSarifRule<'a>>, &'a str), String> {
+    let (component, rules, mut resolved, effective_rule_id) = if let Some(rule_ref_val) =
+        result.get("rule")
+    {
         let rule_ref = rule_ref_val
             .as_object()
             .ok_or_else(|| format!("{context}.rule must be an object"))?;
         let rule_ctx = format!("{context}.rule");
         let (component, resolved) =
             resolve_descriptor_ref(rule_ref, driver, driver_rules, extensions, &rule_ctx)?;
+        let ref_id = rule_ref
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty());
         if !rule_id.is_empty()
-            && let Some(ref_id) = rule_ref.get("id").and_then(Value::as_str)
-            && !ref_id.is_empty()
+            && let Some(ref_id) = ref_id
             && ref_id != rule_id
         {
             return Err(format!(
                 "{context} has inconsistent SARIF rule selectors: ruleId {rule_id:?} disagrees with rule.id {ref_id:?}"
             ));
         }
+        let effective_rule_id = if !rule_id.is_empty() {
+            rule_id
+        } else {
+            ref_id.unwrap_or("")
+        };
         let (_, rules) = resolve_sarif_component(
             rule_ref.get("toolComponent"),
             driver,
@@ -567,9 +593,9 @@ fn resolve_sarif_rule<'a>(
             extensions,
             &rule_ctx,
         )?;
-        (component, rules, resolved)
+        (component, rules, resolved, effective_rule_id)
     } else {
-        (SarifComponent::Driver, driver_rules, None)
+        (SarifComponent::Driver, driver_rules, None, rule_id)
     };
     if let Some(idx_val) = result.get("ruleIndex") {
         let idx = idx_val
@@ -593,7 +619,7 @@ fn resolve_sarif_rule<'a>(
         resolved = merge_resolved_rule(resolved, by_id, context)?;
         check_resolved_rule_field(resolved, "id", rule_id, context)?;
     }
-    Ok((component, resolved))
+    Ok((component, resolved, effective_rule_id))
 }
 
 fn parse_invocation_overrides<'a>(
@@ -827,7 +853,7 @@ pub fn parse_sarif(value: &Value) -> std::result::Result<Vec<SarifResult>, Strin
                     }
                 }
             };
-            let (resolved_component, resolved_rule) =
+            let (resolved_component, resolved_rule, effective_rule_id) =
                 resolve_sarif_rule(result, driver, driver_rules, &extensions, rule_id, &context)?;
             let level = match result.get("level") {
                 Some(val) => {
@@ -849,7 +875,7 @@ pub fn parse_sarif(value: &Value) -> std::result::Result<Vec<SarifResult>, Strin
                             &invocation_overrides[inv_idx],
                             resolved_component,
                             resolved_rule,
-                            rule_id,
+                            effective_rule_id,
                             rule_guid,
                             &context,
                         )?
@@ -858,7 +884,7 @@ pub fn parse_sarif(value: &Value) -> std::result::Result<Vec<SarifResult>, Strin
                             &invocation_overrides[0],
                             resolved_component,
                             resolved_rule,
-                            rule_id,
+                            effective_rule_id,
                             rule_guid,
                             &context,
                         )?
@@ -868,7 +894,7 @@ pub fn parse_sarif(value: &Value) -> std::result::Result<Vec<SarifResult>, Strin
                                 inv_ov,
                                 resolved_component,
                                 resolved_rule,
-                                rule_id,
+                                effective_rule_id,
                                 rule_guid,
                                 &context,
                             )?
@@ -892,8 +918,8 @@ pub fn parse_sarif(value: &Value) -> std::result::Result<Vec<SarifResult>, Strin
                     }
                 }
             };
-            let rule = if !rule_id.is_empty() {
-                rule_id
+            let rule = if !effective_rule_id.is_empty() {
+                effective_rule_id
             } else {
                 resolved_rule
                     .and_then(|r| r.rule.get("id"))
@@ -1466,6 +1492,56 @@ mod tests {
         assert_eq!(parsed[0].rule, "no-eval");
         assert_eq!(parsed[1].level, "error");
         assert_eq!(parsed[1].rule, "no-eval");
+    }
+
+    #[test]
+    fn junit_validates_declared_skipped_counts() {
+        for bad in [
+            r#"<testsuite tests="1" skipped="1"><testcase name="example"/></testsuite>"#,
+            r#"<testsuite tests="1" skipped="0"><testcase name="example"><skipped/></testcase></testsuite>"#,
+            r#"<testsuite name="s" skipped="1"/>"#,
+            r#"<testsuites tests="2" skipped="1"><testsuite name="s1" tests="1"><testcase name="a"/></testsuite><testsuite name="s2" tests="1"><testcase name="b"/></testsuite></testsuites>"#,
+            r#"<testsuite name="s" skipped="abc"><testcase name="a"/></testsuite>"#,
+            r#"<testsuite name="s" skipped="-1"><testcase name="a"/></testsuite>"#,
+        ] {
+            assert!(parse_junit(bad).is_err(), "expected error for {bad}");
+        }
+
+        for good in [
+            r#"<testsuite name="s" skipped="0"/>"#,
+            r#"<testsuites id="" name="" tests="2" failures="0" skipped="1" errors="0"><testsuite name="spec.ts" tests="2" failures="0" skipped="1" errors="0"><testcase name="a" classname="spec.ts"/><testcase name="b" classname="spec.ts"><skipped/></testcase></testsuite></testsuites>"#,
+            r#"<testsuites><testsuite name="s1" tests="1"><testcase name="a"/></testsuite><testsuite name="s2" tests="1" skipped="1"><testcase name="b"><skipped/></testcase></testsuite></testsuites>"#,
+            r#"<testsuites tests="2" skipped="1"><testsuite name="s1" tests="1"><testcase name="a"/></testsuite><testsuite name="s2" tests="1"><testcase name="b"><skipped/></testcase></testsuite></testsuites>"#,
+        ] {
+            assert!(parse_junit(good).is_ok(), "expected ok for {good}");
+        }
+    }
+
+    #[test]
+    fn sarif_preserves_nested_rule_id_without_rule_table() {
+        let with_override: Value = serde_json::from_str(
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint"}},"invocations":[{"executionSuccessful":true,"ruleConfigurationOverrides":[
+              {"descriptor":{"id":"R"},"configuration":{"level":"error"}}
+            ]}],"results":[
+              {"rule":{"id":"R"},"message":{"text":"nested rule id"}}
+            ]}]}"#,
+        )
+        .unwrap();
+        let parsed = parse_sarif(&with_override).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].level, "error");
+        assert_eq!(parsed[0].rule, "R");
+
+        let without_override: Value = serde_json::from_str(
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint"}},"results":[
+              {"rule":{"id":"R"},"message":{"text":"nested rule id"}}
+            ]}]}"#,
+        )
+        .unwrap();
+        let parsed = parse_sarif(&without_override).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].level, "warning");
+        assert_eq!(parsed[0].rule, "R");
     }
 
     #[test]

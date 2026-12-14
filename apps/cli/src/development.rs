@@ -465,37 +465,3 @@ fn doctor(repo: &Repo) -> bool {
         false
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_packet_recomputes_instead_of_reading_cached_scorecard() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        std::fs::create_dir_all(root.join("specs/013-approved-only")).unwrap();
-        std::fs::write(
-            root.join("specs/013-approved-only/verification.json"),
-            "{not valid json",
-        )
-        .unwrap();
-        let repo = Repo::new(root.to_path_buf(), None);
-
-        let err = verify(
-            &repo,
-            Verify::Spec {
-                spec: "013-approved-only".to_owned(),
-                json: false,
-                packet: true,
-                base: None,
-                reports: None,
-            },
-        )
-        .unwrap_err();
-        assert!(
-            !err.to_string().contains("verification.json"),
-            "default --packet should recompute instead of reading cached verification.json: {err}"
-        );
-    }
-}

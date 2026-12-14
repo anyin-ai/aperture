@@ -14,6 +14,7 @@ use crate::git;
 use crate::lock::{self, Lock, LockedTest, Retired};
 use crate::markdown;
 use crate::repo::{self, IsolatedMetadata, Repo, SpecDir};
+use crate::scenarios::outline_row_id;
 use crate::spec::SpecDoc;
 
 pub const RED: &str = "red-proof";
@@ -703,13 +704,19 @@ impl StagedAcceptance {
             std::os::unix::fs::symlink(&real_nm, staged_acceptance.join("node_modules"))
                 .map_err(|error| Error::io(&staged_acceptance.join("node_modules"), &error))?;
         }
-        #[cfg(unix)]
-        for top in ["AGENTS.md", "docs", "quality", "specs"] {
+        for top in STAGED_VISIBLE_ROOTS {
             let src = repo.path(top);
-            if src.exists() {
-                let target = std::fs::canonicalize(&src).unwrap_or(src);
-                std::os::unix::fs::symlink(&target, staged.root.join(top))
-                    .map_err(|error| Error::io(&staged.root.join(top), &error))?;
+            let Ok(meta) = std::fs::symlink_metadata(&src) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            let dst = staged.root.join(top);
+            if meta.file_type().is_dir() {
+                copy_tree_readonly(&src, &dst)?;
+            } else if meta.file_type().is_file() {
+                copy_file_readonly(&src, &dst)?;
             }
         }
         Ok(staged)
@@ -719,6 +726,8 @@ impl StagedAcceptance {
         Repo::new(self.root.clone(), Some(tooling.to_path_buf()))
     }
 }
+
+const STAGED_VISIBLE_ROOTS: [&str; 4] = ["AGENTS.md", "docs", "quality", "specs"];
 
 fn copy_file_readonly(src: &Path, dst: &Path) -> Result<()> {
     if let Some(parent) = dst.parent() {
@@ -735,7 +744,10 @@ fn copy_file_readonly(src: &Path, dst: &Path) -> Result<()> {
 }
 
 fn copy_tree_readonly(src: &Path, dst: &Path) -> Result<()> {
-    if !src.is_dir() {
+    let Ok(src_meta) = std::fs::symlink_metadata(src) else {
+        return Ok(());
+    };
+    if src_meta.file_type().is_symlink() || !src_meta.file_type().is_dir() {
         return Ok(());
     }
     std::fs::create_dir_all(dst).map_err(|error| Error::io(dst, &error))?;
@@ -746,10 +758,16 @@ fn copy_tree_readonly(src: &Path, dst: &Path) -> Result<()> {
             continue;
         }
         let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         let target = dst.join(&name);
-        if path.is_dir() {
+        if meta.file_type().is_dir() {
             copy_tree_readonly(&path, &target)?;
-        } else if path.is_file() {
+        } else if meta.file_type().is_file() {
             copy_file_readonly(&path, &target)?;
         }
     }
@@ -835,6 +853,7 @@ struct ProofCompose {
     compose_file: Option<PathBuf>,
     env_file: Option<PathBuf>,
     cleanup_on_drop: bool,
+    docker_available_before: bool,
 }
 
 impl ProofCompose {
@@ -843,13 +862,24 @@ impl ProofCompose {
             .map(|cwd| cwd.join("deploy/compose/compose.yaml"))
             .filter(|path| path.is_file());
         let env_file = product_cwd.map(|cwd| cwd.join("deploy/config/.env"));
-        Ok(Self {
+        let mut proof = Self {
             project: unique_compose_project(),
             edge_port: allocate_edge_port()?,
             compose_file,
             env_file,
             cleanup_on_drop,
-        })
+            docker_available_before: false,
+        };
+        if cleanup_on_drop {
+            proof.record_before_probe(Path::new("docker"));
+        }
+        Ok(proof)
+    }
+
+    fn record_before_probe(&mut self, docker: &Path) {
+        if self.project.starts_with("aperture-red-") {
+            self.docker_available_before = self.probe_labeled_resources(docker).is_ok();
+        }
     }
 
     fn apply(&self, command: &mut Command) {
@@ -860,26 +890,42 @@ impl ProofCompose {
             .env("ACCEPTANCE_EDGE_PORT", &port);
     }
 
-    fn has_labeled_resources(&self, docker: &Path) -> bool {
+    fn probe_labeled_resources(&self, docker: &Path) -> Result<bool> {
         let filter = format!("label=com.docker.compose.project={}", self.project);
         for args in [
             &["ps", "-a", "-q", "--filter", filter.as_str()][..],
             &["network", "ls", "-q", "--filter", filter.as_str()][..],
             &["volume", "ls", "-q", "--filter", filter.as_str()][..],
         ] {
-            let Ok(output) = Command::new(docker).args(args).output() else {
-                return false;
-            };
-            if output.status.success() && !String::from_utf8_lossy(&output.stdout).trim().is_empty()
-            {
-                return true;
+            let output = Command::new(docker).args(args).output().map_err(|error| {
+                Error::new(format!(
+                    "cannot inspect Docker resources for RED proof Compose project {}: {error}",
+                    self.project
+                ))
+            })?;
+            if !output.status.success() {
+                return Err(Error::new(format!(
+                    "failed to inspect Docker resources for RED proof Compose project {} ({})",
+                    self.project, output.status
+                )));
+            }
+            if !String::from_utf8_lossy(&output.stdout).trim().is_empty() {
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 
     fn cleanup_with(&self, docker: &Path) -> Result<()> {
-        if !self.project.starts_with("aperture-red-") || !self.has_labeled_resources(docker) {
+        if !self.project.starts_with("aperture-red-") {
+            return Ok(());
+        }
+        let has_resources = match self.probe_labeled_resources(docker) {
+            Ok(found) => found,
+            Err(_) if !self.docker_available_before => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if !has_resources {
             return Ok(());
         }
         let mut down = Command::new(docker);
@@ -1477,6 +1523,60 @@ impl LoadedPolicy {
     }
 }
 
+fn collect_visible_tree_hashes(
+    root: &Path,
+    dir: &Path,
+    out: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return Ok(());
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(dir).map_err(|error| Error::io(dir, &error))? {
+        let entry = entry.map_err(|error| Error::io(dir, &error))?;
+        let name = entry.file_name();
+        if name == "node_modules" {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(entry_meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if entry_meta.file_type().is_symlink() {
+            continue;
+        }
+        if entry_meta.file_type().is_dir() {
+            collect_visible_tree_hashes(root, &path, out)?;
+        } else if entry_meta.file_type().is_file()
+            && let Ok(rel) = path.strip_prefix(root)
+        {
+            let key = rel.to_string_lossy().replace('\\', "/");
+            out.insert(key, lock::sha256(&path)?);
+        }
+    }
+    Ok(())
+}
+
+fn collect_visible_hashes(root: &Path, out: &mut BTreeMap<String, String>) -> Result<()> {
+    for top in STAGED_VISIBLE_ROOTS {
+        let path = root.join(top);
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.file_type().is_dir() {
+            collect_visible_tree_hashes(root, &path, out)?;
+        } else if meta.file_type().is_file() {
+            out.insert(top.to_owned(), lock::sha256(&path)?);
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct InputSnapshot {
     runner: String,
@@ -1547,7 +1647,8 @@ impl InputSnapshot {
             config.insert(pw_key, lock::sha256(&pw_path)?);
         }
         let mut docs = BTreeMap::new();
-        let doc_repo = if cfg!(unix) { exec_repo } else { source_repo };
+        let doc_repo = exec_repo;
+        collect_visible_hashes(&doc_repo.root, &mut docs)?;
         if use_loaded_doc {
             docs.insert(doc.dir.spec(), lock::sha256_bytes(doc.text.as_bytes()));
             if let Some(plan) = &doc.plan {
@@ -1696,17 +1797,117 @@ fn outcome_matches_case(outcome: &Outcome, case: &acceptance::TestCase) -> bool 
     }
 }
 
-pub fn cross_check_outcomes(cases: &[acceptance::TestCase], outcomes: &[Outcome]) -> Vec<Finding> {
+fn matching_scenario<'a>(
+    case: &acceptance::TestCase,
+    scenarios: &'a [crate::scenarios::Scenario],
+) -> Option<&'a crate::scenarios::Scenario> {
+    scenarios.iter().find(|scenario| {
+        scenario
+            .ac_tag()
+            .is_some_and(|tag| case.tags.iter().any(|case_tag| case_tag == tag))
+    })
+}
+
+fn cross_check_outcomes_with_scenarios(
+    cases: &[acceptance::TestCase],
+    outcomes: &[Outcome],
+    scenarios: &[crate::scenarios::Scenario],
+) -> Vec<Finding> {
     let mut findings = Vec::new();
     for case in cases {
-        if !outcomes
+        let matched: Vec<&Outcome> = outcomes
             .iter()
-            .any(|outcome| outcome_matches_case(outcome, case))
-        {
+            .filter(|outcome| outcome_matches_case(outcome, case))
+            .collect();
+        if matched.is_empty() {
             findings.push(
                 Finding::new(
                     RED,
                     format!("{}: test {:?} did not run", case.file, case.title),
+                )
+                .at(&case.file),
+            );
+            continue;
+        }
+        let Some(scenario) = matching_scenario(case, scenarios) else {
+            continue;
+        };
+        if !scenario.outline {
+            if matched.len() != 1 {
+                findings.push(
+                    Finding::new(
+                        RED,
+                        format!(
+                            "{}: test {:?} ran {} time(s), expected 1",
+                            case.file,
+                            case.title,
+                            matched.len()
+                        ),
+                    )
+                    .at(&case.file),
+                );
+            }
+            continue;
+        }
+        let expected = scenario.examples.max(1);
+        let tag = scenario.ac_tag().unwrap_or_default();
+        let mut seen = BTreeSet::new();
+        let mut duplicates = Vec::new();
+        let mut unknown = Vec::new();
+        for outcome in &matched {
+            match outline_row_id(&outcome.title, tag) {
+                Some(row) if row <= expected => {
+                    if !seen.insert(row) && !duplicates.contains(&row) {
+                        duplicates.push(row);
+                    }
+                }
+                Some(row) => unknown.push(format!("row {row}")),
+                None => unknown.push(format!("{:?}", outcome.title)),
+            }
+        }
+        if !unknown.is_empty() {
+            findings.push(
+                Finding::new(
+                    RED,
+                    format!(
+                        "{}: test {:?} reported unknown outline row(s): {}",
+                        case.file,
+                        case.title,
+                        unknown.join(", ")
+                    ),
+                )
+                .at(&case.file),
+            );
+        }
+        if !duplicates.is_empty() {
+            let list: Vec<String> = duplicates.iter().map(|row| format!("row {row}")).collect();
+            findings.push(
+                Finding::new(
+                    RED,
+                    format!(
+                        "{}: test {:?} reported duplicate outline row(s): {}",
+                        case.file,
+                        case.title,
+                        list.join(", ")
+                    ),
+                )
+                .at(&case.file),
+            );
+        }
+        let missing_rows: Vec<String> = (1..=expected)
+            .filter(|row| !seen.contains(row))
+            .map(|row| format!("row {row}"))
+            .collect();
+        if !missing_rows.is_empty() {
+            findings.push(
+                Finding::new(
+                    RED,
+                    format!(
+                        "{}: test {:?} is missing outline row(s): {}",
+                        case.file,
+                        case.title,
+                        missing_rows.join(", ")
+                    ),
                 )
                 .at(&case.file),
             );
@@ -1727,6 +1928,10 @@ pub fn cross_check_outcomes(cases: &[acceptance::TestCase], outcomes: &[Outcome]
         }
     }
     findings
+}
+
+pub fn cross_check_outcomes(cases: &[acceptance::TestCase], outcomes: &[Outcome]) -> Vec<Finding> {
+    cross_check_outcomes_with_scenarios(cases, outcomes, &[])
 }
 
 fn check_execution_hashes(
@@ -1976,7 +2181,11 @@ pub fn lock(
     }
     let outcomes = evaluate(&report, &doc.what_enters());
     findings.extend(outcomes.iter().filter_map(Outcome::finding));
-    findings.extend(cross_check_outcomes(&cases, &outcomes));
+    findings.extend(cross_check_outcomes_with_scenarios(
+        &cases,
+        &outcomes,
+        &doc.scenarios,
+    ));
     findings.extend(check_execution_hashes(&outcomes, &snapshot_before.tests));
     let staged_after = InputSnapshot::capture_staged(&exec_repo, repo, &doc)?;
     let repo_after = InputSnapshot::capture_source(repo, &doc)?;
@@ -3428,6 +3637,7 @@ mod tests {
             compose_file: None,
             env_file: None,
             cleanup_on_drop: false,
+            docker_available_before: true,
         };
         let (guard_docker, guard_log) = make_fake_docker("guard", "echo unexpected");
         existing.cleanup_with(&guard_docker).unwrap();
@@ -3464,6 +3674,274 @@ mod tests {
         let err = with_env.cleanup_with(&fail_docker).unwrap_err().to_string();
         assert!(err.contains(&with_env.project), "{err}");
         assert!(!err.contains(secret), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn proof_compose_reports_probe_failure_only_when_docker_was_available_before() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let make_fake_docker = |name: &str, body: &str| -> PathBuf {
+            let script = dir.path().join(format!("{name}.sh"));
+            std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+            script
+        };
+
+        let ok_empty = make_fake_docker("ok-empty", "exit 0");
+        let daemon_down = make_fake_docker("daemon-down", "exit 1");
+        let missing = Path::new("/nonexistent/aperture-missing-docker");
+
+        let mut available_before = ProofCompose::new(None, false).unwrap();
+        available_before.record_before_probe(&ok_empty);
+        assert!(available_before.docker_available_before);
+        available_before.cleanup_with(&ok_empty).unwrap();
+
+        let err = available_before
+            .cleanup_with(&daemon_down)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(&available_before.project), "{err}");
+
+        let missing_err = available_before
+            .cleanup_with(missing)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            missing_err.contains(&available_before.project),
+            "{missing_err}"
+        );
+
+        let mut unavailable_before = ProofCompose::new(None, false).unwrap();
+        unavailable_before.record_before_probe(&daemon_down);
+        assert!(!unavailable_before.docker_available_before);
+        unavailable_before.cleanup_with(&daemon_down).unwrap();
+        unavailable_before.cleanup_with(missing).unwrap();
+    }
+
+    #[test]
+    fn cross_check_outcomes_enforces_declared_outline_row_cardinality() {
+        let scenarios = vec![
+            crate::scenarios::Scenario {
+                title: "outline".into(),
+                line: 1,
+                tags: vec!["@AC-1".into()],
+                outline: true,
+                examples: 2,
+                steps: vec![],
+            },
+            crate::scenarios::Scenario {
+                title: "plain".into(),
+                line: 10,
+                tags: vec!["@AC-2".into()],
+                outline: false,
+                examples: 0,
+                steps: vec![],
+            },
+        ];
+        let cases = vec![
+            acceptance::TestCase {
+                file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
+                title: "@AC-1 row ${row}".into(),
+                line: 2,
+                tags: vec!["@AC-1".into()],
+            },
+            acceptance::TestCase {
+                file: "tests/acceptance/001-good/ac-2.spec.ts".into(),
+                title: "@AC-2 plain".into(),
+                line: 2,
+                tags: vec!["@AC-2".into()],
+            },
+        ];
+        let row1 = Outcome {
+            file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
+            title: "@AC-1 row 1".into(),
+            line: Some(2),
+            file_sha256_begin: None,
+            file_sha256_end: None,
+            verdict: Verdict::Red,
+        };
+        let row2 = Outcome {
+            file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
+            title: "@AC-1 row 2".into(),
+            line: Some(2),
+            file_sha256_begin: None,
+            file_sha256_end: None,
+            verdict: Verdict::Red,
+        };
+        let row3 = Outcome {
+            file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
+            title: "@AC-1 row 3".into(),
+            line: Some(2),
+            file_sha256_begin: None,
+            file_sha256_end: None,
+            verdict: Verdict::Red,
+        };
+        let plain = Outcome {
+            file: "tests/acceptance/001-good/ac-2.spec.ts".into(),
+            title: "@AC-2 plain".into(),
+            line: Some(2),
+            file_sha256_begin: None,
+            file_sha256_end: None,
+            verdict: Verdict::Red,
+        };
+
+        assert!(
+            cross_check_outcomes_with_scenarios(
+                &cases,
+                &[row1.clone(), row2.clone(), plain.clone()],
+                &scenarios,
+            )
+            .is_empty()
+        );
+
+        let duplicate_row1_missing_row2 = cross_check_outcomes_with_scenarios(
+            &cases,
+            &[row1.clone(), row1.clone(), plain.clone()],
+            &scenarios,
+        );
+        assert_eq!(
+            duplicate_row1_missing_row2.len(),
+            2,
+            "{duplicate_row1_missing_row2:?}"
+        );
+        assert!(
+            duplicate_row1_missing_row2
+                .iter()
+                .any(|f| f.message.contains("duplicate outline row(s): row 1")),
+            "{duplicate_row1_missing_row2:?}"
+        );
+        assert!(
+            duplicate_row1_missing_row2
+                .iter()
+                .any(|f| f.message.contains("missing outline row(s): row 2")),
+            "{duplicate_row1_missing_row2:?}"
+        );
+
+        let missing_row =
+            cross_check_outcomes_with_scenarios(&cases, &[row1.clone(), plain.clone()], &scenarios);
+        assert_eq!(missing_row.len(), 1, "{missing_row:?}");
+        assert!(
+            missing_row[0]
+                .message
+                .contains("missing outline row(s): row 2"),
+            "{}",
+            missing_row[0]
+        );
+
+        let extra_row = cross_check_outcomes_with_scenarios(
+            &cases,
+            &[row1.clone(), row2.clone(), row3, plain.clone()],
+            &scenarios,
+        );
+        assert_eq!(extra_row.len(), 1, "{extra_row:?}");
+        assert!(
+            extra_row[0]
+                .message
+                .contains("unknown outline row(s): row 3"),
+            "{}",
+            extra_row[0]
+        );
+
+        let duplicate_plain = cross_check_outcomes_with_scenarios(
+            &cases,
+            &[row1, row2, plain.clone(), plain],
+            &scenarios,
+        );
+        assert_eq!(duplicate_plain.len(), 1, "{duplicate_plain:?}");
+        assert!(
+            duplicate_plain[0]
+                .message
+                .contains("ran 2 time(s), expected 1"),
+            "{}",
+            duplicate_plain[0]
+        );
+    }
+
+    #[test]
+    fn staged_acceptance_copies_visible_roots_readonly_skips_symlinks_and_detects_visible_drift() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(root.join("quality")).unwrap();
+        std::fs::create_dir_all(root.join("specs/007-red")).unwrap();
+        std::fs::create_dir_all(root.join("tests/acceptance/_harness")).unwrap();
+        std::fs::create_dir_all(root.join("tests/acceptance/007-red")).unwrap();
+        std::fs::create_dir_all(root.join("tests/acceptance/node_modules/@playwright/test"))
+            .unwrap();
+        std::fs::write(
+            root.join("tests/acceptance/node_modules/@playwright/test/package.json"),
+            r#"{"name":"@playwright/test","version":"1.65.2"}"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("AGENTS.md"), "# Agents\n").unwrap();
+        std::fs::write(root.join("docs/glossary.md"), "# Glossary\n").unwrap();
+        std::fs::write(root.join("docs/extra.md"), "v1\n").unwrap();
+        std::fs::write(root.join("quality/review-rules.yaml"), "version: 1\n").unwrap();
+        std::fs::write(root.join("specs/007-red/spec.md"), "# Spec\n").unwrap();
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            let secret = outside.path().join("secret.txt");
+            std::fs::write(&secret, "do-not-copy\n").unwrap();
+            std::os::unix::fs::symlink(&secret, root.join("docs/escape.txt")).unwrap();
+        }
+
+        let repo = Repo::new(root.to_path_buf(), None);
+        let spec = SpecDir::parse("007-red").unwrap();
+        let doc = SpecDoc {
+            dir: spec.clone(),
+            text: "# Spec\n".to_owned(),
+            headings: vec![],
+            tier: None,
+            supersedes: vec![],
+            scenarios: vec![],
+            parse_errors: vec![],
+            plan: None,
+        };
+        let staged = StagedAcceptance::create(&repo, &spec).unwrap();
+        let exec_repo = staged.repo(&repo.tooling);
+
+        for top in STAGED_VISIBLE_ROOTS {
+            let meta = std::fs::symlink_metadata(staged.root.join(top)).unwrap();
+            assert!(
+                !meta.file_type().is_symlink(),
+                "{top} must not be a symlink"
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert!(!staged.root.join("docs/escape.txt").exists());
+            let mode = std::fs::metadata(staged.root.join("AGENTS.md"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o444);
+        }
+
+        let before = InputSnapshot::capture_before(&exec_repo, &repo, &doc, None).unwrap();
+        std::fs::write(root.join("docs/extra.md"), "v2\n").unwrap();
+        std::fs::write(root.join("quality/added.yaml"), "new: true\n").unwrap();
+        std::fs::remove_file(root.join("AGENTS.md")).unwrap();
+
+        let after_source = InputSnapshot::capture_source(&repo, &doc).unwrap();
+        let drift = before.drift(&after_source);
+        assert!(
+            drift.iter().any(|item| item.contains("docs/extra.md")),
+            "{drift:?}"
+        );
+        assert!(
+            drift.iter().any(|item| item.contains("quality/added.yaml")),
+            "{drift:?}"
+        );
+        assert!(
+            drift.iter().any(|item| item.contains("AGENTS.md")),
+            "{drift:?}"
+        );
     }
 
     #[test]

@@ -1,13 +1,46 @@
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
 use crate::markdown;
 
 const BRIDGE: &str = include_str!("scenarios.mjs");
+
+static OUTLINE_ROW_AFTER_TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:\s*[:\-]\s*|\s+)row\s+(\d+)\b").unwrap());
+
+fn is_tag_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'@')
+}
+
+pub(crate) fn outline_row_id(name: &str, tag: &str) -> Option<usize> {
+    if tag.is_empty() {
+        return None;
+    }
+    let bytes = name.as_bytes();
+    let step = tag.chars().next().map_or(1, char::len_utf8);
+    let mut start = 0;
+    while let Some(offset) = name[start..].find(tag) {
+        let pos = start + offset;
+        let end = pos + tag.len();
+        let before_ok = pos == 0 || !is_tag_char(bytes[pos - 1]);
+        let after_ok = end == bytes.len() || !is_tag_char(bytes[end]);
+        if before_ok
+            && after_ok
+            && let Some(captures) = OUTLINE_ROW_AFTER_TAG.captures(&name[end..])
+            && let Some(row) = captures[1].parse::<usize>().ok().filter(|&row| row > 0)
+        {
+            return Some(row);
+        }
+        start = pos + step;
+    }
+    None
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepKind {
