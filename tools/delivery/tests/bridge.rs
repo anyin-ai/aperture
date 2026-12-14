@@ -298,3 +298,166 @@ fn suite_matches_rust_heading_fence_grammar_and_validates_lock_shape() {
     assert_eq!(arr[0]["file"], "001-a/ac-1.spec.ts");
     assert_eq!(arr[0]["tag"], "@AC-1");
 }
+
+#[test]
+fn bridge_keeps_unresolved_concatenation_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let test_dir = dir.path().join("tests/acceptance/001-good");
+    std::fs::create_dir_all(&test_dir).unwrap();
+    let text = concat!(
+        "for (const suffix of [\"X\"]) {\n",
+        "  test(\"@AC-\" + suffix + \"1\", async () => {});\n",
+        "  test(suffix + \"@AC-2\", async () => {});\n",
+        "  test(\"@AC-3\" + suffix, async () => {});\n",
+        "  test(\"@AC-4 \" + suffix, async () => {});\n",
+        "}\n",
+        "for (const a of [\"X\"]) for (const b of [\"Y\"]) test(a + b, async () => {});\n",
+    );
+    std::fs::write(test_dir.join("concat.spec.ts"), text).unwrap();
+
+    let repo = repo_with_tooling(dir.path());
+    let spec = SpecDir::parse("001-good").unwrap();
+    let cases = acceptance::cases(&repo, &spec).unwrap();
+    let tags: Vec<Vec<String>> = cases.into_iter().map(|case| case.tags).collect();
+    assert_eq!(
+        tags,
+        vec![
+            Vec::<String>::new(),
+            Vec::<String>::new(),
+            Vec::<String>::new(),
+            vec!["@AC-4".to_owned()],
+            Vec::<String>::new(),
+        ]
+    );
+}
+
+#[test]
+fn suite_ends_quoted_fences_and_ignores_multiline_html_comments() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for spec in ["001-a", "002-b", "003-c", "004-d", "005-e", "006-f"] {
+        std::fs::create_dir_all(root.join(format!("specs/{spec}"))).unwrap();
+        std::fs::create_dir_all(root.join(format!("tests/acceptance/{spec}"))).unwrap();
+        std::fs::write(root.join(format!("specs/{spec}/verification.md")), "pass\n").unwrap();
+    }
+
+    let write_test = |spec: &str, body: &str| {
+        let rel = format!("tests/acceptance/{spec}/ac-1.spec.ts");
+        std::fs::write(root.join(&rel), body).unwrap();
+        let sha = lock::sha256(&root.join(&rel)).unwrap();
+        (rel, sha)
+    };
+    let (a_file, a_sha) = write_test("001-a", "test(\"@AC-1 a\", async () => {});\n");
+    let (b_file, b_sha) = write_test("002-b", "test(\"@AC-1 b\", async () => {});\n");
+    let (c_file, c_sha) = write_test("003-c", "test(\"@AC-1 c\", async () => {});\n");
+    let (d_file, d_sha) = write_test("004-d", "test(\"@AC-1 d\", async () => {});\n");
+    let (e_file, e_sha) = write_test("005-e", "test(\"@AC-1 e\", async () => {});\n");
+    let (f_file, f_sha) = write_test("006-f", "test(\"@AC-1 f\", async () => {});\n");
+
+    std::fs::write(
+        root.join("specs/001-a/spec.md"),
+        "# 001\n\n## Scenarios\n\n> ```gherkin\n@AC-1 @persona-developer\nScenario: old\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("specs/002-b/spec.md"),
+        "# 002\n\n## Supersedes\n\n- `001-a @AC-1`. Replaced by `@AC-1`.\n\n## Scenarios\n\n```gherkin\n@AC-1 @persona-developer\nScenario: b\n```\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("specs/003-c/spec.md"),
+        "# 003\n\n## Scenarios\n\n> ```gherkin\n> @AC-1 @persona-developer\n> Scenario: quoted\n> ```\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("specs/004-d/spec.md"),
+        "# 004\n\n## Supersedes\n\n- `003-c @AC-1` <!--\n  replaced by `@AC-1`\n  -->\n\n## Scenarios\n\n```gherkin\n@AC-1 @persona-developer\nScenario: d\n```\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("specs/005-e/spec.md"),
+        "# 005\n\n## Scenarios\n\n> ```gherkin\n> @AC-1 @persona-developer\n> Scenario: e\n> ```\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("specs/006-f/spec.md"),
+        "# 006\n\n## Supersedes\n\n- `005-e @AC-1` <!--\n  hidden\n  --> replaced by `@AC-1`.\n\n## Scenarios\n\n```gherkin\n@AC-1 @persona-developer\nScenario: f\n```\n",
+    )
+    .unwrap();
+
+    let repo = repo_with_tooling(root);
+    let make_lock = |spec: &str, file: &str, sha: &str, retires: Vec<Retired>| {
+        Lock {
+            version: 1,
+            spec: spec.into(),
+            base: "a".repeat(40),
+            runner: "@playwright/test 1.65.2".into(),
+            harness: BTreeMap::new(),
+            tests: vec![LockedTest {
+                file: file.into(),
+                scenario: "@AC-1".into(),
+                sha256: sha.into(),
+            }],
+            retires,
+            support: BTreeMap::new(),
+        }
+        .write(&repo, &SpecDir::parse(spec).unwrap())
+        .unwrap();
+    };
+    make_lock("001-a", &a_file, &a_sha, vec![]);
+    make_lock(
+        "002-b",
+        &b_file,
+        &b_sha,
+        vec![Retired {
+            scenario: "001-a @AC-1".into(),
+            file: a_file,
+            sha256: a_sha,
+            replacement: Some(b_file.clone()),
+        }],
+    );
+    make_lock("003-c", &c_file, &c_sha, vec![]);
+    make_lock(
+        "004-d",
+        &d_file,
+        &d_sha,
+        vec![Retired {
+            scenario: "003-c @AC-1".into(),
+            file: c_file,
+            sha256: c_sha,
+            replacement: Some(d_file.clone()),
+        }],
+    );
+    make_lock("005-e", &e_file, &e_sha, vec![]);
+    make_lock(
+        "006-f",
+        &f_file,
+        &f_sha,
+        vec![Retired {
+            scenario: "005-e @AC-1".into(),
+            file: e_file,
+            sha256: e_sha,
+            replacement: Some(f_file.clone()),
+        }],
+    );
+
+    let suite = workspace_root().join("tests/acceptance/_harness/suite.ts");
+    let output = Command::new("node")
+        .arg("--input-type=module")
+        .arg("-e")
+        .arg("import { pathToFileURL } from 'node:url'; const m = await import(pathToFileURL(process.argv[1]).href); console.log(JSON.stringify(m.retiredCases(process.argv[2])));")
+        .arg(&suite)
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let retired: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let arr = retired.as_array().unwrap();
+    assert_eq!(arr.len(), 1, "{retired}");
+    assert_eq!(arr[0]["file"], "005-e/ac-1.spec.ts");
+    assert_eq!(arr[0]["tag"], "@AC-1");
+}

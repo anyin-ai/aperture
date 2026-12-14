@@ -154,15 +154,9 @@ function collectLiteralChunks(expr, scope, sourceFile, sourceText) {
     if (left === null || right === null) {
       return null;
     }
-    if (left.length === 0) {
-      return right;
-    }
-    if (right.length === 0) {
-      return left;
-    }
     return [...left.slice(0, -1), left[left.length - 1] + right[0], ...right.slice(1)];
   }
-  return [];
+  return ["", ""];
 }
 
 function extractTitle(arg, scope, sourceFile, sourceText) {

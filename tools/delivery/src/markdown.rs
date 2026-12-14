@@ -226,10 +226,12 @@ pub fn list_items(text: &str, first_line: usize) -> Vec<ListItem> {
                     item_text.push_str(&chunk);
                 }
             }
-            Event::SoftBreak | Event::HardBreak
+            Event::SoftBreak | Event::HardBreak | Event::End(TagEnd::Paragraph)
                 if !in_code && !in_html && blockquote_depth == 0 && list_stack.len() == 1 =>
             {
-                if let Some((_, item_text)) = active.as_mut() {
+                if let Some((_, item_text)) = active.as_mut()
+                    && !item_text.ends_with(char::is_whitespace)
+                {
                     item_text.push(' ');
                 }
             }
@@ -540,5 +542,13 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].line, 15);
         assert!(items[0].text.contains("good @AC-1"));
+    }
+
+    #[test]
+    fn list_items_separates_multi_paragraph_items() {
+        let section_body = "\n- `good @AC-1`\n\n  Replaced by `@AC-2`.\n";
+        let items = list_items(section_body, 1);
+        assert_eq!(items.len(), 1);
+        assert_eq!(ac_tags(&items[0].text), ["@AC-1", "@AC-2"]);
     }
 }

@@ -60,8 +60,8 @@ interface CandidateRetirement {
 }
 
 const SPEC_NAME = /^\d{3}-[a-z0-9-]+$/;
-const SUPERSEDE = /^`?([A-Za-z0-9][\w-]*)\s+(@AC-\d+)`?(?![A-Za-z0-9_-])/;
-const REPLACED = /\breplaced by\s+`?(@AC-\d+)`?(?![A-Za-z0-9_-])/i;
+const SUPERSEDE = /^`?([A-Za-z0-9][\w-]*)\s+(@AC-\d+)`?(?![\p{L}\p{M}\p{N}_-])/u;
+const REPLACED = /\breplaced by\s+`?(@AC-\d+)`?(?![\p{L}\p{M}\p{N}_-])/iu;
 const AC_TAG = /^@AC-\d+$/;
 const TEST_MODIFIERS = new Set(["only", "skip", "fixme", "fail"]);
 const DESCRIBE_MODIFIERS = new Set(["only", "skip", "fixme", "serial", "parallel"]);
@@ -112,15 +112,46 @@ function fenceLanguage(info: string): string {
   return (trimmed.split(/\s+/)[0] ?? "").toLowerCase();
 }
 
-function stripBlockquotePrefix(line: string): string {
+function stripBlockquotePrefix(line: string): { depth: number; line: string } {
   let current = line;
+  let depth = 0;
   while (true) {
     const next = current.replace(/^ {0,3}> ?/, "");
     if (next === current) {
-      return current;
+      return { depth, line: current };
     }
     current = next;
+    depth += 1;
   }
+}
+
+function stripInlineComments(
+  text: string,
+  inComment: boolean,
+): { text: string; inComment: boolean } {
+  let out = "";
+  let cursor = 0;
+  let active = inComment;
+  while (cursor < text.length) {
+    if (active) {
+      const end = text.indexOf("-->", cursor);
+      if (end === -1) {
+        return { text: out, inComment: true };
+      }
+      cursor = end + 3;
+      active = false;
+    } else {
+      const start = text.indexOf("<!--", cursor);
+      if (start === -1) {
+        out += text.slice(cursor);
+        return { text: out, inComment: false };
+      }
+      out += text.slice(cursor, start);
+      cursor = start + 4;
+      active = true;
+    }
+  }
+  return { text: out, inComment: active };
 }
 
 function parseSupersedes(specText: string): Supersede[] {
@@ -128,11 +159,13 @@ function parseSupersedes(specText: string): Supersede[] {
   const lines = specText.split(/\r?\n/);
   let fence: { marker: string; len: number } | null = null;
   let inHtmlComment = false;
+  let inItemComment = false;
   let inSupersedes = false;
   let paragraphLines: string[] = [];
   let activeItem: string | null = null;
 
   const flushItem = () => {
+    inItemComment = false;
     if (activeItem === null) {
       return;
     }
@@ -149,6 +182,19 @@ function parseSupersedes(specText: string): Supersede[] {
     if (inHtmlComment) {
       if (rawLine.includes("-->")) {
         inHtmlComment = false;
+      }
+      continue;
+    }
+    if (inItemComment) {
+      if (rawLine.trim() === "") {
+        flushItem();
+        paragraphLines = [];
+        continue;
+      }
+      const stripped = stripInlineComments(rawLine, true);
+      inItemComment = stripped.inComment;
+      if (activeItem !== null && stripped.text.trim() !== "") {
+        activeItem = `${activeItem} ${stripped.text.trim()}`;
       }
       continue;
     }
@@ -211,12 +257,18 @@ function parseSupersedes(specText: string): Supersede[] {
       flushItem();
       paragraphLines = [];
       if (inSupersedes) {
-        activeItem = (listMatch[1] ?? "").replace(/<!--[\s\S]*?-->/g, "");
+        const stripped = stripInlineComments(listMatch[1] ?? "", false);
+        activeItem = stripped.text;
+        inItemComment = stripped.inComment;
       }
       continue;
     }
     if (inSupersedes && activeItem !== null) {
-      activeItem = `${activeItem} ${rawLine.trim().replace(/<!--[\s\S]*?-->/g, "")}`;
+      const stripped = stripInlineComments(rawLine.trim(), inItemComment);
+      inItemComment = stripped.inComment;
+      if (stripped.text.trim() !== "") {
+        activeItem = `${activeItem} ${stripped.text.trim()}`;
+      }
       continue;
     }
     paragraphLines.push(rawLine.trim());
@@ -227,11 +279,15 @@ function parseSupersedes(specText: string): Supersede[] {
 
 function hasScenarioTag(specText: string, tag: string): boolean {
   const pattern = new RegExp(`(?<![A-Za-z0-9_@-])${escapeRegExp(tag)}(?![A-Za-z0-9_-])`);
-  let fence: { marker: string; len: number; gherkin: boolean } | null = null;
+  let fence: { marker: string; len: number; gherkin: boolean; quoteDepth: number } | null = null;
   let inHtmlComment = false;
   let pendingTags: string[] = [];
   for (const rawLine of specText.split(/\r?\n/)) {
-    const line = stripBlockquotePrefix(rawLine);
+    const { depth, line } = stripBlockquotePrefix(rawLine);
+    if (fence && depth < fence.quoteDepth) {
+      fence = null;
+      pendingTags = [];
+    }
     if (inHtmlComment) {
       if (line.includes("-->")) {
         inHtmlComment = false;
@@ -272,6 +328,7 @@ function hasScenarioTag(specText: string, tag: string): boolean {
         marker: run.marker,
         len: run.len,
         gherkin: fenceLanguage(run.info) === "gherkin",
+        quoteDepth: depth,
       };
       pendingTags = [];
     }

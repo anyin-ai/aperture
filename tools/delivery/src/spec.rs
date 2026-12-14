@@ -36,10 +36,10 @@ pub struct SpecDoc {
 static TIER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^Tier\s+([12])(?:\.(?:\s|$)|[:;,—–\-]|\s|$)").unwrap());
 static SUPERSEDE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^`?(?P<spec>[A-Za-z0-9][\w-]*)\s+(?P<tag>@AC-\d+)`?(?:[^A-Za-z0-9_-]|$)").unwrap()
+    Regex::new(r"^`?(?P<spec>[A-Za-z0-9][\w-]*)\s+(?P<tag>@AC-\d+)`?(?:[^\w-]|$)").unwrap()
 });
 static REPLACED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\breplaced by\s+`?(@AC-\d+)`?(?:[^A-Za-z0-9_-]|$)").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)\breplaced by\s+`?(@AC-\d+)`?(?:[^\w-]|$)").unwrap());
 
 impl SpecDoc {
     pub fn load(repo: &Repo, dir: &SpecDir) -> Result<Self> {
@@ -215,5 +215,21 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].key(), "good @AC-1");
         assert_eq!(entries[0].replaced_by.as_deref(), Some("@AC-2"));
+    }
+
+    #[test]
+    fn supersedes_rejects_malformed_unicode_tag_suffixes() {
+        let body = concat!(
+            "\n- 001-a @AC-2é. Replaced by @AC-3.\n",
+            "- `001-a @AC-2é`. Replaced by `@AC-3`.\n",
+            "- 001-a @AC-4. Replaced by @AC-5é.\n",
+            "- `001-a @AC-6`. Replaced by `@AC-7`.\n",
+        );
+        let entries = parse_supersedes(body, 1);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].key(), "001-a @AC-4");
+        assert_eq!(entries[0].replaced_by, None);
+        assert_eq!(entries[1].key(), "001-a @AC-6");
+        assert_eq!(entries[1].replaced_by.as_deref(), Some("@AC-7"));
     }
 }
