@@ -448,24 +448,54 @@ fn verify_checkout_stable(repo: &Repo, head: &str) -> Result<()> {
     verify_head_stable(&repo.root, head)
 }
 
+#[cfg(unix)]
+fn link_snapshot_node_modules(
+    source_root: &Path,
+    snapshot_root: &Path,
+    relative: &Path,
+) -> Result<()> {
+    let source = source_root.join(relative);
+    if !source.exists() {
+        return Ok(());
+    }
+    let target = snapshot_root.join(relative);
+    if !matches!(
+        target.symlink_metadata(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    ) {
+        return Ok(());
+    }
+    let Some(parent) = target.parent() else {
+        return Ok(());
+    };
+    let canonical_snapshot =
+        std::fs::canonicalize(snapshot_root).map_err(|error| Error::io(snapshot_root, &error))?;
+    let Ok(canonical_parent) = std::fs::canonicalize(parent) else {
+        return Ok(());
+    };
+    if !canonical_parent.is_dir() || !canonical_parent.starts_with(&canonical_snapshot) {
+        return Ok(());
+    }
+    let canonical_source =
+        std::fs::canonicalize(&source).map_err(|error| Error::io(&source, &error))?;
+    std::os::unix::fs::symlink(&canonical_source, &target)
+        .map_err(|error| Error::io(&target, &error))?;
+    Ok(())
+}
+
 fn snapshot_repo(repo: &Repo, head: &str) -> Result<(git::DetachedWorktree, Repo)> {
     let snapshot = git::DetachedWorktree::at(&repo.root, head)?;
     let root = snapshot.path().to_path_buf();
+    #[cfg(unix)]
+    {
+        link_snapshot_node_modules(&repo.root, &root, Path::new("node_modules"))?;
+        link_snapshot_node_modules(
+            &repo.root,
+            &root,
+            &Path::new(repo::ACCEPTANCE).join("node_modules"),
+        )?;
+    }
     let tooling = if repo.tooling == repo.root {
-        #[cfg(unix)]
-        {
-            let source = repo.root.join(repo::ACCEPTANCE).join("node_modules");
-            let target = root.join(repo::ACCEPTANCE).join("node_modules");
-            if source.exists()
-                && target.symlink_metadata().is_err()
-                && target.parent().is_some_and(Path::is_dir)
-            {
-                let canonical =
-                    std::fs::canonicalize(&source).map_err(|error| Error::io(&source, &error))?;
-                std::os::unix::fs::symlink(&canonical, &target)
-                    .map_err(|error| Error::io(&target, &error))?;
-            }
-        }
         None
     } else {
         Some(repo.tooling.clone())
@@ -2764,6 +2794,179 @@ mod tests {
             retired[0].result.contains("ambiguous retirement"),
             "{:?}",
             retired[0]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_repo_links_root_and_acceptance_node_modules_including_external_tooling() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("tests/acceptance")).unwrap();
+        std::fs::write(root.join("package.json"), r#"{"name":"root"}"#).unwrap();
+        std::fs::write(
+            root.join("tests/acceptance/package.json"),
+            r#"{"name":"acceptance"}"#,
+        )
+        .unwrap();
+        git::run(root, &["init", "--quiet", "--initial-branch=main"]).unwrap();
+        git::run(root, &["add", "--all"]).unwrap();
+        git::run(
+            root,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "init",
+            ],
+        )
+        .unwrap();
+        let head = git::resolve(root, "HEAD").unwrap();
+
+        std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        std::fs::write(
+            root.join("node_modules/pkg/package.json"),
+            r#"{"name":"pkg","version":"1.0.0","license":"MIT"}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("tests/acceptance/node_modules/@playwright/test"))
+            .unwrap();
+        std::fs::write(
+            root.join("tests/acceptance/node_modules/@playwright/test/package.json"),
+            r#"{"version":"1.65.2"}"#,
+        )
+        .unwrap();
+
+        let repo = Repo::new(root.to_path_buf(), None);
+        let (_snapshot, pinned) = snapshot_repo(&repo, &head).unwrap();
+        assert!(
+            pinned
+                .root
+                .join("node_modules")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(pinned.root.join("node_modules/pkg/package.json").exists());
+        assert!(
+            pinned
+                .root
+                .join("tests/acceptance/node_modules")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            pinned
+                .root
+                .join("tests/acceptance/node_modules/@playwright/test/package.json")
+                .exists()
+        );
+
+        let tooling_dir = tempfile::tempdir().unwrap();
+        let external_repo = Repo::new(root.to_path_buf(), Some(tooling_dir.path().to_path_buf()));
+        let (_ext_snapshot, ext_pinned) = snapshot_repo(&external_repo, &head).unwrap();
+        assert_eq!(ext_pinned.tooling, tooling_dir.path());
+        assert!(
+            ext_pinned
+                .root
+                .join("node_modules")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            ext_pinned
+                .root
+                .join("node_modules/pkg/package.json")
+                .exists()
+        );
+        assert!(
+            ext_pinned
+                .root
+                .join("tests/acceptance/node_modules")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_repo_preserves_tracked_paths_and_refuses_external_parent_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("node_modules")).unwrap();
+        std::fs::write(root.join("node_modules/tracked.txt"), "tracked\n").unwrap();
+        git::run(root, &["init", "--quiet", "--initial-branch=main"]).unwrap();
+        git::run(root, &["add", "--all"]).unwrap();
+        git::run(
+            root,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "init",
+            ],
+        )
+        .unwrap();
+        let head = git::resolve(root, "HEAD").unwrap();
+
+        let repo = Repo::new(root.to_path_buf(), None);
+        let (_snapshot, pinned) = snapshot_repo(&repo, &head).unwrap();
+        assert!(
+            !pinned
+                .root
+                .join("node_modules")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::read_to_string(pinned.root.join("node_modules/tracked.txt")).unwrap(),
+            "tracked\n"
+        );
+
+        let source_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(source_dir.path().join("tests/acceptance/node_modules")).unwrap();
+        let snapshot_dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(snapshot_dir.path().join("tests")).unwrap();
+        std::os::unix::fs::symlink(
+            outside_dir.path(),
+            snapshot_dir.path().join("tests/acceptance"),
+        )
+        .unwrap();
+
+        link_snapshot_node_modules(
+            source_dir.path(),
+            snapshot_dir.path(),
+            &Path::new(repo::ACCEPTANCE).join("node_modules"),
+        )
+        .unwrap();
+        assert!(
+            outside_dir
+                .path()
+                .join("node_modules")
+                .symlink_metadata()
+                .is_err()
         );
     }
 }
