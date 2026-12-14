@@ -99,6 +99,20 @@ pub fn parse_junit(xml: &str) -> std::result::Result<Vec<JunitCase>, String> {
                 (None, false)
             }
             Event::Eof => break,
+            Event::Text(text) if stack.is_empty() => {
+                if !text
+                    .as_ref()
+                    .bytes()
+                    .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+                {
+                    return Err("unexpected text outside JUnit root element".to_owned());
+                }
+                (None, false)
+            }
+            Event::Comment(_) | Event::Decl(_) | Event::PI(_) | Event::DocType(_) => (None, false),
+            _ if stack.is_empty() => {
+                return Err("unexpected content outside JUnit root element".to_owned());
+            }
             _ => (None, false),
         };
         let Some(element) = start else { continue };
@@ -249,68 +263,175 @@ fn sarif_rule_level<'a>(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SarifComponent {
+    Driver,
+    Extension(usize),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ResolvedSarifRule<'a> {
+    component: SarifComponent,
+    index: usize,
+    rule: &'a Value,
+}
+
+#[derive(Debug, Clone)]
+struct SarifRuleOverride<'a> {
+    component: SarifComponent,
+    resolved: Option<(SarifComponent, usize)>,
+    id: Option<&'a str>,
+    guid: Option<&'a str>,
+    level: Option<&'a str>,
+}
+
+fn resolve_sarif_component<'a>(
+    tc_val: Option<&Value>,
+    driver: &'a serde_json::Map<String, Value>,
+    driver_rules: &'a [Value],
+    extensions: &'a [(Option<&'a str>, &'a [Value])],
+    context: &str,
+) -> std::result::Result<(SarifComponent, &'a [Value]), String> {
+    let Some(tc_val) = tc_val else {
+        return Ok((SarifComponent::Driver, driver_rules));
+    };
+    let tc = tc_val
+        .as_object()
+        .ok_or_else(|| format!("{context}.toolComponent must be an object"))?;
+    if let Some(idx_val) = tc.get("index") {
+        let idx = idx_val
+            .as_i64()
+            .ok_or_else(|| format!("{context}.toolComponent.index must be an integer"))?;
+        if idx < 0 {
+            return Ok((SarifComponent::Driver, driver_rules));
+        }
+        let ext_idx = idx as usize;
+        let rules = extensions
+            .get(ext_idx)
+            .map(|(_, rules)| *rules)
+            .unwrap_or(&[]);
+        return Ok((SarifComponent::Extension(ext_idx), rules));
+    }
+    if let Some(guid_val) = tc.get("guid") {
+        let guid = guid_val
+            .as_str()
+            .ok_or_else(|| format!("{context}.toolComponent.guid must be a string"))?;
+        let mut matched: Option<(SarifComponent, &'a [Value])> = None;
+        if driver.get("guid").and_then(Value::as_str) == Some(guid) {
+            matched = Some((SarifComponent::Driver, driver_rules));
+        }
+        for (ext_idx, (ext_guid, ext_rules)) in extensions.iter().enumerate() {
+            if *ext_guid == Some(guid) {
+                if matched.is_some() {
+                    return Err(format!(
+                        "{context}.toolComponent.guid {guid:?} matches multiple tool components"
+                    ));
+                }
+                matched = Some((SarifComponent::Extension(ext_idx), *ext_rules));
+            }
+        }
+        return Ok(matched.unwrap_or((SarifComponent::Driver, &[])));
+    }
+    Ok((SarifComponent::Driver, driver_rules))
+}
+
+fn find_unique_rule<'a>(
+    component: SarifComponent,
+    rules: &'a [Value],
+    field: &str,
+    needle: &str,
+    context: &str,
+) -> std::result::Result<Option<ResolvedSarifRule<'a>>, String> {
+    let mut matched = None;
+    for (index, rule) in rules.iter().enumerate() {
+        if rule.get(field).and_then(Value::as_str) == Some(needle) {
+            if matched.is_some() {
+                return Err(format!(
+                    "{context} matches multiple SARIF rules with {field} {needle:?}"
+                ));
+            }
+            matched = Some(ResolvedSarifRule {
+                component,
+                index,
+                rule,
+            });
+        }
+    }
+    Ok(matched)
+}
+
+fn resolve_descriptor_ref<'a>(
+    rule_ref: &'a serde_json::Map<String, Value>,
+    driver: &'a serde_json::Map<String, Value>,
+    driver_rules: &'a [Value],
+    extensions: &'a [(Option<&'a str>, &'a [Value])],
+    context: &str,
+) -> std::result::Result<(SarifComponent, Option<ResolvedSarifRule<'a>>), String> {
+    let (component, rules) = resolve_sarif_component(
+        rule_ref.get("toolComponent"),
+        driver,
+        driver_rules,
+        extensions,
+        context,
+    )?;
+    if let Some(idx_val) = rule_ref.get("index") {
+        let idx = idx_val
+            .as_i64()
+            .ok_or_else(|| format!("{context}.index must be an integer"))?;
+        if idx >= 0 {
+            let index = idx as usize;
+            return Ok((
+                component,
+                rules.get(index).map(|rule| ResolvedSarifRule {
+                    component,
+                    index,
+                    rule,
+                }),
+            ));
+        }
+    }
+    if let Some(guid_val) = rule_ref.get("guid") {
+        let guid = guid_val
+            .as_str()
+            .ok_or_else(|| format!("{context}.guid must be a string"))?;
+        return Ok((
+            component,
+            find_unique_rule(component, rules, "guid", guid, context)?,
+        ));
+    }
+    if let Some(id_val) = rule_ref.get("id") {
+        let id = id_val
+            .as_str()
+            .ok_or_else(|| format!("{context}.id must be a string"))?;
+        return Ok((
+            component,
+            find_unique_rule(component, rules, "id", id, context)?,
+        ));
+    }
+    Ok((component, None))
+}
+
 fn resolve_sarif_rule<'a>(
-    result: &serde_json::Map<String, Value>,
+    result: &'a serde_json::Map<String, Value>,
     driver: &'a serde_json::Map<String, Value>,
     driver_rules: &'a [Value],
     extensions: &'a [(Option<&'a str>, &'a [Value])],
     rule_id: &str,
     context: &str,
-) -> std::result::Result<Option<&'a Value>, String> {
+) -> std::result::Result<(SarifComponent, Option<ResolvedSarifRule<'a>>), String> {
     if let Some(rule_ref_val) = result.get("rule") {
         let rule_ref = rule_ref_val
             .as_object()
             .ok_or_else(|| format!("{context}.rule must be an object"))?;
-        let rules = if let Some(tc_val) = rule_ref.get("toolComponent") {
-            let tc = tc_val
-                .as_object()
-                .ok_or_else(|| format!("{context}.rule.toolComponent must be an object"))?;
-            if let Some(idx_val) = tc.get("index") {
-                let idx = idx_val.as_i64().ok_or_else(|| {
-                    format!("{context}.rule.toolComponent.index must be an integer")
-                })?;
-                if idx < 0 {
-                    driver_rules
-                } else {
-                    extensions
-                        .get(idx as usize)
-                        .map(|(_, rules)| *rules)
-                        .unwrap_or(&[])
-                }
-            } else if let Some(guid_val) = tc.get("guid") {
-                let guid = guid_val
-                    .as_str()
-                    .ok_or_else(|| format!("{context}.rule.toolComponent.guid must be a string"))?;
-                if driver.get("guid").and_then(Value::as_str) == Some(guid) {
-                    driver_rules
-                } else {
-                    extensions
-                        .iter()
-                        .find(|(ext_guid, _)| *ext_guid == Some(guid))
-                        .map(|(_, rules)| *rules)
-                        .unwrap_or(&[])
-                }
-            } else {
-                driver_rules
-            }
-        } else {
-            driver_rules
-        };
-        if let Some(idx_val) = rule_ref.get("index") {
-            let idx = idx_val
-                .as_i64()
-                .ok_or_else(|| format!("{context}.rule.index must be an integer"))?;
-            if idx >= 0 {
-                return Ok(rules.get(idx as usize));
-            }
-        }
-        if let Some(id_val) = rule_ref.get("id") {
-            let id = id_val
-                .as_str()
-                .ok_or_else(|| format!("{context}.rule.id must be a string"))?;
-            return Ok(rules
-                .iter()
-                .find(|r| r.get("id").and_then(Value::as_str) == Some(id)));
+        let (component, resolved) = resolve_descriptor_ref(
+            rule_ref,
+            driver,
+            driver_rules,
+            extensions,
+            &format!("{context}.rule"),
+        )?;
+        if resolved.is_some() {
+            return Ok((component, resolved));
         }
     }
     if let Some(idx_val) = result.get("ruleIndex") {
@@ -318,15 +439,111 @@ fn resolve_sarif_rule<'a>(
             .as_i64()
             .ok_or_else(|| format!("{context}.ruleIndex must be an integer"))?;
         if idx >= 0 {
-            return Ok(driver_rules.get(idx as usize));
+            let index = idx as usize;
+            return Ok((
+                SarifComponent::Driver,
+                driver_rules.get(index).map(|rule| ResolvedSarifRule {
+                    component: SarifComponent::Driver,
+                    index,
+                    rule,
+                }),
+            ));
         }
     }
     if !rule_id.is_empty() {
-        return Ok(driver_rules
-            .iter()
-            .find(|r| r.get("id").and_then(Value::as_str) == Some(rule_id)));
+        return Ok((
+            SarifComponent::Driver,
+            find_unique_rule(SarifComponent::Driver, driver_rules, "id", rule_id, context)?,
+        ));
     }
-    Ok(None)
+    Ok((SarifComponent::Driver, None))
+}
+
+fn parse_invocation_overrides<'a>(
+    inv: &'a serde_json::Map<String, Value>,
+    driver: &'a serde_json::Map<String, Value>,
+    driver_rules: &'a [Value],
+    extensions: &'a [(Option<&'a str>, &'a [Value])],
+    context: &str,
+) -> std::result::Result<Vec<SarifRuleOverride<'a>>, String> {
+    let Some(overrides_val) = inv.get("ruleConfigurationOverrides") else {
+        return Ok(Vec::new());
+    };
+    let overrides_arr = overrides_val
+        .as_array()
+        .ok_or_else(|| format!("{context}.ruleConfigurationOverrides must be an array"))?;
+    let mut overrides = Vec::with_capacity(overrides_arr.len());
+    for (ov_index, ov_val) in overrides_arr.iter().enumerate() {
+        let ov_ctx = format!("{context}.ruleConfigurationOverrides[{ov_index}]");
+        let ov = ov_val
+            .as_object()
+            .ok_or_else(|| format!("{ov_ctx} must be an object"))?;
+        let desc = ov
+            .get("descriptor")
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("{ov_ctx}.descriptor must be an object"))?;
+        let config = ov
+            .get("configuration")
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("{ov_ctx}.configuration must be an object"))?;
+        let level = match config.get("level") {
+            None => None,
+            Some(val) => {
+                let level = val
+                    .as_str()
+                    .ok_or_else(|| format!("{ov_ctx}.configuration.level must be a string"))?;
+                validate_sarif_level(level, &format!("{ov_ctx}.configuration.level"))?;
+                Some(level)
+            }
+        };
+        let (component, resolved) = resolve_descriptor_ref(
+            desc,
+            driver,
+            driver_rules,
+            extensions,
+            &format!("{ov_ctx}.descriptor"),
+        )?;
+        let id = desc.get("id").and_then(Value::as_str);
+        let guid = desc.get("guid").and_then(Value::as_str);
+        overrides.push(SarifRuleOverride {
+            component,
+            resolved: resolved.map(|r| (r.component, r.index)),
+            id,
+            guid,
+            level,
+        });
+    }
+    Ok(overrides)
+}
+
+fn match_invocation_override<'a>(
+    overrides: &[SarifRuleOverride<'a>],
+    component: SarifComponent,
+    resolved: Option<ResolvedSarifRule<'a>>,
+    rule_id: &str,
+    rule_guid: Option<&str>,
+    context: &str,
+) -> std::result::Result<Option<&'a str>, String> {
+    let mut matched: Option<Option<&'a str>> = None;
+    for ov in overrides {
+        let is_match = match (resolved, ov.resolved) {
+            (Some(res), Some(ov_res)) => (res.component, res.index) == ov_res,
+            (None, None) if ov.component == component => {
+                (ov.guid.is_some() && ov.guid == rule_guid)
+                    || (!rule_id.is_empty() && ov.id == Some(rule_id))
+            }
+            _ => false,
+        };
+        if is_match {
+            if matched.is_some() {
+                return Err(format!(
+                    "{context} matches multiple ruleConfigurationOverrides in the same invocation"
+                ));
+            }
+            matched = Some(ov.level);
+        }
+    }
+    Ok(matched.flatten())
 }
 
 pub fn parse_sarif(value: &Value) -> std::result::Result<Vec<SarifResult>, String> {
@@ -388,27 +605,30 @@ pub fn parse_sarif(value: &Value) -> std::result::Result<Vec<SarifResult>, Strin
                 extensions.push((ext_guid, ext_rules));
             }
         }
+        let mut invocation_overrides: Vec<Vec<SarifRuleOverride<'_>>> = Vec::new();
         if let Some(invocations_val) = run.get("invocations") {
             let invocations = invocations_val
                 .as_array()
                 .ok_or_else(|| format!("`runs[{run_index}].invocations` must be an array"))?;
             for (inv_index, inv_val) in invocations.iter().enumerate() {
-                let inv = inv_val.as_object().ok_or_else(|| {
-                    format!("`runs[{run_index}].invocations[{inv_index}]` must be an object")
-                })?;
+                let inv_ctx = format!("`runs[{run_index}].invocations[{inv_index}]`");
+                let inv = inv_val
+                    .as_object()
+                    .ok_or_else(|| format!("{inv_ctx} must be an object"))?;
                 let succeeded = inv
                     .get("executionSuccessful")
                     .and_then(Value::as_bool)
-                    .ok_or_else(|| {
-                        format!(
-                            "`runs[{run_index}].invocations[{inv_index}].executionSuccessful` must be a boolean"
-                        )
-                    })?;
+                    .ok_or_else(|| format!("{inv_ctx}.executionSuccessful must be a boolean"))?;
                 if !succeeded {
-                    return Err(format!(
-                        "`runs[{run_index}].invocations[{inv_index}]` failed (executionSuccessful: false)"
-                    ));
+                    return Err(format!("{inv_ctx} failed (executionSuccessful: false)"));
                 }
+                invocation_overrides.push(parse_invocation_overrides(
+                    inv,
+                    driver,
+                    driver_rules,
+                    &extensions,
+                    &inv_ctx,
+                )?);
             }
         }
         let run_results = run
@@ -443,7 +663,34 @@ pub fn parse_sarif(value: &Value) -> std::result::Result<Vec<SarifResult>, Strin
                     .as_str()
                     .ok_or_else(|| format!("{context}.ruleId must be a string"))?,
             };
-            let resolved_rule =
+            let invocation_index = match result.get("provenance") {
+                None => None,
+                Some(prov_val) => {
+                    let prov = prov_val
+                        .as_object()
+                        .ok_or_else(|| format!("{context}.provenance must be an object"))?;
+                    match prov.get("invocationIndex") {
+                        None => None,
+                        Some(idx_val) => {
+                            let idx = idx_val.as_i64().ok_or_else(|| {
+                                format!("{context}.provenance.invocationIndex must be an integer")
+                            })?;
+                            if idx < 0 {
+                                None
+                            } else {
+                                let idx = idx as usize;
+                                if idx >= invocation_overrides.len() {
+                                    return Err(format!(
+                                        "{context}.provenance.invocationIndex {idx} is out of bounds"
+                                    ));
+                                }
+                                Some(idx)
+                            }
+                        }
+                    }
+                }
+            };
+            let (resolved_component, resolved_rule) =
                 resolve_sarif_rule(result, driver, driver_rules, &extensions, rule_id, &context)?;
             let level = match result.get("level") {
                 Some(val) => {
@@ -454,16 +701,65 @@ pub fn parse_sarif(value: &Value) -> std::result::Result<Vec<SarifResult>, Strin
                     level
                 }
                 None if kind != "fail" => "none",
-                None => match resolved_rule {
-                    Some(rule_obj) => sarif_rule_level(rule_obj, &context)?.unwrap_or("warning"),
-                    None => "warning",
-                },
+                None => {
+                    let rule_guid = result
+                        .get("rule")
+                        .and_then(Value::as_object)
+                        .and_then(|r| r.get("guid"))
+                        .and_then(Value::as_str);
+                    let override_level = if let Some(inv_idx) = invocation_index {
+                        match_invocation_override(
+                            &invocation_overrides[inv_idx],
+                            resolved_component,
+                            resolved_rule,
+                            rule_id,
+                            rule_guid,
+                            &context,
+                        )?
+                    } else if invocation_overrides.len() == 1 {
+                        match_invocation_override(
+                            &invocation_overrides[0],
+                            resolved_component,
+                            resolved_rule,
+                            rule_id,
+                            rule_guid,
+                            &context,
+                        )?
+                    } else if invocation_overrides.len() > 1 {
+                        for inv_ov in &invocation_overrides {
+                            if match_invocation_override(
+                                inv_ov,
+                                resolved_component,
+                                resolved_rule,
+                                rule_id,
+                                rule_guid,
+                                &context,
+                            )?
+                            .is_some()
+                            {
+                                return Err(format!(
+                                    "{context} omits provenance.invocationIndex across multiple invocations with ruleConfigurationOverrides"
+                                ));
+                            }
+                        }
+                        None
+                    } else {
+                        None
+                    };
+                    if let Some(level) = override_level {
+                        level
+                    } else if let Some(rule_obj) = resolved_rule {
+                        sarif_rule_level(rule_obj.rule, &context)?.unwrap_or("warning")
+                    } else {
+                        "warning"
+                    }
+                }
             };
             let rule = if !rule_id.is_empty() {
                 rule_id
             } else {
                 resolved_rule
-                    .and_then(|r| r.get("id"))
+                    .and_then(|r| r.rule.get("id"))
                     .and_then(Value::as_str)
                     .unwrap_or("")
             };
@@ -554,11 +850,36 @@ impl Mutant {
     }
 }
 
+fn is_supported_mutation_schema_version(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let Some(major) = parts.next() else {
+        return false;
+    };
+    if !matches!(major, "1" | "2") {
+        return false;
+    }
+    let mut count = 0usize;
+    for part in parts {
+        count += 1;
+        if count > 2 {
+            return false;
+        }
+        let valid_part = part == "0"
+            || (!part.is_empty()
+                && !part.starts_with('0')
+                && part.bytes().all(|b| b.is_ascii_digit()));
+        if !valid_part {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn parse_mutation(text: &str) -> std::result::Result<MutationReport, String> {
     let report: MutationReport = serde_json::from_str(text).map_err(|error| error.to_string())?;
-    if !matches!(report.schema_version.as_str(), "1" | "2") {
+    if !is_supported_mutation_schema_version(&report.schema_version) {
         return Err(format!(
-            "unsupported mutation report schemaVersion {:?}; expected \"1\" or \"2\"",
+            "unsupported mutation report schemaVersion {:?}; expected major version 1 or 2",
             report.schema_version
         ));
     }
@@ -717,6 +1038,21 @@ mod tests {
             parse_junit("<testsuite name=\"s\"><testcase name=\"a\" classname=\"c\"/></testsuite>")
                 .is_ok()
         );
+        assert!(
+            parse_junit(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- start --><testsuite name=\"s\"><testcase name=\"a\" classname=\"c\"/></testsuite><!-- end -->"
+            )
+            .is_ok()
+        );
+        for bad_outer in [
+            "<testsuite><testcase name=\"ok\"/></testsuite>invalid<!-- end -->",
+            "<!-- start -->invalid<testsuite><testcase name=\"ok\"/></testsuite>",
+        ] {
+            assert!(
+                parse_junit(bad_outer).is_err(),
+                "expected error for {bad_outer}"
+            );
+        }
     }
 
     #[test]
@@ -760,17 +1096,128 @@ mod tests {
     }
 
     #[test]
+    fn sarif_resolves_descriptor_guid_and_rejects_ambiguous_references() {
+        let by_guid: Value = serde_json::from_str(
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint","guid":"11111111-1111-1111-1111-111111111111","rules":[
+              {"id":"no-eval","guid":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","defaultConfiguration":{"level":"error"}}
+            ]},"extensions":[{"name":"ext","guid":"22222222-2222-2222-2222-222222222222","rules":[
+              {"id":"ext-err","guid":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","defaultConfiguration":{"level":"error"}}
+            ]}]},"results":[
+              {"rule":{"guid":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},"message":{"text":"e1"}},
+              {"rule":{"guid":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","toolComponent":{"guid":"22222222-2222-2222-2222-222222222222"}},"message":{"text":"e2"}}
+            ]}]}"#,
+        )
+        .unwrap();
+        let parsed = parse_sarif(&by_guid).unwrap();
+        assert_eq!(parsed[0].level, "error");
+        assert_eq!(parsed[0].rule, "no-eval");
+        assert_eq!(parsed[1].level, "error");
+        assert_eq!(parsed[1].rule, "ext-err");
+
+        for ambiguous in [
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"x","rules":[
+              {"id":"r1","guid":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","defaultConfiguration":{"level":"error"}},
+              {"id":"r2","guid":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","defaultConfiguration":{"level":"warning"}}
+            ]}},"results":[{"rule":{"guid":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},"message":{"text":"m"}}]}]}"#,
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"x","rules":[
+              {"id":"dup","defaultConfiguration":{"level":"error"}},
+              {"id":"dup","defaultConfiguration":{"level":"warning"}}
+            ]}},"results":[{"ruleId":"dup","message":{"text":"m"}}]}]}"#,
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"x"},"extensions":[
+              {"name":"e1","guid":"22222222-2222-2222-2222-222222222222","rules":[{"id":"r","defaultConfiguration":{"level":"error"}}]},
+              {"name":"e2","guid":"22222222-2222-2222-2222-222222222222","rules":[{"id":"r","defaultConfiguration":{"level":"warning"}}]}
+            ]},"results":[{"rule":{"id":"r","toolComponent":{"guid":"22222222-2222-2222-2222-222222222222"}},"message":{"text":"m"}}]}]}"#,
+        ] {
+            let v: Value = serde_json::from_str(ambiguous).unwrap();
+            assert!(parse_sarif(&v).is_err(), "expected error for {ambiguous}");
+        }
+    }
+
+    #[test]
+    fn sarif_applies_invocation_rule_configuration_overrides() {
+        let single_inv: Value = serde_json::from_str(
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint","rules":[
+              {"id":"no-eval","defaultConfiguration":{"level":"warning"}}
+            ]}},"invocations":[{"executionSuccessful":true,"ruleConfigurationOverrides":[
+              {"descriptor":{"id":"no-eval"},"configuration":{"level":"error"}}
+            ]}],"results":[
+              {"ruleId":"no-eval","message":{"text":"overridden"}},
+              {"ruleId":"no-eval","level":"note","message":{"text":"explicit"}}
+            ]}]}"#,
+        )
+        .unwrap();
+        let parsed = parse_sarif(&single_inv).unwrap();
+        assert_eq!(parsed[0].level, "error");
+        assert_eq!(parsed[1].level, "note");
+
+        let multi_inv: Value = serde_json::from_str(
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint","rules":[
+              {"id":"no-eval","defaultConfiguration":{"level":"warning"}}
+            ]}},"invocations":[
+              {"executionSuccessful":true},
+              {"executionSuccessful":true,"ruleConfigurationOverrides":[
+                {"descriptor":{"index":0},"configuration":{"level":"error"}}
+              ]}
+            ],"results":[
+              {"ruleId":"no-eval","provenance":{"invocationIndex":0},"message":{"text":"inv0"}},
+              {"ruleId":"no-eval","provenance":{"invocationIndex":1},"message":{"text":"inv1"}}
+            ]}]}"#,
+        )
+        .unwrap();
+        let parsed = parse_sarif(&multi_inv).unwrap();
+        assert_eq!(parsed[0].level, "warning");
+        assert_eq!(parsed[1].level, "error");
+
+        let ambiguous_inv: Value = serde_json::from_str(
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint","rules":[
+              {"id":"no-eval","defaultConfiguration":{"level":"warning"}}
+            ]}},"invocations":[
+              {"executionSuccessful":true},
+              {"executionSuccessful":true,"ruleConfigurationOverrides":[
+                {"descriptor":{"id":"no-eval"},"configuration":{"level":"error"}}
+              ]}
+            ],"results":[
+              {"ruleId":"no-eval","message":{"text":"missing provenance"}}
+            ]}]}"#,
+        )
+        .unwrap();
+        assert!(parse_sarif(&ambiguous_inv).is_err());
+
+        let oob_inv: Value = serde_json::from_str(
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint"}},"invocations":[
+              {"executionSuccessful":true}
+            ],"results":[
+              {"ruleId":"no-eval","provenance":{"invocationIndex":5},"message":{"text":"oob"}}
+            ]}]}"#,
+        )
+        .unwrap();
+        assert!(parse_sarif(&oob_inv).is_err());
+    }
+
+    #[test]
     fn mutation_rejects_malformed_and_incomplete_reports() {
         for bad in [
             "{",
             r#"{"files":{}}"#,
+            r#"{"schemaVersion":"","files":{}}"#,
+            r#"{"schemaVersion":"0","files":{}}"#,
+            r#"{"schemaVersion":"3","files":{}}"#,
+            r#"{"schemaVersion":"3.0","files":{}}"#,
             r#"{"schemaVersion":"9","files":{}}"#,
+            r#"{"schemaVersion":"2.01","files":{}}"#,
+            r#"{"schemaVersion":"2.","files":{}}"#,
+            r#"{"schemaVersion":"2.0.0.0","files":{}}"#,
+            r#"{"schemaVersion":"2.0-rc1","files":{}}"#,
             r#"{"schemaVersion":"2","files":{"a.rs":{"mutants":[{"mutatorName":"x","status":"Pending","location":{"start":{"line":1}}}]}}}"#,
             r#"{"schemaVersion":"2","files":{"a.rs":{"mutants":[{"mutatorName":"x","status":"Bogus","location":{"start":{"line":1}}}]}}}"#,
             r#"{"schemaVersion":"2","files":{"a.rs":{"mutants":[{"mutatorName":"x","status":"Killed","location":{"start":{"line":0}}}]}}}"#,
             r#"{"schemaVersion":"2","files":{"a.rs":{"mutants":[{"mutatorName":"","status":"Killed","location":{"start":{"line":1}}}]}}}"#,
         ] {
             assert!(parse_mutation(bad).is_err(), "expected error for {bad}");
+        }
+        for good in ["1", "2", "1.0", "2.0", "2.0.0", "1.12.3"] {
+            let text = format!(r#"{{"schemaVersion":"{good}","files":{{}}}}"#);
+            assert!(parse_mutation(&text).is_ok(), "expected ok for {good}");
         }
     }
 }
