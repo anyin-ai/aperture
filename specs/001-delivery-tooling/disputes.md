@@ -31,3 +31,11 @@ Review findings identified three harness issues in `tests/acceptance/_harness/su
 On 2026-12-14 the maintainer explicitly approved a one-time scoped bootstrap repair limited strictly to `tests/acceptance/_harness/suite.ts` (CommonMark H2/Supersedes/Gherkin fence grammar, `loadLock()` shape validation, and unique terminal retirement chain selection) and `tests/acceptance/_harness/cli.ts` (product `cwd`), refreshing only those two matching harness hashes in `specs/001-delivery-tooling/acceptance.lock` with all 33 acceptance test files unchanged.
 
 Status: accepted
+
+## `tests/acceptance/001-delivery-tooling/checkout.ts` (2026-12-14)
+
+`checkout()` created temporary fixture directories under `tmpdir()` (`aperture-001-*`) without removing them after Playwright tests or on setup errors, leaking temp directories across runs.
+
+On 2026-12-14 the maintainer explicitly accepted a separate scoped fixture cleanup repair limited strictly to `tests/acceptance/001-delivery-tooling/checkout.ts` (registering cleanup after the test and on worker exit for cached imports, only inside Playwright workers detected via `TEST_WORKER_INDEX` to remove only the exact temp directories created by `checkout()`, cleaning up on setup errors without suppressing errors, and keeping standalone Node imports free of global hooks) and updating only its matching support hash in `specs/001-delivery-tooling/acceptance.lock`, with no behavior changes to fixtures, assertions, tests, or reports.
+
+Status: accepted

@@ -6,13 +6,43 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
+import { test } from "@playwright/test";
 import { aperture, REPOSITORY, run, type Run } from "../_harness/index.ts";
+
+const checkouts = new Set<string>();
+let cleanupRegistered = false;
+
+function cleanupCheckouts(): void {
+  const dirs = [...checkouts];
+  checkouts.clear();
+  const errors: unknown[] = [];
+  for (const dir of dirs) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length === 1) {
+    throw errors[0];
+  }
+  if (errors.length > 1) {
+    throw new AggregateError(errors, "failed to clean up fixture checkouts");
+  }
+}
+
+if (process.env["TEST_WORKER_INDEX"] !== undefined && !cleanupRegistered) {
+  cleanupRegistered = true;
+  test.afterEach(cleanupCheckouts);
+  process.once("exit", cleanupCheckouts);
+}
 
 const FIXTURES = join(import.meta.dirname, "fixtures");
 const COMPUTED = "<computed>";
@@ -157,36 +187,44 @@ function fillLocks(root: string): void {
 
 export function checkout(fixtures: readonly string[]): Checkout {
   const parent = mkdtempSync(join(tmpdir(), "aperture-001-"));
-  const root = join(parent, "aperture");
-  mkdirSync(root);
-  for (const file of COPIED) {
-    cpSync(join(REPOSITORY, file), join(root, file), { recursive: true });
+  try {
+    const root = join(parent, "aperture");
+    mkdirSync(root);
+    for (const file of COPIED) {
+      cpSync(join(REPOSITORY, file), join(root, file), { recursive: true });
+    }
+    symlinkSync(
+      join(REPOSITORY, "tests/acceptance/node_modules"),
+      join(root, "tests/acceptance/node_modules"),
+    );
+    writeFileSync(join(root, "MODULE.bazel"), 'module(name = "fixture")\n');
+    writeFileSync(
+      join(root, ".gitignore"),
+      "node_modules\nreports/\ntest-results/\nverification.json\n",
+    );
+    mkdirSync(join(root, "services/greeter/src/domain"), { recursive: true });
+    writeFileSync(
+      join(root, "services/greeter/src/domain/greeting.rs"),
+      'pub fn greeting(name: &str) -> String {\n    format!("hello {name}")\n}\n',
+    );
+    mkdirSync(join(root, "apps/greeter"), { recursive: true });
+    writeFileSync(join(root, "apps/greeter/README.md"), "# greeter\n");
+    mkdirSync(join(root, "specs"), { recursive: true });
+    for (const fixture of fixtures) {
+      cpSync(join(FIXTURES, fixture), root, { recursive: true });
+    }
+    fillLocks(root);
+    const created = new Checkout(parent, root);
+    created.git("init", "--quiet", "--initial-branch=main");
+    created.commit("chore: fixture checkout", {}, {});
+    if (cleanupRegistered) {
+      checkouts.add(parent);
+    }
+    return created;
+  } catch (error) {
+    rmSync(parent, { recursive: true, force: true });
+    throw error;
   }
-  symlinkSync(
-    join(REPOSITORY, "tests/acceptance/node_modules"),
-    join(root, "tests/acceptance/node_modules"),
-  );
-  writeFileSync(join(root, "MODULE.bazel"), 'module(name = "fixture")\n');
-  writeFileSync(
-    join(root, ".gitignore"),
-    "node_modules\nreports/\ntest-results/\nverification.json\n",
-  );
-  mkdirSync(join(root, "services/greeter/src/domain"), { recursive: true });
-  writeFileSync(
-    join(root, "services/greeter/src/domain/greeting.rs"),
-    'pub fn greeting(name: &str) -> String {\n    format!("hello {name}")\n}\n',
-  );
-  mkdirSync(join(root, "apps/greeter"), { recursive: true });
-  writeFileSync(join(root, "apps/greeter/README.md"), "# greeter\n");
-  mkdirSync(join(root, "specs"), { recursive: true });
-  for (const fixture of fixtures) {
-    cpSync(join(FIXTURES, fixture), root, { recursive: true });
-  }
-  fillLocks(root);
-  const created = new Checkout(parent, root);
-  created.git("init", "--quiet", "--initial-branch=main");
-  created.commit("chore: fixture checkout", {}, {});
-  return created;
 }
 
 export function parsed(text: string): unknown {
