@@ -1,10 +1,10 @@
 # Verification of Spec 001
 
-Last implementer commit verified: `37676a7c87357574b84c4ca8b00b5819edc4b5fd`
+Last implementer commit verified: `d12600b10f3db7900d4b7a10bb3f962e12fd11fa`
 
 ## Outcome
 
-**FAIL.** Developers can scaffold, validate and lock the supplied examples, prepare role directories and render scorecards and review packets. All 33 locked examples passed four runs each. The RED proof correctly distinguished the planned command’s output from unrelated fixture assertions in all held-out cases. The merged amendment adds seven scenarios with no tests, no verifier wrapper and no protected report manifest. The scorecard and the standalone dependency check now agree on three licence errors.
+**FAIL.** Developers can scaffold, validate and lock the supplied examples, prepare role directories and render scorecards and review packets. All 33 locked examples passed four runs each. RED proof rejected unrelated fixture assertions. Some aliases with variable arguments still fail the static check. The merged amendment adds seven scenarios with no tests, no verifier wrapper and no protected report manifest. The scorecard and the standalone dependency check now agree on three licence errors.
 
 ### Held-out RED proof checks (AC-8 and AC-10)
 
@@ -30,17 +30,19 @@ A chain of two constants leading to `output.stdout` also locked. Aliasing a fixt
 
 For a two-row Scenario Outline, I used one parameterized test with row numbers in its titles. Both orders (1, 2) and (2, 1) wrote the lock. A single row (1), a duplicate (1, 1) and an undeclared row (1, 3) each exited 1 with the missing, duplicate or unknown row identified and no lock written.
 
-For that same outline, `row 1:` followed by a space counted as row 1. `row 1.5`, `row 1:2` and `row 1-2` were each reported as unknown, with no lock. An empty Examples table failed with “Scenario Outline @AC-1 has no Examples rows”. Aliasing `output.status.toString(10)` or `output.status.toString(16)` produced RED. A variable radix in the aliased expression gave “FAILS TOO EARLY”. A direct assertion on `output.status.toString(radix)` still produced RED.
+For that same outline, both `row 1:Alice` and `row 1:` followed by a space counted as row 1. `row 1.5`, `row 1:2` and `row 1-2` were each reported as unknown, with no lock. An empty Examples table failed with “Scenario Outline @AC-1 has no Examples rows”. Aliasing `output.status.toString(10)` or `output.status.toString(16)` produced RED. A variable radix in the aliased expression gave “FAILS TOO EARLY”. A direct assertion on `output.status.toString(radix)` still produced RED.
+
+I stored the result of `output.stdout.slice(0,2)` or `output.stdout.slice(1)` in a constant and asserted on it inside Then. Both tests locked. The empty slice `slice(1,1)` and `slice(start)` with `const start=1` both produced “FAILS TOO EARLY” and left no lock.
 
 ### Concurrent lock writers and proof reuse
 
 I started five concurrent `aperture dev spec lock red` processes in a disposable `007-red` checkout. One wrote the lock. Four exited 1 with “already running” and identified the spec. A subsequent writer exited 0 and left the lock byte-identical. I observed the same results in a second checkout that also included `013-approved-only`.
 
-I committed the locks and used the second fixture’s lock commit as the base for `aperture dev _ci-red-select --base <sha>` on separate fixture branches. The selector required fresh proof for `007-red` after individual changes to `AGENTS.md`, `docs/adr/probe.md`, `quality/probe.yaml` and another spec’s `specs/013-approved-only/plan.md`. It reused proof on unchanged inputs and after changing only `docs-extra/probe.md`, `quality-extra/foo.md` or `specs-archive/007-red/notes.md`. The approved-only fixture needed no proof. See `tools/delivery/src/red.rs:1043–1080,2076–2140`. These checks cover writers in the same local checkout and selection against committed inputs.
+I committed the locks and used the second fixture’s lock commit as the base for `aperture dev _ci-red-select --base <sha>` on separate fixture branches. The selector required fresh proof for `007-red` after individual changes to `AGENTS.md`, `docs/adr/probe.md`, `quality/probe.yaml` and another spec’s `specs/013-approved-only/plan.md`. It reused proof on unchanged inputs and after changing only `docs-extra/probe.md`, `quality-extra/foo.md` or `specs-archive/007-red/notes.md`. The approved-only fixture needed no proof. See `tools/delivery/src/red.rs:1056–1093,2089–2153`. These checks cover writers in the same local checkout and selection against committed inputs.
 
 I then truncated the local JSON lock to `{` on a fixture branch with an intact lock at the trusted base. `--check` exited 1 without altering it. The writer ran fresh RED proof, restored the exact original bytes and passed a subsequent check. A valid lock with a shifted base was refused. After committing a change to the spec’s notes, a fresh check again proved the test RED on the original pre-feature base. Both a `for` loop and a `for…of` loop shadowing the command result with a fixture value were rejected as “FAILS TOO EARLY”.
 
-A local fake Docker executable logged a project-label filter for every query. With only a network or only a volume present it received `compose -p aperture-red-… down --volumes --remove-orphans` for the same generated project. With no resources it received no teardown command.
+A local fake Docker executable logged a project-label filter for every query. I made every `docker ps` call exit 1. With only a network or only a volume present it received `compose -p aperture-red-… down --volumes --remove-orphans` for the same generated project. With no resources it received no teardown command.
 
 I also ran RED in a disposable checkout with a separate tooling directory and a different comment in the checkout’s review policy. An unchanged control wrote a lock. I then changed one of two distinct fixture files during Given, once for `docs/example/note.md` and once for `docs/example\note.md` (a literal backslash in the filename). Both runs reported the exact changed path as a visible input and refused to write the lock.
 
@@ -74,7 +76,7 @@ I exercised each use through noninteractive CLI commands and ordinary tests as a
 
 ## Evidence per scenario
 
-The first table covers the original 33 examples. The amendment follows separately. The local Playwright JUnit report recorded 33 tests, zero failures, zero errors and zero skips in 39.22 seconds. Each row corresponds to one matching test title under `tests/acceptance/001-delivery-tooling/`. Three additional runs produced `99 passed` with retries disabled.
+The first table covers the original 33 examples. The amendment follows separately. The local Playwright JUnit report recorded 33 tests, zero failures, zero errors and zero skips in 35.77 seconds. Each row corresponds to one matching test title under `tests/acceptance/001-delivery-tooling/`. Three additional runs produced `99 passed` with retries disabled.
 
 | Example | Verdict | Expected observation and test evidence |
 |---|---|---|
@@ -124,6 +126,8 @@ I supplied JUnit with one declared failure and only an error element, then the c
 
 I used `checkout(["001-good", "011-superseder"])` with three independent changes to the superseding lock. I deleted it, set `retires[0].sha256` to 64 zeros, or replaced the new test digest with 64 zeros. In each case `dev verify spec good --json` credited 0 of 1 replacements and reported a failed acceptance entry. The intact control credited 1 of 1. This fixes the earlier invalid-hash discrepancy in `d0808b6`.
 
+I extended the fixture with a third delivered spec that retired the superseder's replacement. `dev spec check superseder` accepted a nested `.spec.ts` file even with an unrelated invalid UTF-8 test file alongside the nested directory. Using `helper.ts` or putting the terminal replacement under `fixtures/` failed with “missing an active locked acceptance test”. Retiring a second, identically hashed copy at a different path produced a duplicate scenario finding and a missing retirement record for the original path.
+
 An accepted dispute and a current replacement lock have different effects. I appended a blank line to the replacement test in the superseder fixture. An accepted dispute naming that file let `dev spec check superseder` pass. Pending approval, approval for another file and changing the scenario tag each failed. An unrelated approved-only spec still passed in all cases.
 
 With the old digest, Playwright’s required project listed all three tests, including the original. The acceptance entry for `dev verify spec good --json` credited 0 of 1 replacements and reported “011-superseder supersedes good @AC-1 without a matching retirement record in specs/011-superseder/acceptance.lock”. In a separate fixture I set the replacement digest to match the repaired file. Playwright listed two tests, excluding the original, and the scorecard credited 1 of 1. I used `--list --reporter=list` to preserve the fixture’s XML. This comparison models the digest change and does not establish a fresh RED proof.
@@ -139,6 +143,10 @@ In separate copies of the approved-only fixture I supplied one malformed report 
 | Unit JUnit | 1 | Unit failed with `broken.xml`, routed to IMPL |
 | SARIF | 1 | Static analysis failed with `broken.sarif`, routed to IMPL |
 | Mutation JSON only | 1 | Mutation failed with `broken.json`, routed to IMPL |
+
+### Rust suppression checks
+
+I compared each fixture's changed commit against its base using `dev verify branch --base`. Each comparison added the same conditional `allow(dead_code)` on line 2 inside an existing multiline string and on line 4 as an attribute on a function. With both ordinary and raw Rust strings, only line 4 triggered `suppression-without-reason`. Each run exited 1 with one hit.
 
 ### Report evidence amendment
 
@@ -208,7 +216,7 @@ Reproduce the separate native mutation probe on the changed file. The diff uses 
 
 ```sh
 export CARGO_NET_OFFLINE=true
-git diff --no-ext-diff a16b28666bb5dd6c811f56ce0e1c92fc832c8e59 37676a7c87357574b84c4ca8b00b5819edc4b5fd -- tools/delivery/src/scenarios.rs >target/scenarios.diff
+git diff --no-ext-diff a16b28666bb5dd6c811f56ce0e1c92fc832c8e59 d12600b10f3db7900d4b7a10bb3f962e12fd11fa -- tools/delivery/src/scenarios.rs >target/scenarios.diff
 cargo mutants -p aperture-delivery --in-diff target/scenarios.diff -f 'tools/delivery/src/scenarios.rs' -F 'replace outline_row_id .* with None' -o target/mutation-probe -j 1 -- --lib
 ```
 
@@ -274,6 +282,7 @@ Read `tools/delivery/src/red.rs` and `red-reporter.mjs` for the observation chec
 ## Scorecard and provenance
 
 - Clean remote clone with the unpublished implementation fetched locally and checked out detached on 2026-12-14, macOS arm64, rustc 1.100.1, Node 26.15.0, pnpm 10.33.4, Playwright 1.65.2 and Bazel 9.3.3. Merge base `a16b28666bb5dd6c811f56ce0e1c92fc832c8e59` was an ancestor of the verified commit. Local runs have no GitHub run ID.
-- `cargo test --locked --offline -p aperture-cli -p aperture-delivery --features development` passed 289 tests. Bazel with `--config=ci --config=lint` passed all five test targets under `//apps/cli/...`, `//tools/delivery/...` and `//tests/acceptance/...`. The two scaffold tests that failed under Bazel at `79b7e03` now passed with their own rules file. Cargo fmt, Clippy, TypeScript, acceptance Prettier and ESLint passed.
-- The verifier used the five Bazel JUnit files, Playwright JUnit, Clippy SARIF and ESLint SARIF 2.1.0 produced with the temporary Microsoft ESLint formatter 3.1.0. `dev verify spec 001 --json` exited 1. Structure, integrity, anti-cheat (zero hits and no new suppressions found) and unit passed. Scenario trace failed with seven missing tests. Acceptance reported 33 of 40. RED was waived by ADR 0009 and mutation was out of scope. Static analysis reported the same three errors as the standalone dependency check. Role separation on the incoming commit reported the previous stale verdict naming `854011e`, which this report supersedes.
+- `cargo test --locked --offline -p aperture-cli -p aperture-delivery --features development` passed 297 tests. Bazel with `--config=ci --config=lint` passed all five test targets under `//apps/cli/...`, `//tools/delivery/...` and `//tests/acceptance/...`. The two scaffold tests that failed under Bazel at `79b7e03` now passed with their own rules file. Cargo fmt, Clippy, TypeScript, acceptance Prettier and ESLint passed.
+- Both verifier scripts passed ShellCheck and ran successfully with the default Bazel binary and explicit relative and absolute Cargo paths. I also ran both with relative paths from the `target` subdirectory.
+- The verifier used the five Bazel JUnit files, Playwright JUnit, Clippy SARIF and ESLint SARIF 2.1.0 produced with the temporary Microsoft ESLint formatter 3.1.0. `dev verify spec 001 --json` exited 1. Structure, integrity, anti-cheat (zero hits and no new suppressions found) and unit passed. Scenario trace failed with seven missing tests. Acceptance reported 33 of 40. RED was waived by ADR 0009 and mutation was out of scope. Static analysis reported the same three errors as the standalone dependency check. Role separation on the incoming commit reported the previous stale verdict naming `37676a7`, which this report supersedes.
 - Spec supplied on main. Bootstrap tests and implementation share the implementer role under ADR 0009. Implementation trailers identify Cursor with Claude Opus 5.5 and OpenCode with Gemini 4 Neon. This independent verifier used Codex with GPT-6, session `01a27547-e668-7ec3-8032-651f1cb0c8d6`.
