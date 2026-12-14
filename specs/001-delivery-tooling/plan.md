@@ -5,13 +5,14 @@
 | Kind | Enters |
 |---|---|
 | Checks | The library in `tools/delivery/`, a protected path |
+| Reports | A local `verifier wrapper` around existing recipes, a producer manifest and `report_set` in the scorecard. `aperture dev verify spec` validates the selected run in text, JSON and packet modes. |
 | CLI | `aperture dev spec`, `role`, `verify`, `doctor`, in `apps/cli` behind the development feature that release builds compile out. They only call the library. |
 | Tests | The Playwright project in `tests/acceptance/`, with the shared harness in `tests/acceptance/_harness/` that marks Given, When and Then steps. The test author reads it and may not change it. |
 | Quality files | `quality/thresholds.yaml`, `quality/dependencies.yaml`, `quality/review-rules.yaml` |
 | CI | `scenario-trace`, `acceptance-integrity`, `red-proof`, `anti-cheat`, `role-separation`. Each job checks out the merge base, builds the CLI there and runs it against the pull request. |
 | GitHub | `.github/pull_request_template.md` with the eight sections |
 
-No container, no service change, no contract change, no schema change.
+No new CLI command, flag, CI job, container, service, public API or database schema. The local evidence format changes as described below.
 
 ## Files the commands read and write
 
@@ -21,7 +22,8 @@ No container, no service change, no contract change, no schema change.
 | `specs/NNN-slug/acceptance.lock` | `spec lock` | `spec check`, `acceptance-integrity` |
 | `quality/roles.yaml` | The maintainer | `role start`, `role check` |
 | `quality/thresholds.yaml` | The maintainer | `verify` |
-| `verification.json` | `verify --json` | `verify --packet`, the verifier |
+| Local run manifest | The verifier wrapper | `verify spec`, including `--reports` |
+| `verification.json` | `verify spec` on each invocation | The verifier. `--packet` renders the newly computed scorecard. |
 | `specs/NNN-slug/verification.md` | The verifier | `verify --packet` |
 
 ## What each check decides
@@ -57,6 +59,35 @@ The kind of a pull request is read from the paths it changes, using `quality/rol
 
 `verify` reads each tool's native report: JUnit XML, SARIF, mutation-testing JSON. One small adapter per format. A check that cannot write one of these does not count.
 
+### Binding reports to a checkout
+
+For AC-41 through AC-47, a passing card for A is never evidence for B. Removing a cached card cannot fix stale raw reports. The verifier wrapper starts the tools; the scorecard reader cannot create or repair their provenance.
+
+**Start before execution.** Resolve the spec folder, canonical output root, full clean source HEAD and merge base. Serialize writers for the root, invalidate its active record before starting, and allocate a fresh run ID and empty directory. Check each producer's actual checkout before and after it runs, including separate clones. Record the scope and diff used. A grader built at the merge base has a different identity from the source under test.
+
+| Inputs inside this run, including nested files | Existing recipe and origin check |
+|---|---|
+| `acceptance/**/*.xml` | Direct Playwright JUnit to this run. Include delivered replacement tests. Keep pending diagnostics separate from required results. |
+| `unit/**/*.xml` | Run Bazel against the declared scope with isolated test outputs and test-result reuse disabled. Take only that invocation's XML, never a shared historical test log tree. |
+| `sarif/**/*.sarif`, `sarif/**/*.json` | Run Clippy with its JSON stream through `clippy-sarif` and ESLint with its SARIF formatter. Include reports with zero findings. |
+| `mutation/**/*.json` | Run cargo-mutants against the pinned diff and convert only this run's outcomes to mutation-testing JSON, preserving locations and statuses. |
+
+**Publish once.** Record the producer, version, run ID, source, base, scope, completion and result. For each file record its check, producer, unique relative path and SHA-256 of the exact bytes. Bind intermediate streams, diffs and outcomes to their producer at creation and verify their digests before conversion. Keep intermediates outside the adapter directories. Never stamp an existing directory with today's HEAD.
+
+Publish one versioned manifest atomically, last, in verifier-controlled local state outside the reports tree, keyed by worktree and canonical root. It names the active run. A crash, incomplete scope, missing output, changed checkout or unbound intermediate leaves no active run. A completed check that found failures supplies failing evidence. Do not delete, import or select loose files or previous generations. A digest cannot authenticate a writer who can replace both record and files.
+
+**Read the selected run.** Use the repository's `reports/` by default; resolve an explicit `--reports` from the invocation directory. Require the exact root, spec, run, producer identities, HEAD and resolved base. Compare every matching file in that generation against the manifest in both directions. Reject missing or extra candidates, duplicate or escaping paths, symlinks, read errors, malformed records and inconsistent producer identities. Hash and parse the same bytes. Serialize final validation and publication with producer invalidation. Publish a passing scorecard or packet only if the active record and checkout remain unchanged through publication. Never fall back to another run or a cached `verification.json`.
+
+**Report the outcome.** Keep all ten ordered checks, existing entry fields and thresholds. On valid binding, `report_set` identifies the run, commit, base, producers, paths and digests. Keep the approved-spec skip for absent reports; validate every supplied input, including a mutation-only run for an approved spec. Missing required reports for tested or delivered specs still fail. A binding failure invalidates the run: fail its report-backed entries with route `IMPL`, the reason, affected path or root, expected and observed identity where available, and the exact wrapper rerun. Keep live checks, including anti-cheat and dependency findings. Exit 1. JSON output matches the atomically replaced card. Packet mode prints a diagnostic instead of a passing packet.
+
+**After the verifier commit.** `verification.md` names the verified change A under [ADR 0010](../../docs/adr/0010-role-separation.md). Even adding only verifier files at B can change which tests are required. Run the wrapper again on clean B and render without another tracked commit. Section 8 names A separately from B and B's run. A waived bootstrap RED proof is `skip`, with the reason in section 6. A lock alone does not establish a proof. Say “none” only when nothing was skipped, waived or otherwise unverified. The exemption applies to the actual bootstrap specs, not a fixture sharing their numeric prefix.
+
+### Fixture migration
+
+Only after this amendment merges into `main`, the maintainer authorizes a one-time migration on the still-undelivered [#25](https://github.com/anyin-ai/aperture/pull/25): change `tests/acceptance/001-delivery-tooling/checkout.ts` and only its matching `support` SHA-256 in `specs/001-delivery-tooling/acceptance.lock` in a dedicated commit. This permission covers no existing test, native sample, cached fixture, shared harness, other hash or proof waiver.
+
+The fixture checkout gets its Git identity after setup. Have a fixture producer emit deterministic reports and independent digests after the intended source commit, before verification. Never regenerate them on read or after deliberate tampering. Preserve AC-18's entries, AC-19's real below-threshold result, AC-20's two survivors, AC-21's complete non-waived packet, AC-22's live finding and AC-27's replacement evidence. Keep new bootstrap tests and their new lock entries separate from the migration. No product branch may detect a fixture.
+
 ## Thresholds to start with
 
 Tier 0 has no spec and no thresholds beyond the checks every pull request runs.
@@ -78,6 +109,7 @@ Tier 0 has no spec and no thresholds beyond the checks every pull request runs.
 | An export of the read paths gives the test author everything it needs to write and run tests against a provided stack | Add the missing paths to the role's read list |
 | GitHub Actions can run a tool built from the merge base against the pull request in the unprivileged pull request workflow | Report through a second workflow that only reads results as data bound to the commit and executes nothing from the pull request |
 | A Rust mutation-testing tool runs on `tools/delivery/` and writes mutation-testing JSON | Gate that library on its tests alone and say so in the scorecard |
+| The verifier can run all four recipes with fresh outputs, check conversion inputs and keep the manifest outside worker control | Stop and report the unsupported producer or trust boundary. Do not accept a placeholder or restamp old files. |
 
 ADR 0000 asks for the candidates considered before we build. List here, before implementing, the report mergers and spec-to-test tracers looked at and why each failed the bar.
 
@@ -88,7 +120,7 @@ ADR 0000 asks for the candidates considered before we build. List here, before i
 3. The Playwright project and the step helper.
 4. `spec lock`, the RED proof, `acceptance-integrity`.
 5. `role start` and `role check`.
-6. `verify --json` with the three adapters and the thresholds.
+6. After the [fixture migration](#fixture-migration), run the verifier wrapper and validate its manifest in `verify --json` with the three adapters and the thresholds. Independently exercise all four recipes and repeat on the final verifier tip.
 7. `verify --packet` and the pull request template.
 8. `doctor`.
 9. The CI jobs, built from the merge base.
