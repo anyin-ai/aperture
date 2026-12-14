@@ -644,10 +644,10 @@ impl<'a> Checker<'a> {
                             Finding::new(
                                 GLOSSARY,
                                 format!(
-                                    "{}: {:?} is not the glossary word; use {:?} (docs/glossary.md)",
+                                    "{}: {:?} is not the glossary word; {} (docs/glossary.md)",
                                     scenario.label(),
                                     banned.phrase,
-                                    banned.replacement
+                                    glossary_guidance(&banned.phrase, &banned.replacement)
                                 ),
                             )
                             .at(doc.location(line)),
@@ -1107,6 +1107,16 @@ pub fn trace(doc: &SpecDoc, cases: &[TestCase]) -> Vec<Finding> {
         }
     }
     findings
+}
+
+fn glossary_guidance(phrase: &str, replacement: &str) -> String {
+    if phrase.eq_ignore_ascii_case("tenant") {
+        format!(
+            "use \"Workspace\" for the unit of data and permissions, or {replacement:?} for the account that owns workspaces"
+        )
+    } else {
+        format!("use {replacement:?}")
+    }
 }
 
 pub fn glossary_words(glossary: &str) -> Vec<String> {
@@ -1645,6 +1655,83 @@ mod tests {
                 .iter()
                 .any(|f| f.check == INTEGRITY && f.message.contains("circular retirement chain")),
             "{cycle_integrity:?}"
+        );
+    }
+
+    #[test]
+    fn tenant_glossary_diagnostic_distinguishes_workspace_from_organization() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(root.join("quality")).unwrap();
+        std::fs::write(
+            root.join("docs/glossary.md"),
+            "| Word | Means |\n|---|---|\n| Organization | owns workspaces |\n| Workspace | unit of data and permissions |\n| Probe | one prompt |\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("quality/review-rules.yaml"),
+            "spec_layout:\n  spec_headings: []\n  plan_headings: []\nscenario_tags: []\nobservable: []\nbanned_phrases:\n  - phrase: tenant\n    use: Organization\n  - phrase: LLM call\n    use: Probe\nrisk_rules: []\nanti_cheat:\n  code_extensions: [rs]\n  test_paths: []\n  rules: []\n",
+        )
+        .unwrap();
+        let repo = Repo::new(root.to_path_buf(), None);
+        let checker = Checker::new(&repo).unwrap();
+        let spec_dir = SpecDir::parse("004-banned-word").unwrap();
+
+        let make_doc = |title: &str, step_text: &str| {
+            SpecDoc::from_parts(
+                spec_dir.clone(),
+                String::new(),
+                None,
+                Parsed {
+                    scenarios: vec![Scenario {
+                        title: title.into(),
+                        line: 10,
+                        tags: vec!["@AC-1".into()],
+                        outline: false,
+                        examples: 0,
+                        steps: vec![Step {
+                            keyword: "Given".into(),
+                            kind: StepKind::Given,
+                            text: step_text.into(),
+                            line: 11,
+                        }],
+                    }],
+                    errors: vec![],
+                },
+            )
+        };
+
+        for (title, step_text) in [
+            (
+                "Workspace context",
+                "a tenant \"acme\" that holds one brand",
+            ),
+            ("Organization context", "a tenant that owns two workspaces"),
+            ("Greeting a tenant", "a clean checkout"),
+        ] {
+            let findings = checker.glossary(&make_doc(title, step_text));
+            assert_eq!(findings.len(), 1, "{title}: {findings:?}");
+            let msg = &findings[0].message;
+            assert!(msg.contains("\"tenant\""), "{msg}");
+            assert!(
+                msg.contains("use \"Workspace\" for the unit of data and permissions, or \"Organization\" for the account that owns workspaces"),
+                "{msg}"
+            );
+            assert!(
+                !msg.contains("; use \"Organization\" (docs/glossary.md)"),
+                "{msg}"
+            );
+        }
+
+        let probe_findings = checker.glossary(&make_doc("Other phrase", "an LLM call is sent"));
+        assert_eq!(probe_findings.len(), 1, "{probe_findings:?}");
+        assert!(
+            probe_findings[0].message.contains(
+                "\"LLM call\" is not the glossary word; use \"Probe\" (docs/glossary.md)"
+            ),
+            "{}",
+            probe_findings[0].message
         );
     }
 }
