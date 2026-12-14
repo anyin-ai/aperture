@@ -58,7 +58,7 @@
     {
       "file": "tests/acceptance/001-delivery-tooling/ac-18-the-scorecard-has-one-entry-per-check.spec.ts",
       "scenario": "@AC-18",
-      "sha256": "7e6d366f219cdbb67901ea6e1894ee8d1d023d6daba1a4431c50d56ec5fba77f"
+      "sha256": "39e87901be23e095200a089eeefcaab916f40f42f3abdf4cfa99745f8586b884"
     },
     {
       "file": "tests/acceptance/001-delivery-tooling/ac-19-a-metric-below-its-threshold-fails-the-scorecard.spec.ts",

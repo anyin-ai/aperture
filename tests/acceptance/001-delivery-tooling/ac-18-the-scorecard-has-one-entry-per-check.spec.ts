@@ -54,8 +54,8 @@ test("@AC-18 the scorecard has one entry per check", async () => {
       const scorecard = parsed(repo.read(path)) as { entries: Entry[] } | undefined;
       for (const entry of scorecard?.entries ?? []) {
         expect(["pass", "fail", "skip"], entry.check).toContain(entry.status);
-        expect(entry.metric, entry.check).not.toBe("");
-        expect(entry.threshold, entry.check).not.toBe("");
+        expect(entry.metric, entry.check).toMatch(/\S/);
+        expect(entry.threshold, entry.check).toMatch(/\S/);
         expect(Array.isArray(entry.evidence), entry.check).toBe(true);
         expect(entry.rerun, entry.check).toMatch(/\S/);
         expect(["SPEC", "TEST", "IMPL"], entry.check).toContain(entry.route);

@@ -39,3 +39,9 @@ Status: accepted
 On 2026-12-14 the maintainer explicitly accepted a separate scoped fixture cleanup repair limited strictly to `tests/acceptance/001-delivery-tooling/checkout.ts` (registering cleanup after the test and on worker exit for cached imports, only inside Playwright workers detected via `TEST_WORKER_INDEX` to remove only the exact temp directories created by `checkout()`, cleaning up on setup errors without suppressing errors, and keeping standalone Node imports free of global hooks) and updating only its matching support hash in `specs/001-delivery-tooling/acceptance.lock`, with no behavior changes to fixtures, assertions, tests, or reports.
 
 Status: accepted
+
+## `tests/acceptance/001-delivery-tooling/ac-18-the-scorecard-has-one-entry-per-check.spec.ts`
+
+On 2026-12-14 the maintainer explicitly approved a scoped repair of `tests/acceptance/001-delivery-tooling/ac-18-the-scorecard-has-one-entry-per-check.spec.ts` strengthening the `entry.metric` and `entry.threshold` assertions from `.not.toBe("")` to `.toMatch(/\S/)` (matching `entry.rerun`) and updating only this matching test hash in `specs/001-delivery-tooling/acceptance.lock`.
+
+Status: accepted
