@@ -92,6 +92,7 @@ impl<'a> Checker<'a> {
         findings.extend(self.glossary(&doc));
         if state != State::Approved || has_tests {
             findings.extend(trace(&doc, &cases));
+            findings.extend(self.trace_supersedes(&doc, &cases)?);
         }
         if let Some(lock) = self.lock(spec, state, has_tests, &mut findings) {
             findings.extend(self.integrity(&doc, &lock, &cases)?);
@@ -319,16 +320,109 @@ impl<'a> Checker<'a> {
                     .at(at),
                 );
             }
-            if let Some(replacement) = &entry.replaced_by
-                && doc.scenario(replacement).is_none()
-            {
-                findings.push(
+            match &entry.replaced_by {
+                None => findings.push(
                     Finding::new(
                         STRUCTURE,
-                        format!("Supersedes says {} is replaced by {replacement}, which is not a scenario here", entry.key()),
+                        format!(
+                            "Supersedes lists {} without a replacement scenario (\"Replaced by @AC-n\")",
+                            entry.key()
+                        ),
                     )
                     .at(doc.location(entry.line)),
-                );
+                ),
+                Some(replacement) if doc.scenario(replacement).is_none() => findings.push(
+                    Finding::new(
+                        STRUCTURE,
+                        format!(
+                            "Supersedes says {} is replaced by {replacement}, which is not a scenario here",
+                            entry.key()
+                        ),
+                    )
+                    .at(doc.location(entry.line)),
+                ),
+                Some(_) => {}
+            }
+        }
+        Ok(findings)
+    }
+
+    pub fn trace_supersedes(&self, doc: &SpecDoc, cases: &[TestCase]) -> Result<Vec<Finding>> {
+        let mut findings = Vec::new();
+        for entry in &doc.supersedes {
+            let at = doc.location(entry.line);
+            match self.repo.resolve(&entry.spec) {
+                Err(_) => findings.push(
+                    Finding::new(
+                        TRACE,
+                        format!(
+                            "Supersedes names {}, and no spec {:?} exists",
+                            entry.key(),
+                            entry.spec
+                        ),
+                    )
+                    .at(&at),
+                ),
+                Ok(target) => {
+                    if !self.repo.path(&target.spec()).is_file() {
+                        findings.push(
+                            Finding::new(
+                                TRACE,
+                                format!(
+                                    "Supersedes names {}, and {} is missing",
+                                    entry.key(),
+                                    target.spec()
+                                ),
+                            )
+                            .at(&at),
+                        );
+                    } else {
+                        let target_doc = SpecDoc::load(self.repo, &target)?;
+                        if target_doc.scenario(&entry.tag).is_none() {
+                            findings.push(
+                                Finding::new(
+                                    TRACE,
+                                    format!(
+                                        "Supersedes names {}, and {} has no such scenario",
+                                        entry.key(),
+                                        target.name
+                                    ),
+                                )
+                                .at(&at),
+                            );
+                        }
+                    }
+                }
+            }
+            match &entry.replaced_by {
+                None => findings.push(
+                    Finding::new(
+                        TRACE,
+                        format!(
+                            "Supersedes lists {} without a replacement scenario (\"Replaced by @AC-n\")",
+                            entry.key()
+                        ),
+                    )
+                    .at(&at),
+                ),
+                Some(replacement) => {
+                    let has_scenario = doc.scenario(replacement).is_some();
+                    let has_test = cases
+                        .iter()
+                        .any(|case| case.tags.iter().any(|tag| tag == replacement));
+                    if !has_scenario || !has_test {
+                        findings.push(
+                            Finding::new(
+                                TRACE,
+                                format!(
+                                    "Supersedes says {} is replaced by {replacement}, which has no scenario and acceptance test here",
+                                    entry.key()
+                                ),
+                            )
+                            .at(&at),
+                        );
+                    }
+                }
             }
         }
         Ok(findings)
@@ -444,6 +538,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        let mut seen_retired = BTreeSet::new();
         for retired in &lock.retires {
             let path = self.repo.path(&retired.file);
             let unchanged = path.is_file() && lock::sha256(&path)? == retired.sha256;
@@ -460,6 +555,18 @@ impl<'a> Checker<'a> {
                 );
             }
             let retired_key = self.normalise_key(&retired.scenario);
+            if !seen_retired.insert(retired_key.clone()) {
+                findings.push(
+                    Finding::new(
+                        INTEGRITY,
+                        format!(
+                            "acceptance.lock retires {} more than once",
+                            retired.scenario
+                        ),
+                    )
+                    .at(spec.lock()),
+                );
+            }
             let matching_entry = doc
                 .supersedes
                 .iter()
@@ -479,93 +586,179 @@ impl<'a> Checker<'a> {
                 );
                 continue;
             };
-            if let Ok(target) = self.repo.resolve(&entry.spec) {
-                let target_prefix = format!("{}/", target.tests());
-                if !retired.file.starts_with(&target_prefix) {
-                    findings.push(
-                        Finding::new(
-                            INTEGRITY,
-                            format!(
-                                "acceptance.lock retires {} using {}, which is outside {}",
-                                retired.scenario,
-                                retired.file,
-                                target.tests()
-                            ),
-                        )
-                        .at(spec.lock()),
-                    );
-                } else {
-                    let target_cases = acceptance::cases(self.repo, &target)?;
-                    let cites_tag = target_cases.iter().any(|case| {
-                        case.file == retired.file && case.tags.iter().any(|tag| tag == &entry.tag)
-                    });
-                    if !cites_tag {
+            match self.repo.resolve(&entry.spec) {
+                Err(_) => findings.push(
+                    Finding::new(
+                        INTEGRITY,
+                        format!(
+                            "acceptance.lock retires {} ({}), and no spec {:?} exists",
+                            retired.scenario, retired.file, entry.spec
+                        ),
+                    )
+                    .at(spec.lock()),
+                ),
+                Ok(target) => {
+                    if !self.repo.path(&target.spec()).is_file() {
                         findings.push(
                             Finding::new(
                                 INTEGRITY,
                                 format!(
-                                    "acceptance.lock retires {} using {}, which does not cite {}",
-                                    retired.scenario, retired.file, entry.tag
+                                    "acceptance.lock retires {} ({}), and {} is missing",
+                                    retired.scenario,
+                                    retired.file,
+                                    target.spec()
                                 ),
                             )
                             .at(spec.lock()),
                         );
-                    }
-                    if let Some(target_lock) = Lock::load(self.repo, &target)? {
-                        let matches_locked = target_lock.tests.iter().any(|locked_test| {
-                            locked_test.file == retired.file
-                                && locked_test.scenario == entry.tag
-                                && locked_test.sha256 == retired.sha256
-                        });
-                        if !matches_locked {
+                    } else {
+                        let target_doc = SpecDoc::load(self.repo, &target)?;
+                        if target_doc.scenario(&entry.tag).is_none() {
                             findings.push(
                                 Finding::new(
                                     INTEGRITY,
                                     format!(
-                                        "acceptance.lock retires {} ({}), which does not match {}'s locked test entry",
-                                        retired.scenario,
-                                        retired.file,
-                                        target.lock()
+                                        "acceptance.lock retires {} ({}), and {} has no such scenario",
+                                        retired.scenario, retired.file, target.name
                                     ),
                                 )
                                 .at(spec.lock()),
                             );
                         }
                     }
-                }
-            }
-            if let Some(replacement_tag) = &entry.replaced_by {
-                match &retired.replacement {
-                    None => findings.push(
-                        Finding::new(
-                            INTEGRITY,
-                            format!(
-                                "Supersedes says {} is replaced by {replacement_tag}, but acceptance.lock names no replacement file",
-                                entry.key()
-                            ),
-                        )
-                        .at(spec.lock()),
-                    ),
-                    Some(rep_file) => {
-                        let in_lock = lock.tests.iter().any(|locked_test| {
-                            locked_test.file == *rep_file
-                                && locked_test.scenario == *replacement_tag
+                    let target_prefix = format!("{}/", target.tests());
+                    if !retired.file.starts_with(&target_prefix)
+                        || retired.file.split('/').any(|part| part == "..")
+                    {
+                        findings.push(
+                            Finding::new(
+                                INTEGRITY,
+                                format!(
+                                    "acceptance.lock retires {} using {}, which is outside {}",
+                                    retired.scenario,
+                                    retired.file,
+                                    target.tests()
+                                ),
+                            )
+                            .at(spec.lock()),
+                        );
+                    } else {
+                        let target_cases = acceptance::cases(self.repo, &target)?;
+                        let cites_tag = target_cases.iter().any(|case| {
+                            case.file == retired.file
+                                && case.tags.iter().any(|tag| tag == &entry.tag)
                         });
-                        let in_cases = cases.iter().any(|case| {
-                            case.file == *rep_file
-                                && case.tags.iter().any(|tag| tag == replacement_tag)
-                        });
-                        if !in_lock || !in_cases {
+                        if !cites_tag {
                             findings.push(
                                 Finding::new(
                                     INTEGRITY,
                                     format!(
-                                        "acceptance.lock names replacement {rep_file} for {} ({replacement_tag}), which is not an active locked test for {replacement_tag}",
-                                        entry.key()
+                                        "acceptance.lock retires {} using {}, which does not cite {}",
+                                        retired.scenario, retired.file, entry.tag
                                     ),
                                 )
                                 .at(spec.lock()),
                             );
+                        }
+                        match Lock::load(self.repo, &target)? {
+                            Some(target_lock) => {
+                                let matches_locked = target_lock.tests.iter().any(|locked_test| {
+                                    locked_test.file == retired.file
+                                        && locked_test.scenario == entry.tag
+                                        && locked_test.sha256 == retired.sha256
+                                });
+                                if !matches_locked {
+                                    findings.push(
+                                        Finding::new(
+                                            INTEGRITY,
+                                            format!(
+                                                "acceptance.lock retires {} ({}), which does not match {}'s locked test entry",
+                                                retired.scenario,
+                                                retired.file,
+                                                target.lock()
+                                            ),
+                                        )
+                                        .at(spec.lock()),
+                                    );
+                                }
+                            }
+                            None if !UNLOCKED_SPECS.contains(&target.name.as_str()) => {
+                                findings.push(
+                                    Finding::new(
+                                        INTEGRITY,
+                                        format!(
+                                            "acceptance.lock retires {} ({}), but target spec {} has no acceptance.lock",
+                                            retired.scenario, retired.file, target.name
+                                        ),
+                                    )
+                                    .at(spec.lock()),
+                                );
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            }
+            match &entry.replaced_by {
+                None => findings.push(
+                    Finding::new(
+                        INTEGRITY,
+                        format!(
+                            "Supersedes lists {} without a replacement scenario (\"Replaced by @AC-n\")",
+                            entry.key()
+                        ),
+                    )
+                    .at(spec.lock()),
+                ),
+                Some(replacement_tag) => {
+                    if doc.scenario(replacement_tag).is_none() {
+                        findings.push(
+                            Finding::new(
+                                INTEGRITY,
+                                format!(
+                                    "Supersedes says {} is replaced by {replacement_tag}, which is not a scenario in {}",
+                                    entry.key(),
+                                    doc.dir.spec()
+                                ),
+                            )
+                            .at(spec.lock()),
+                        );
+                    }
+                    match &retired.replacement {
+                        None => findings.push(
+                            Finding::new(
+                                INTEGRITY,
+                                format!(
+                                    "Supersedes says {} is replaced by {replacement_tag}, but acceptance.lock names no replacement file",
+                                    entry.key()
+                                ),
+                            )
+                            .at(spec.lock()),
+                        ),
+                        Some(rep_file) => {
+                            let rep_prefix = format!("{}/", spec.tests());
+                            let in_spec = rep_file.starts_with(&rep_prefix)
+                                && !rep_file.split('/').any(|part| part == "..");
+                            let in_lock = lock.tests.iter().any(|locked_test| {
+                                locked_test.file == *rep_file
+                                    && locked_test.scenario == *replacement_tag
+                            });
+                            let in_cases = cases.iter().any(|case| {
+                                case.file == *rep_file
+                                    && case.tags.iter().any(|tag| tag == replacement_tag)
+                            });
+                            if !in_spec || !in_lock || !in_cases {
+                                findings.push(
+                                    Finding::new(
+                                        INTEGRITY,
+                                        format!(
+                                            "acceptance.lock names replacement {rep_file} for {} ({replacement_tag}), which is not an active locked test for {replacement_tag}",
+                                            entry.key()
+                                        ),
+                                    )
+                                    .at(spec.lock()),
+                                );
+                            }
                         }
                     }
                 }
@@ -1082,6 +1275,55 @@ mod tests {
                 .iter()
                 .any(|f| f.message.contains("names no replacement file")),
             "{missing_rep_findings:?}"
+        );
+
+        let unresolved_doc = SpecDoc::from_parts(
+            new_spec.clone(),
+            "# 002. New\n\n## Supersedes\n\n- `absent @AC-7`. Gone.\n".into(),
+            None,
+            Parsed {
+                scenarios: vec![scenario(&["@AC-1"], 1)],
+                errors: vec![],
+            },
+        );
+        let unresolved_lock = Lock {
+            retires: vec![lock::Retired {
+                scenario: "absent @AC-7".into(),
+                file: old_file.into(),
+                sha256: old_sha,
+                replacement: None,
+            }],
+            ..missing_rep
+        };
+        let unresolved_integrity = checker
+            .integrity(&unresolved_doc, &unresolved_lock, &new_cases)
+            .unwrap();
+        assert!(
+            unresolved_integrity
+                .iter()
+                .any(|f| f.message.contains("no spec \"absent\" exists")),
+            "{unresolved_integrity:?}"
+        );
+        assert!(
+            unresolved_integrity
+                .iter()
+                .any(|f| f.message.contains("without a replacement scenario")),
+            "{unresolved_integrity:?}"
+        );
+        let unresolved_trace = checker
+            .trace_supersedes(&unresolved_doc, &new_cases)
+            .unwrap();
+        assert!(
+            unresolved_trace
+                .iter()
+                .any(|f| f.check == TRACE && f.message.contains("no spec \"absent\" exists")),
+            "{unresolved_trace:?}"
+        );
+        assert!(
+            unresolved_trace
+                .iter()
+                .any(|f| f.check == TRACE && f.message.contains("without a replacement scenario")),
+            "{unresolved_trace:?}"
         );
     }
 }

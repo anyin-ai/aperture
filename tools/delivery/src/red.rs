@@ -908,6 +908,7 @@ pub fn lock(
     let mut findings = checker.structure(&doc)?;
     findings.extend(checker.glossary(&doc));
     findings.extend(check::trace(&doc, &cases));
+    findings.extend(checker.trace_supersedes(&doc, &cases)?);
     if !findings.is_empty() {
         return Ok(LockResult {
             findings,
