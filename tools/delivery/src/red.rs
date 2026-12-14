@@ -83,13 +83,15 @@ pub fn first_line(message: &str) -> String {
 }
 
 fn strip_custom_title(message: &str, title: &str) -> String {
-    let cleaned = ANSI.replace_all(message, "");
-    let mut rest = cleaned.trim_start();
+    let cleaned_message = ANSI.replace_all(message, "");
+    let cleaned_title = ANSI.replace_all(title, "");
+    let mut rest = cleaned_message.trim_start();
     if let Some(after) = rest.strip_prefix("Error:") {
         rest = after.trim_start_matches([' ', '\t']);
     }
-    if !title.is_empty() {
-        while let Some(after) = rest.strip_prefix(title) {
+    let normalized_title = cleaned_title.trim_start();
+    if !normalized_title.is_empty() {
+        while let Some(after) = rest.strip_prefix(normalized_title) {
             if !after.starts_with('\n') && !after.starts_with("\r\n") {
                 break;
             }
@@ -107,8 +109,11 @@ fn matcher_error_after_signature<'a>(lines: &[&'a str], signature: usize) -> Opt
     lines[signature + 1..]
         .iter()
         .copied()
-        .find(|line| !line.is_empty())
-        .filter(|line| line.to_ascii_lowercase().starts_with("matcher error:"))
+        .find(|line| !line.is_empty() && !line.starts_with("Locator:"))
+        .filter(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.starts_with("matcher error:") || lower.starts_with("error:")
+        })
 }
 
 fn classify_expect_diagnostic(diagnostic: &str) -> std::result::Result<(), String> {
@@ -223,6 +228,118 @@ fn collect(suites: Option<&Value>, what_enters: &[String], outcomes: &mut Vec<Ou
     }
 }
 
+fn error_matches(candidate: &Value, message: &str, stack: &str) -> bool {
+    let cand_message = candidate["message"].as_str().unwrap_or_default();
+    if cand_message != message {
+        return false;
+    }
+    let cand_stack = candidate["stack"].as_str().unwrap_or_default();
+    stack.is_empty() || cand_stack.is_empty() || cand_stack == stack
+}
+
+fn validate_expect_step(
+    expect_step: &Value,
+    fallback_message: &str,
+) -> std::result::Result<(), String> {
+    let expect_title = expect_step["innerTitle"]
+        .as_str()
+        .or_else(|| expect_step["title"].as_str())
+        .unwrap_or_default();
+    let expect_message = expect_step["innerMessage"]
+        .as_str()
+        .or_else(|| expect_step["message"].as_str())
+        .unwrap_or(fallback_message);
+    let diagnostic = strip_custom_title(expect_message, expect_title);
+    classify_expect_diagnostic(&diagnostic).map_err(|problem| {
+        if problem.is_empty() {
+            first_line(fallback_message)
+        } else {
+            problem
+        }
+    })
+}
+
+fn structured_verdict(result: &Value, steps: &[&Value], needs: Option<usize>) -> Verdict {
+    let mut errors: Vec<(&str, &str)> = result
+        .get("errors")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|error| {
+            let message = error["message"].as_str()?;
+            let stack = error["stack"].as_str().unwrap_or_default();
+            Some((message, stack))
+        })
+        .collect();
+    if errors.is_empty() {
+        if let Some(step) = steps
+            .iter()
+            .find(|step| step.get("error").is_some_and(|error| !error.is_null()))
+        {
+            let message = step["error"]["message"].as_str().unwrap_or_default();
+            let stack = step["error"]["stack"].as_str().unwrap_or_default();
+            errors.push((message, stack));
+        } else {
+            return Verdict::OutsideSteps {
+                message: format!("status {}", result["status"]),
+            };
+        }
+    }
+    for (message, stack) in errors {
+        let mut matched: Vec<(usize, &Value, &Value)> = Vec::new();
+        for (step_index, step) in steps.iter().enumerate() {
+            for expect_step in step
+                .get("expectSteps")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if error_matches(expect_step, message, stack) {
+                    matched.push((step_index, *step, expect_step));
+                }
+            }
+        }
+        if matched.is_empty() {
+            if let Some(step) = steps.iter().find(|step| {
+                step.get("error")
+                    .is_some_and(|error| !error.is_null() && error_matches(error, message, stack))
+            }) {
+                return Verdict::NotAssertion {
+                    step: step["title"].as_str().unwrap_or_default().to_owned(),
+                    message: first_line(message),
+                };
+            }
+            return Verdict::OutsideSteps {
+                message: first_line(message),
+            };
+        }
+        let mut earliest_step: Option<(usize, &str)> = None;
+        for (step_index, step, expect_step) in matched {
+            let step_title = step["title"].as_str().unwrap_or_default();
+            if let Err(problem) = validate_expect_step(expect_step, message) {
+                return Verdict::NotAssertion {
+                    step: step_title.to_owned(),
+                    message: problem,
+                };
+            }
+            if earliest_step.is_none_or(|(best, _)| step_index < best) {
+                earliest_step = Some((step_index, step_title));
+            }
+        }
+        let Some((failing_index, failing_title)) = earliest_step else {
+            return Verdict::OutsideSteps {
+                message: first_line(message),
+            };
+        };
+        if needs.is_none_or(|index| index > failing_index) {
+            return Verdict::NeedsNothing {
+                step: failing_title.to_owned(),
+            };
+        }
+    }
+    Verdict::Red
+}
+
 fn verdict(result: &Value, what_enters: &[String]) -> Verdict {
     match result["status"].as_str().unwrap_or_default() {
         "passed" => return Verdict::Passed,
@@ -239,6 +356,15 @@ fn verdict(result: &Value, what_enters: &[String]) -> Verdict {
             KEYWORDS.iter().any(|keyword| title.starts_with(keyword))
         })
         .collect();
+    let needs = steps.iter().position(|step| {
+        let title = step["title"].as_str().unwrap_or_default();
+        what_enters
+            .iter()
+            .any(|item| markdown::contains_exact(title, item))
+    });
+    if steps.iter().any(|step| step.get("expectSteps").is_some()) {
+        return structured_verdict(result, &steps, needs);
+    }
     let Some((failing, step)) = steps
         .iter()
         .enumerate()
@@ -254,38 +380,12 @@ fn verdict(result: &Value, what_enters: &[String]) -> Verdict {
     };
     let title = step["title"].as_str().unwrap_or_default().to_owned();
     let message = step["error"]["message"].as_str().unwrap_or_default();
-    if let Some(expect_step) = step.get("expectStep") {
-        if expect_step.is_null() {
-            return Verdict::NotAssertion {
-                step: title,
-                message: first_line(message),
-            };
-        }
-        let expect_title = expect_step["title"].as_str().unwrap_or_default();
-        let expect_message = expect_step["message"].as_str().unwrap_or(message);
-        let diagnostic = strip_custom_title(expect_message, expect_title);
-        if let Err(problem) = classify_expect_diagnostic(&diagnostic) {
-            return Verdict::NotAssertion {
-                step: title,
-                message: if problem.is_empty() {
-                    first_line(message)
-                } else {
-                    problem
-                },
-            };
-        }
-    } else if !is_assertion(message) {
+    if !is_assertion(message) {
         return Verdict::NotAssertion {
             step: title,
             message: error_summary(message),
         };
     }
-    let needs = steps.iter().position(|step| {
-        let title = step["title"].as_str().unwrap_or_default();
-        what_enters
-            .iter()
-            .any(|item| markdown::contains_exact(title, item))
-    });
     match needs {
         Some(index) if index <= failing => Verdict::Red,
         _ => Verdict::NeedsNothing { step: title },
@@ -856,11 +956,14 @@ mod tests {
             {"title": "When the developer runs \"frob launch\""},
             {
                 "title": "Then the output matches",
-                "error": {"message": "Error: expect(fake).toHaveLength(expected)\n\nMatcher error: fake\n\nExpected: 1\nReceived: 2\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\""},
-                "expectStep": {
+                "error": {"message": "Error: expect(fake).toHaveLength(expected)\n\nMatcher error: fake\n\nExpected: 1\nReceived: 2\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\"", "stack": "s1"},
+                "expectSteps": [{
                     "title": "expect(fake).toHaveLength(expected)\n\nMatcher error: fake\n\nExpected: 1\nReceived: 2",
-                    "message": "Error: expect(fake).toHaveLength(expected)\n\nMatcher error: fake\n\nExpected: 1\nReceived: 2\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\""
-                }
+                    "message": "Error: expect(fake).toHaveLength(expected)\n\nMatcher error: fake\n\nExpected: 1\nReceived: 2\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\"",
+                    "stack": "s1",
+                    "innerTitle": "expect(fake).toHaveLength(expected)\n\nMatcher error: fake\n\nExpected: 1\nReceived: 2",
+                    "innerMessage": "Error: expect(fake).toHaveLength(expected)\n\nMatcher error: fake\n\nExpected: 1\nReceived: 2\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\""
+                }]
             }
         ]);
         assert_eq!(
@@ -868,54 +971,189 @@ mod tests {
             Verdict::Red
         );
 
-        let multiline_at_red = json!([
+        let padded_valid = json!([
             {"title": "When the developer runs \"frob launch\""},
             {
                 "title": "Then the output matches",
-                "error": {"message": "Error: Failed\nat step 3\nmore info\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\""},
-                "expectStep": {
-                    "title": "Failed\nat step 3\nmore info",
-                    "message": "Error: Failed\nat step 3\nmore info\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\""
-                }
+                "error": {"message": "Error:   result mismatch\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\"", "stack": "s2"},
+                "expectSteps": [{
+                    "title": "  result mismatch",
+                    "message": "Error:   result mismatch\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\"",
+                    "stack": "s2",
+                    "innerTitle": "  result mismatch",
+                    "innerMessage": "Error:   result mismatch\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"expected\"\nReceived: \"actual\""
+                }]
             }
         ]);
         assert_eq!(
-            evaluate(&report(multiline_at_red, "failed"), &enters())[0].verdict,
+            evaluate(&report(padded_valid, "failed"), &enters())[0].verdict,
             Verdict::Red
         );
 
-        let invalid_promise = json!([
-            {"title": "When the developer runs \"frob launch\""},
-            {
-                "title": "Then the promise resolves",
-                "error": {"message": "Error: expect(fake).toBe(1)\n\nExpected: 1\nReceived: 2\n\nexpect(received).resolves.toBe()\n\nMatcher error: received value must be a promise or a function returning a promise"},
-                "expectStep": {
-                    "title": "expect(fake).toBe(1)\n\nExpected: 1\nReceived: 2",
-                    "message": "Error: expect(fake).toBe(1)\n\nExpected: 1\nReceived: 2\n\nexpect(received).resolves.toBe()\n\nMatcher error: received value must be a promise or a function returning a promise"
+        for (title, msg) in [
+            (
+                "  expect(fake).toBe(1)\n\nExpected: 1\nReceived: 2",
+                "Error:   expect(fake).toBe(1)\n\nExpected: 1\nReceived: 2\n\nexpect(received).resolves.toBe()\n\nMatcher error: received value must be a promise or a function returning a promise",
+            ),
+            (
+                "\u{1b}[31mexpect(fake).toBe(1)\u{1b}[39m\n\nExpected: 1\nReceived: 2",
+                "Error: \u{1b}[31mexpect(fake).toBe(1)\u{1b}[39m\n\nExpected: 1\nReceived: 2\n\nexpect(received).resolves.toBe()\n\nMatcher error: received value must be a promise or a function returning a promise",
+            ),
+            (
+                "Expect \"toHaveText\"",
+                "Error: expect(locator).toHaveText(expected) failed\n\nLocator: locator('h1')\nError: expected value must be a string or regular expression\nExpected has type:  number\nExpected has value: 42",
+            ),
+        ] {
+            let steps = json!([
+                {"title": "When the developer runs \"frob launch\""},
+                {
+                    "title": "Then invalid matcher",
+                    "error": {"message": msg, "stack": "s"},
+                    "expectSteps": [{
+                        "title": title,
+                        "message": msg,
+                        "stack": "s",
+                        "innerTitle": title,
+                        "innerMessage": msg
+                    }]
                 }
-            }
-        ]);
-        let promise_finding = evaluate(&report(invalid_promise, "failed"), &enters())[0]
-            .finding()
-            .unwrap();
-        assert!(
-            promise_finding.message.contains("Matcher error:")
-                && promise_finding.message.contains("not an assertion"),
-            "{promise_finding}"
-        );
+            ]);
+            assert!(
+                matches!(
+                    evaluate(&report(steps, "failed"), &enters())[0].verdict,
+                    Verdict::NotAssertion { .. }
+                ),
+                "should reject: {msg}"
+            );
+        }
 
-        let spoofed_throw = json!([
-            {"title": "When the developer runs \"frob launch\""},
-            {
-                "title": "Then it throws",
-                "error": {"message": "Error: expect(received).toBe(expected)\n\nExpected: 1\nReceived: 2"},
-                "expectStep": null
-            }
-        ]);
+        let caught_then_throw = json!({"suites": [{"specs": [{
+            "title": "@AC-1 x", "file": "007-red/ac-1.spec.ts",
+            "tests": [{"results": [{
+                "status": "failed",
+                "errors": [{"message": "Error: fixture read failed", "stack": "throw-stack"}],
+                "steps": [
+                    {"title": "When the developer runs \"frob launch\"", "expectSteps": []},
+                    {
+                        "title": "Then it checks",
+                        "error": {"message": "Error: fixture read failed", "stack": "throw-stack"},
+                        "expectSteps": [{
+                            "title": "Expect \"toBe\"",
+                            "message": "Error: expect(received).toBe(expected)\n\nExpected: 1\nReceived: 2",
+                            "stack": "caught-stack",
+                            "innerTitle": "Expect \"toBe\"",
+                            "innerMessage": "Error: expect(received).toBe(expected)\n\nExpected: 1\nReceived: 2"
+                        }]
+                    }
+                ]
+            }]}]
+        }]}]});
         assert!(matches!(
-            evaluate(&report(spoofed_throw, "failed"), &enters())[0].verdict,
+            evaluate(&caught_then_throw, &enters())[0].verdict,
             Verdict::NotAssertion { .. }
         ));
+
+        let multi_invalid_first = json!({"suites": [{"specs": [{
+            "title": "@AC-1 x", "file": "007-red/ac-1.spec.ts",
+            "tests": [{"results": [{
+                "status": "failed",
+                "errors": [
+                    {"message": "Error: expect(received).toHaveLength(expected)\n\nMatcher error: expected value must be a non-negative integer", "stack": "bad-soft"},
+                    {"message": "Error: expect(received).toBe(expected)\n\nExpected: \"ok\"\nReceived: \"\"", "stack": "good-hard"}
+                ],
+                "steps": [
+                    {"title": "When the developer runs \"frob launch\"", "expectSteps": []},
+                    {
+                        "title": "Then it checks",
+                        "error": {"message": "Error: expect(received).toBe(expected)\n\nExpected: \"ok\"\nReceived: \"\"", "stack": "good-hard"},
+                        "expectSteps": [
+                            {
+                                "title": "Expect \"soft toHaveLength\"",
+                                "message": "Error: expect(received).toHaveLength(expected)\n\nMatcher error: expected value must be a non-negative integer",
+                                "stack": "bad-soft",
+                                "innerTitle": "Expect \"soft toHaveLength\"",
+                                "innerMessage": "Error: expect(received).toHaveLength(expected)\n\nMatcher error: expected value must be a non-negative integer"
+                            },
+                            {
+                                "title": "Expect \"toBe\"",
+                                "message": "Error: expect(received).toBe(expected)\n\nExpected: \"ok\"\nReceived: \"\"",
+                                "stack": "good-hard",
+                                "innerTitle": "Expect \"toBe\"",
+                                "innerMessage": "Error: expect(received).toBe(expected)\n\nExpected: \"ok\"\nReceived: \"\""
+                            }
+                        ]
+                    }
+                ]
+            }]}]
+        }]}]});
+        assert!(matches!(
+            evaluate(&multi_invalid_first, &enters())[0].verdict,
+            Verdict::NotAssertion { .. }
+        ));
+
+        let teardown_error = json!({"suites": [{"specs": [{
+            "title": "@AC-1 x", "file": "007-red/ac-1.spec.ts",
+            "tests": [{"results": [{
+                "status": "failed",
+                "errors": [
+                    {"message": "Error: expect(received).toBe(expected)\n\nExpected: \"ok\"\nReceived: \"\"", "stack": "good-hard"},
+                    {"message": "Error: cleanup failed", "stack": "hook-stack"}
+                ],
+                "steps": [
+                    {"title": "When the developer runs \"frob launch\"", "expectSteps": []},
+                    {
+                        "title": "Then it checks",
+                        "error": {"message": "Error: expect(received).toBe(expected)\n\nExpected: \"ok\"\nReceived: \"\"", "stack": "good-hard"},
+                        "expectSteps": [{
+                            "title": "Expect \"toBe\"",
+                            "message": "Error: expect(received).toBe(expected)\n\nExpected: \"ok\"\nReceived: \"\"",
+                            "stack": "good-hard",
+                            "innerTitle": "Expect \"toBe\"",
+                            "innerMessage": "Error: expect(received).toBe(expected)\n\nExpected: \"ok\"\nReceived: \"\""
+                        }]
+                    }
+                ]
+            }]}]
+        }]}]});
+        assert!(matches!(
+            evaluate(&teardown_error, &enters())[0].verdict,
+            Verdict::OutsideSteps { .. }
+        ));
+
+        let caught_then_valid = json!({"suites": [{"specs": [{
+            "title": "@AC-1 x", "file": "007-red/ac-1.spec.ts",
+            "tests": [{"results": [{
+                "status": "failed",
+                "errors": [{"message": "Error: expect(received).toBe(expected)\n\nExpected: \"ok\"\nReceived: \"\"", "stack": "real-stack"}],
+                "steps": [
+                    {"title": "When the developer runs \"frob launch\"", "expectSteps": []},
+                    {
+                        "title": "Then it checks",
+                        "error": {"message": "Error: expect(received).toBe(expected)\n\nExpected: \"ok\"\nReceived: \"\"", "stack": "real-stack"},
+                        "expectSteps": [
+                            {
+                                "title": "Expect \"toHaveLength\"",
+                                "message": "Error: expect(received).toHaveLength(expected)\n\nMatcher error: expected value must be a non-negative integer",
+                                "stack": "caught-stack",
+                                "innerTitle": "Expect \"toHaveLength\"",
+                                "innerMessage": "Error: expect(received).toHaveLength(expected)\n\nMatcher error: expected value must be a non-negative integer"
+                            },
+                            {
+                                "title": "Expect \"toBe\"",
+                                "message": "Error: expect(received).toBe(expected)\n\nExpected: \"ok\"\nReceived: \"\"",
+                                "stack": "real-stack",
+                                "innerTitle": "Expect \"toBe\"",
+                                "innerMessage": "Error: expect(received).toBe(expected)\n\nExpected: \"ok\"\nReceived: \"\""
+                            }
+                        ]
+                    }
+                ]
+            }]}]
+        }]}]});
+        assert_eq!(
+            evaluate(&caught_then_valid, &enters())[0].verdict,
+            Verdict::Red
+        );
     }
 
     #[test]

@@ -2,20 +2,31 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
-function deepestExpectError(step) {
-  let found = null;
+function deepestExpect(step) {
+  let deepest = step;
   for (const child of step.steps ?? []) {
-    const deeper = deepestExpectError(child);
-    if (deeper) {
-      found = deeper;
-    } else if (child.category === "expect" && child.error) {
-      found = {
-        title: child.title ?? "",
-        message: child.error.message ?? "",
-      };
+    if (child.category === "expect" && child.error) {
+      deepest = deepestExpect(child);
     }
   }
-  return found;
+  return deepest;
+}
+
+function collectExpectErrors(step, out) {
+  for (const child of step.steps ?? []) {
+    if (child.category === "expect" && child.error) {
+      const inner = deepestExpect(child);
+      out.push({
+        title: child.title ?? "",
+        message: child.error.message ?? "",
+        stack: child.error.stack ?? "",
+        innerTitle: inner.title ?? "",
+        innerMessage: inner.error?.message ?? child.error.message ?? "",
+      });
+    } else {
+      collectExpectErrors(child, out);
+    }
+  }
 }
 
 export default class RedReporter {
@@ -37,13 +48,23 @@ export default class RedReporter {
 
   onTestEnd(test, result) {
     const file = path.relative(this.rootDir, test.location.file).split(path.sep).join("/");
-    const steps = (result.steps ?? []).map((step) => ({
-      title: step.title ?? "",
-      error: step.error ? { message: step.error.message ?? "" } : null,
-      expectStep: step.error ? deepestExpectError(step) : null,
-    }));
+    const steps = (result.steps ?? []).map((step) => {
+      const expectSteps = [];
+      collectExpectErrors(step, expectSteps);
+      return {
+        title: step.title ?? "",
+        error: step.error
+          ? {
+              message: step.error.message ?? "",
+              stack: step.error.stack ?? "",
+            }
+          : null,
+        expectSteps,
+      };
+    });
     const errors = (result.errors ?? []).map((error) => ({
       message: error?.message ?? "",
+      stack: error?.stack ?? "",
     }));
     this.specs.push({
       file,

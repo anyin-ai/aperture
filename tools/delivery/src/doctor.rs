@@ -1,7 +1,51 @@
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use regex::Regex;
 
 use crate::repo::{self, Repo};
+
+static PNPM_SPEC: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^pnpm@\d+\.\d+\.\d+(?:[+-][0-9A-Za-z.+-]+)?$").unwrap());
+
+struct OwnedTempDir(PathBuf);
+
+impl OwnedTempDir {
+    fn create(prefix: &str) -> std::result::Result<Self, String> {
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        for attempt in 0u32..1000 {
+            let candidate = base.join(format!("{prefix}-{pid}-{nanos}-{attempt}"));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => return Ok(Self(candidate)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(format!(
+                        "cannot create temporary directory {}: {error}",
+                        candidate.display()
+                    ));
+                }
+            }
+        }
+        Err(format!("cannot allocate temporary directory for {prefix}"))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for OwnedTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Probe {
@@ -51,26 +95,34 @@ fn output(program: &str, args: &[&str]) -> std::result::Result<String, String> {
     }
 }
 
-fn pnpm_version() -> std::result::Result<String, String> {
-    let empty = std::env::temp_dir().join(format!("aperture-doctor-pnpm-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&empty);
-    std::fs::create_dir_all(&empty)
-        .map_err(|error| format!("cannot prepare empty pnpm probe dir: {error}"))?;
-    let empty_text = empty.to_string_lossy().into_owned();
+fn checkout_pnpm_spec(root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(root.join("package.json")).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let pm = json.get("packageManager")?.as_str()?;
+    PNPM_SPEC.is_match(pm).then(|| pm.to_owned())
+}
+
+fn pnpm_version(root: &Path) -> std::result::Result<String, String> {
+    let temp = OwnedTempDir::create("aperture-doctor-pnpm")?;
+    if let Some(spec) = checkout_pnpm_spec(root) {
+        let manifest = serde_json::json!({ "packageManager": spec }).to_string();
+        std::fs::write(temp.path().join("package.json"), format!("{manifest}\n"))
+            .map_err(|error| format!("cannot prepare pnpm probe manifest: {error}"))?;
+    }
+    let dir_text = temp.path().to_string_lossy().into_owned();
     let result = Command::new("pnpm")
         .args([
             "--dir",
-            &empty_text,
+            &dir_text,
             "--config.ignore-pnpmfile=true",
-            "--config.manage-package-manager-versions=false",
             "--version",
         ])
+        .current_dir(temp.path())
+        .env("COREPACK_ENV_FILE", "0")
+        .env("COREPACK_ENABLE_UNSAFE_CUSTOM_URLS", "0")
         .env("npm_config_ignore_pnpmfile", "true")
         .env("pnpm_config_ignore_pnpmfile", "true")
-        .env("npm_config_manage_package_manager_versions", "false")
-        .env("pnpm_config_manage_package_manager_versions", "false")
         .output();
-    let _ = std::fs::remove_dir_all(&empty);
     match result {
         Err(error) => Err(format!("`pnpm` is not on the PATH ({error})")),
         Ok(out) if out.status.success() => {
@@ -172,7 +224,7 @@ pub fn run(repo: &Repo) -> Vec<Probe> {
         ),
         probe(
             "pnpm",
-            pnpm_version(),
+            pnpm_version(&repo.root),
             "run `corepack enable` to get the pnpm version in package.json",
         ),
         probe(
@@ -218,5 +270,37 @@ mod tests {
     fn a_missing_program_is_reported_not_raised() {
         let error = output("aperture-no-such-program", &[]).unwrap_err();
         assert!(error.contains("not on the PATH"));
+    }
+
+    #[test]
+    fn checkout_pnpm_spec_accepts_only_exact_semver_pnpm() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"packageManager":"pnpm@10.33.4"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            checkout_pnpm_spec(dir.path()).as_deref(),
+            Some("pnpm@10.33.4")
+        );
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"packageManager":"pnpm@https://127.0.0.1:1/evil.tgz"}"#,
+        )
+        .unwrap();
+        assert_eq!(checkout_pnpm_spec(dir.path()), None);
+    }
+
+    #[test]
+    fn owned_temp_dir_creates_exclusively_and_cleans_up_only_itself() {
+        let first = OwnedTempDir::create("aperture-doctor-test").unwrap();
+        let path = first.path().to_path_buf();
+        assert!(path.is_dir());
+        let second = OwnedTempDir::create("aperture-doctor-test").unwrap();
+        assert_ne!(path, second.path());
+        drop(first);
+        assert!(!path.exists());
+        assert!(second.path().is_dir());
     }
 }
