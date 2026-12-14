@@ -128,12 +128,63 @@ function findExpectCall(sourceFile, testCallback, expectLocation) {
   return null;
 }
 
+function isStaticElementAccess(node) {
+  if (!ts.isElementAccessExpression(node) || !node.argumentExpression) {
+    return false;
+  }
+  const arg = unwrapExpr(node.argumentExpression);
+  return (
+    ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg) || ts.isNumericLiteral(arg)
+  );
+}
+
 function extractRootIdentifier(expr) {
   let current = unwrapExpr(expr);
-  while (current && ts.isPropertyAccessExpression(current)) {
-    current = unwrapExpr(current.expression);
+  while (current) {
+    if (ts.isPropertyAccessExpression(current) || isStaticElementAccess(current)) {
+      current = unwrapExpr(current.expression);
+      continue;
+    }
+    if (ts.isCallExpression(current)) {
+      const callee = unwrapExpr(current.expression);
+      if (callee && (ts.isPropertyAccessExpression(callee) || isStaticElementAccess(callee))) {
+        current = unwrapExpr(callee.expression);
+        continue;
+      }
+    }
+    break;
   }
   return current && ts.isIdentifier(current) ? current.text : null;
+}
+
+function isSimpleObjectDestructuringMatch(nameNode, targetName) {
+  if (!ts.isObjectBindingPattern(nameNode)) {
+    return false;
+  }
+  let matched = false;
+  for (const element of nameNode.elements) {
+    if (!ts.isBindingElement(element) || !bindingDeclaresName(element.name, targetName)) {
+      continue;
+    }
+    if (
+      matched ||
+      element.dotDotDotToken ||
+      element.initializer ||
+      !ts.isIdentifier(element.name)
+    ) {
+      return false;
+    }
+    if (
+      element.propertyName &&
+      !ts.isIdentifier(element.propertyName) &&
+      !ts.isStringLiteral(element.propertyName) &&
+      !ts.isNumericLiteral(element.propertyName)
+    ) {
+      return false;
+    }
+    matched = true;
+  }
+  return matched;
 }
 
 function bindingDeclaresName(nameNode, targetName) {
@@ -191,7 +242,13 @@ function resolveWhenBinding(sourceFile, testCallback, expectCall, rootName) {
           for (let j = stmt.declarationList.declarations.length - 1; j >= 0; j -= 1) {
             const decl = stmt.declarationList.declarations[j];
             if (bindingDeclaresName(decl.name, rootName)) {
-              if (!isConst || !ts.isIdentifier(decl.name) || !decl.initializer) {
+              if (!isConst || !decl.initializer) {
+                return null;
+              }
+              if (
+                !ts.isIdentifier(decl.name) &&
+                !isSimpleObjectDestructuringMatch(decl.name, rootName)
+              ) {
                 return null;
               }
               return unwrapWhenCall(decl.initializer);

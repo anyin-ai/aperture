@@ -378,12 +378,9 @@ fn step_needs_planned(
     let Some(failing_step) = steps.get(failing_index) else {
         return false;
     };
-    if step_mentions_enters(failing_step, what_enters) {
-        return true;
-    }
     let phases = step_phases(steps);
     if phases.get(failing_index).copied().flatten() != Some(StepPhase::Then) {
-        return false;
+        return step_mentions_enters(failing_step, what_enters);
     }
     let observes = match observes_nearest_when {
         Some(value) => value,
@@ -2929,10 +2926,10 @@ mod tests {
             }
         );
 
-        let direct_planned_step = make(json!([
+        let direct_planned_when = make(json!([
             {"title": "Given a checkout", "expectSteps": []},
             {
-                "title": "Then \"frob launch\" prints the greeting",
+                "title": "When the developer runs \"frob launch\"",
                 "error": {"message": EXPECT, "stack": "s1"},
                 "expectSteps": [{
                     "title": "Expect \"toContain\"",
@@ -2943,9 +2940,54 @@ mod tests {
             }
         ]));
         assert_eq!(
-            evaluate(&direct_planned_step, &enters())[0].verdict,
+            evaluate(&direct_planned_when, &enters())[0].verdict,
             Verdict::Red
         );
+
+        for title in [
+            "Then the fixture status is ready for \"frob launch\"",
+            "And the fixture status is ready for \"frob launch\"",
+            "But the fixture status is ready for \"frob launch\"",
+        ] {
+            let mut steps = vec![
+                json!({"title": "Given a checkout", "expectSteps": []}),
+                json!({"title": "When the developer runs \"frob launch\"", "expectSteps": []}),
+            ];
+            if !title.starts_with("Then ") {
+                steps.push(
+                    json!({"title": "Then the command exits with status 0", "expectSteps": []}),
+                );
+            }
+            steps.push(json!({
+                "title": title,
+                "error": {"message": EXPECT, "stack": "s1"},
+                "expectSteps": [{
+                    "title": "Expect \"toBe\"",
+                    "message": EXPECT,
+                    "stack": "s1",
+                    "observesNearestWhen": false
+                }]
+            }));
+            assert_eq!(
+                evaluate(&make(Value::Array(steps)), &enters())[0].verdict,
+                Verdict::NeedsNothing { step: title.into() },
+                "structured Then-phase step mentioning planned command must still observe it: {title}"
+            );
+
+            let mut fallback_steps = vec![
+                json!({"title": "Given a checkout"}),
+                json!({"title": "When the developer runs \"frob launch\""}),
+            ];
+            if !title.starts_with("Then ") {
+                fallback_steps.push(json!({"title": "Then the command exits with status 0"}));
+            }
+            fallback_steps.push(json!({"title": title, "error": {"message": EXPECT}}));
+            assert_eq!(
+                evaluate(&report(Value::Array(fallback_steps), "failed"), &enters())[0].verdict,
+                Verdict::NeedsNothing { step: title.into() },
+                "fallback Then-phase step mentioning planned command must still observe it: {title}"
+            );
+        }
     }
 
     #[test]
