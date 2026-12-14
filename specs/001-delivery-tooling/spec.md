@@ -25,6 +25,7 @@ Under the bootstrap exemption in [ADR 0009](../../docs/adr/0009-delivery-tooling
 - The checks live in `tools/delivery/`, apart from product code. The shared acceptance-test harness lives in `tests/acceptance/_harness/`.
 - `quality/thresholds.yaml`, `quality/dependencies.yaml`, `quality/review-rules.yaml`, and the pull request template with the eight review-packet sections.
 - The Playwright project in `tests/acceptance/` with the Given, When, Then step markers.
+- Glossary diagnostics in scenario titles and steps. A developer can see which words need a decision about meaning, which name the wrong product concept explicitly, and where to look in the [glossary](../../docs/glossary.md).
 
 ## Non-goals
 
@@ -33,6 +34,7 @@ Under the bootstrap exemption in [ADR 0009](../../docs/adr/0009-delivery-tooling
 - Mutation testing for the web app. It arrives with spec 002.
 - Running scenarios by sign-in mode. The mode tags are parsed here; the second mode arrives with spec 005.
 - Automatic mapping of diff hunks to scenarios. That is the verifier's judgment.
+- Inferring meaning from nearby words, rewriting a spec, or checking the contents of quoted literals and inline code.
 
 ## Supersedes
 
@@ -444,11 +446,114 @@ Scenario: A maintenance pull request may not touch a scenario
   And the output names the file and says the change needs a spec pull request
 ```
 
+### Glossary diagnostics
+
+The distinction in AC-5 is **for a workspace**. `Given a Workspace is called a tenant` explicitly names the concept and its alias. The command exits 1 and reports `use "Workspace"`, not `use "Organization"`. A name such as `acme-marketing` and the fact that it holds a brand do not establish that meaning. AC-34 covers that case.
+
+```gherkin
+@AC-34 @persona-developer
+Scenario: A possible product name needs a human decision
+  Given an otherwise valid fixture spec "ambiguous" with scenario "@AC-1" titled "Greeting a tenant"
+  And its Given reads `a tenant "acme-marketing" that holds one brand`
+  When the developer runs "aperture dev spec check ambiguous"
+  Then the command exits with status 0
+  And the output shows "warning[glossary]" for "tenant" at both the title and the step, each with its file, line and "@AC-1"
+  And the output points to "docs/glossary.md" and says "Organization" for the owner of workspaces, "Workspace" for the unit of data and permissions, or keep the database term
+  And the output contains no instruction to replace "tenant" unconditionally
+```
+
+```gherkin
+@AC-35 @persona-developer
+Scenario Outline: An explicit product alias has a correction
+  Given an otherwise valid fixture spec "alias" with a step saying "<declaration>"
+  When the developer runs "aperture dev spec check alias"
+  Then the command exits with status 1
+  And the output shows one "error[glossary]" with the file, line, scenario tag, "<alias>", the instruction to use "<word>" and "docs/glossary.md"
+  And the output shows no warning for that same occurrence
+
+  Examples:
+    | declaration                                | alias       | word         |
+    | the web app calls an Organization a tenant | tenant      | Organization |
+    | a developer calls the Probe an LLM request | LLM request | Probe        |
+    | an Invitation is called an invite link     | invite link | Invitation   |
+    | the Workspace is called a tenant.          | tenant      | Workspace    |
+```
+
+```gherkin
+@AC-36 @persona-developer
+Scenario Outline: The developer can decide whether a technical term describes a product concept
+  Given an otherwise valid fixture spec "wording" with a step saying "<text>"
+  When the developer runs "aperture dev spec check wording --only glossary"
+  Then the command exits with status 0
+  And the output shows one "warning[glossary]" with the file, line, scenario tag, "<phrase>" and "docs/glossary.md"
+  And the output suggests "<word>" only for "<meaning>" and says to keep the name for "<technical>"
+
+  Examples:
+    | text                                         | phrase      | word       | meaning                             | technical            |
+    | an LLM request is recorded                   | LLM request | Probe      | one prompt sent to one surface      | a provider request   |
+    | an invite link is sent                       | invite link | Invitation | an offer of a role in one workspace | the URL in the email |
+    | a Probe includes an LLM request              | LLM request | Probe      | one prompt sent to one surface      | a provider request   |
+    | a Probe is not called an LLM request         | LLM request | Probe      | one prompt sent to one surface      | a provider request   |
+    | no developer calls a Probe an LLM request    | LLM request | Probe      | one prompt sent to one surface      | a provider request   |
+```
+
+```gherkin
+@AC-37 @persona-developer
+Scenario: Technical names, literals and code are not glossary mistakes
+  Given a valid fixture spec "technical" with the unquoted phrases "tenant isolation by workspace_id", "LLM request body" and "URL of the invite link" in its steps
+  And the last step contains the literal "a Workspace is called a tenant", the literal “LLM request” and the inline code `invite link`
+  And that step also says "an LLM call is recorded" outside those spans
+  When the developer runs "aperture dev spec check technical"
+  Then the command exits with status 0
+  And the only glossary diagnostic is a "warning[glossary]" for "LLM call" on the last line suggesting "Probe" only for one prompt sent to one surface
+```
+
+```gherkin
+@AC-38 @persona-developer
+Scenario: Advice does not hide a failure
+  Given the fixture spec "two-whens" with a scenario titled "Recording an LLM request"
+  When the developer runs "aperture dev spec check two-whens"
+  Then the command exits with status 1
+  And the output shows both "warning[glossary]" for "LLM request" and the error "exactly one When"
+```
+
+```gherkin
+@AC-39 @persona-developer
+Scenario Outline: Only a glossary error prevents an otherwise valid RED proof
+  Given the fixture spec "red" with no lock and a scenario titled "<title>"
+  And its test fails on the expected assertion at the first step needing the new command
+  When the developer runs "aperture dev spec lock red"
+  Then the command exits with status <exit>
+  And the output shows "<diagnostic>" for "tenant"
+  And the file "acceptance.lock" <result>
+
+  Examples:
+    | title                                 | exit | diagnostic        | result                                 |
+    | Greeting a tenant                     | 0    | warning[glossary] | exists and records the RED test's hash |
+    | A Workspace is called a tenant        | 1    | error[glossary]   | does not exist                         |
+```
+
+```gherkin
+@AC-40 @persona-developer
+Scenario Outline: The scorecard retains advice without counting it as a failure
+  Given the fixture spec "good" with passing reports for every check and one scenario titled "<title>"
+  When the developer runs "aperture dev verify spec good --json"
+  Then the command exits with status <exit>
+  And the output and "verification.json" show "<status>" for "spec-check" with route "SPEC" and evidence containing "<diagnostic>" for "tenant"
+  And the entry counts <errors> errors
+
+  Examples:
+    | title                                    | exit | status | diagnostic        | errors |
+    | Greeting a tenant                        | 0    | pass   | warning[glossary] | 0      |
+    | A developer calls the Workspace a tenant | 1    | fail   | error[glossary]   | 1      |
+```
+
 ## Decisions recorded here
 
 - **Where the Gherkin parser runs.** The check in the plan decides. The Rust crate is used if it meets the adoption bar; otherwise the Cucumber project's parser runs inside the Playwright project and the CLI calls it.
 - **How a model family is known.** `role check` maps a model id to a family through the `model_families` table in `quality/roles.yaml`, which the maintainer extends. An unknown model id fails with a message that says to add it.
 - **The test pull request needs a human.** A glance and a merge, until the RED proof has been right for ten specs in a row.
+- **AC-5 only, before delivery of [#25](https://github.com/anyin-ai/aperture/pull/25).** The maintainer authorized a one-time exception to the separate test-author repair PR required by ADRs 0009 and 0010. Record the accepted dispute separately. The implementer may then repair only the AC-5 test and its hash in a dedicated commit, leaving the shared fixture unchanged. The seven new bootstrap tests are separate from that repair. The final delivery requires fresh independent verification and a full human read. The [plan](plan.md#ac-5-delivery-prerequisite) records the limits.
 
 ## Open questions
 

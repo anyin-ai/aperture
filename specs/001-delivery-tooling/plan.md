@@ -30,7 +30,7 @@ No new CLI command, flag, CI job, container, service, public API or database sch
 
 | Check | Fails when |
 |---|---|
-| `spec check` | A scenario lacks a tag, a persona tag or exactly one When; a Then names nothing observable from the allowed list; a phrase on the list of unambiguous banned phrases is used. Whether an ambiguous word is used in its banned sense is for the human who approves the scenarios. |
+| `spec check` | A scenario lacks a tag, a persona tag or exactly one When; a Then names nothing observable from the allowed list; an unambiguous product alias is used. Ambiguous phrases prompt the human approving the scenarios to check the meaning. |
 | `scenario-trace` | By the spec's state. Approved: nothing about tests. Tested or delivered: a scenario has no test, a test has no scenario, or two tests cite one scenario. |
 | `red-proof` | A new test passes; fails on anything other than an assertion; or first fails at a step that needs nothing the plan lists under "What enters" |
 | `acceptance-integrity` | A locked file differs from its lock, unless `disputes.md` has an accepted entry for it; a superseded test was edited instead of replaced; the harness differs from the hash a lock records |
@@ -38,6 +38,55 @@ No new CLI command, flag, CI job, container, service, public API or database sch
 | `anti-cheat` | The diff adds a skip marker, a branch that detects a test, a weakened assertion, or a suppression without a rule id and reason |
 
 The kind of a pull request is read from the paths it changes, using `quality/roles.yaml`, and its spec from the `Spec` trailer. Neither is read from the branch name.
+
+## Glossary decisions (AC-5, AC-34 to AC-40)
+
+The [glossary](../../docs/glossary.md) bans a synonym **for the meaning in its row**. A word match alone does not establish that meaning. Review the following policy with the scenarios before changing the protected `quality/review-rules.yaml`. No new domain words, commands, flags or reports enter.
+
+1. Check scenario titles and step text, case-insensitively at whole-phrase boundaries. Ignore straight and curly double-quoted literals and backtick code spans. Treat each span as a boundary, not a removable word. Keep checking the rest of the line.
+2. **Error:** the title or step makes a direct, affirmative naming statement: `subject calls concept alias` or `concept is called alias`. The subject can be any glossary term. The concept and alias must form a reviewed pair below. Each noun phrase may start with `a`, `an` or `the`. Allow a final period. Require the complete statement: no extra words, negation, question or quoted spans. The correction is the named concept, so `tenant` can have two different corrections. Never infer a pair from proximity.
+3. **Technical name:** leave precise terms alone. The initial technical phrases are `tenant isolation`, `tenant column`, `LLM request body`, `LLM request headers`, `LLM call latency` and `URL of the invite link`. Keep `workspace_id`, OAuth client, crawl job and HTTP request as written. A longer match covers only its own occurrence, never an entire line or file.
+4. **Warning:** for the remaining matches below, identify the phrase, file, line, scenario tag and glossary source. Explain when the suggested word fits and when to keep the technical term. Do not prescribe an unconditional replacement. Use the same advice for the same phrase regardless of names, neighbouring nouns, fixture or path. The human decides whether the scenario uses an alias.
+
+### Audit of the initial phrase list
+
+All 15 short forms in `quality/review-rules.yaml` on the proposed delivery have another possible reading. None independently establishes a hard error. These are the distinctions the advice must convey.
+
+| Phrase | Glossary word and meaning | Why the short form is inconclusive |
+|---|---|---|
+| tenant | Organization owns workspaces; Workspace holds data and permissions | The database uses tenant for the isolation column `workspace_id`. |
+| org user | Organization membership is a person's role in an organization | An identity in a directory is a person, not the role. |
+| user role | Membership is a person's role in a workspace | A database role can grant privileges outside a workspace. |
+| invite link | Invitation offers a workspace role to an email address | The URL carrying the offer can expire or be copied. |
+| test user | Persona is a seeded person with memberships | A temporary test identity need not be seeded. |
+| permission level | Role is stored on a membership | A file permission is not a membership role. |
+| anonymous user | Visitor is a person who is not signed in | A database can have an anonymous principal. |
+| rival | Competitor is another brand tracked for comparison | A rival in quoted source material or prose need not be tracked. |
+| LLM request | Probe sends one prompt to one surface | A provider request can be a retry or carry several inputs. |
+| LLM call | Probe sends one prompt to one surface | A call to generate content need not measure visibility. |
+| probe job | Probe run groups probes started together | A scheduled job can initiate several runs. |
+| probe batch | Probe run groups probes started together | A transport batch can split a run or combine runs. |
+| admin app | Workbench is the development control panel | Administration screens can belong to the web app or a third party. |
+| dev console | Workbench is the development control panel | A browser console displays logs. |
+| devtools | Workbench is the development control panel | Browser inspection tools have their own name. |
+
+### Evidence and gates
+
+`spec check` prints `warning[glossary]` or `error[glossary]` with actionable advice. Exit 0 for warnings alone, 1 for any selected error. This applies to one spec, `--all` and `--only glossary`; a different `--only` excludes both glossary severities. Keep validation of configured glossary targets. Never infer a new mapping for an unknown word.
+
+`spec lock` and `spec lock --check` show the same advice. Warnings neither block RED proof nor change the lock format or hashes; errors stop the proof before writing. A failed proof still fails and `--check` never writes. `verify spec --json` preserves diagnostics in `spec-check` evidence in stdout and `verification.json`; measure errors against zero, keep route `SPEC`. A warning alone passes that entry. Other checks still determine the overall result independently.
+
+### AC-5 delivery prerequisite
+
+AC-5 requires failure and the right word **for a workspace**. The locked test on [#25](https://github.com/anyin-ai/aperture/pull/25) instead demands `use "Organization"`. The shared `004-banned-word` title and Given never identify the product concept. They warrant advice as in AC-34.
+
+Normally [ADR 0009](../../docs/adr/0009-delivery-tooling.md) and [ADR 0010](../../docs/adr/0010-role-separation.md) require a maintainer-accepted dispute and a separate test-author repair PR. The test and lock exist only on the still-undelivered bootstrap branch. For AC-5 on #25 alone, the maintainer authorized the implementer to make that repair there. The repair preserves the scenario's meaning. The normal rule applies to every other repair.
+
+1. After this spec PR merges, bring `main` into #25. Record the contradiction, the maintainer's authorization and `Status: accepted` for the AC-5 test in a separate `disputes.md` commit.
+2. In a dedicated implementer commit, change only that test and its SHA-256 entry in `acceptance.lock`. Establish the explicit Workspace alias in the test's own temporary checkout. Leave the shared fixture, harness and other lock entries untouched. Require exit 1, the offending `tenant` and the exact `use "Workspace"` correction; reject `use "Organization"`. Show the repaired assertion failing against the previous behaviour.
+3. Separately add the seven bootstrap tests for AC-34 through AC-40 and their lock entries. Keep one test per scenario and evidence per outline row. AC-34 must exercise the ambiguous wording without the explicit alias.
+4. Update the protected review rules and checker together. Check the lock including support hashes, filtering, mixed severities, RED proof controls and scorecard output.
+5. Verify the final delivery independently in a fresh clone and clean stack, using a different model family from the implementers. Cover the last non-verifier change, including base merges, and refresh `verification.md` and the review packet. The maintainer reads the full Tier 2 diff. No other exception is authorized.
 
 ## How scenarios are read
 
@@ -104,6 +153,8 @@ Tier 0 has no spec and no thresholds beyond the checks every pull request runs.
 
 | Claim | If false |
 |---|---|
+| The clarification is on `main` and the AC-5 repair follows the authorization above | Stop before changing the checker and return the discrepancy to the maintainer |
+| The protected rules distinguish explicit aliases, technical phrases and advice without interpreting natural language | Narrow the rules with the glossary owner; leave uncertain cases advisory |
 | A maintained Gherkin parser meets the adoption bar, as a Rust crate or as the Cucumber project's parser in the Playwright project | Record an exception in ADR 0009 |
 | Playwright's report shows which step a failure is in | Wrap steps in a helper that writes the step name to the report |
 | An export of the read paths gives the test author everything it needs to write and run tests against a provided stack | Add the missing paths to the role's read list |
@@ -114,6 +165,8 @@ Tier 0 has no spec and no thresholds beyond the checks every pull request runs.
 ADR 0000 asks for the candidates considered before we build. List here, before implementing, the report mergers and spec-to-test tracers looked at and why each failed the bar.
 
 ## Order of work
+
+For the glossary change to the pending delivery, follow the [AC-5 sequence](#ac-5-delivery-prerequisite) above.
 
 1. The fixture specs: one good, one per failure a scenario names.
 2. `spec new` and `spec check`.
