@@ -673,8 +673,8 @@ pub fn lock(
                 metadata.base
             )));
         }
-        let binary = metadata.verify_product(repo)?;
-        Some((metadata, binary))
+        let staged = metadata.stage_product(repo)?;
+        Some((metadata, staged))
     } else {
         None
     };
@@ -693,7 +693,7 @@ pub fn lock(
             product: None,
         });
     }
-    let (base, described, report) = if let Some((metadata, binary)) = isolated {
+    let (base, described, report) = if let Some((metadata, staged)) = isolated {
         let sha = metadata
             .product
             .as_ref()
@@ -704,7 +704,8 @@ pub fn lock(
             metadata.base,
             sha
         ));
-        let report = run(repo, spec, &binary)?;
+        let report = run(repo, spec, staged.binary())?;
+        drop(staged);
         (metadata.base, described, report)
     } else {
         let base = git::merge_base(&repo.root, base)?;

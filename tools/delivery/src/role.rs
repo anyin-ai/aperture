@@ -64,7 +64,13 @@ pub fn start(
         .root
         .parent()
         .map_or_else(|| repo.root.clone(), Path::to_path_buf);
-    let directory = dir.unwrap_or_else(|| parent.join(format!("aperture-{role}-{}", spec.number)));
+    let directory = match dir {
+        Some(path) if path.is_relative() => {
+            std::env::current_dir().map_or_else(|_| repo.root.join(&path), |cwd| cwd.join(&path))
+        }
+        Some(path) => path,
+        None => parent.join(format!("aperture-{role}-{}", spec.number)),
+    };
     if directory.exists() {
         return Err(Error::new(format!(
             "{} already exists; remove it or pass --dir",

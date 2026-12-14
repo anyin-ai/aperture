@@ -188,6 +188,103 @@ impl IsolatedMetadata {
         }
         Ok(path)
     }
+
+    pub fn stage_product(&self, repo: &Repo) -> Result<StagedProduct> {
+        let Some(product) = &self.product else {
+            return Err(Error::new(format!(
+                "no pinned product binary was supplied for this isolated test-author directory; re-run `aperture dev role start test-author {} --product <path>` from a full checkout",
+                self.spec
+            )));
+        };
+        let source = repo.path(&product.path);
+        let meta = std::fs::symlink_metadata(&source).map_err(|_| {
+            Error::new(format!(
+                "the pinned product binary {} is missing; re-prepare this test-author directory with `--product <path>`",
+                product.path
+            ))
+        })?;
+        if !meta.file_type().is_file() {
+            return Err(Error::new(format!(
+                "the pinned product binary {} must be a regular file, not a symlink or directory",
+                product.path
+            )));
+        }
+        if !is_executable(&meta) {
+            return Err(Error::new(format!(
+                "the pinned product binary {} is not executable",
+                product.path
+            )));
+        }
+        let staged = StagedProduct::create(&source)?;
+        let actual = lock::sha256(staged.binary())?;
+        if actual != product.sha256 {
+            return Err(Error::new(format!(
+                "the pinned product binary {} has sha256 {actual}, expected {}",
+                product.path, product.sha256
+            )));
+        }
+        Ok(staged)
+    }
+}
+
+#[derive(Debug)]
+pub struct StagedProduct {
+    dir: PathBuf,
+    binary: PathBuf,
+}
+
+impl StagedProduct {
+    fn create(source: &Path) -> Result<Self> {
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let mut dir = None;
+        for attempt in 0u32..1000 {
+            let candidate = base.join(format!("aperture-staged-{pid}-{nanos}-{attempt}"));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        std::fs::set_permissions(
+                            &candidate,
+                            std::fs::Permissions::from_mode(0o700),
+                        )
+                        .map_err(|error| Error::io(&candidate, &error))?;
+                    }
+                    dir = Some(candidate);
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(Error::io(&candidate, &error)),
+            }
+        }
+        let Some(dir) = dir else {
+            return Err(Error::new("cannot allocate private staging directory"));
+        };
+        let binary = dir.join("aperture");
+        let staged = Self { dir, binary };
+        std::fs::copy(source, &staged.binary).map_err(|error| Error::io(&staged.binary, &error))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&staged.binary, std::fs::Permissions::from_mode(0o500))
+                .map_err(|error| Error::io(&staged.binary, &error))?;
+        }
+        Ok(staged)
+    }
+
+    pub fn binary(&self) -> &Path {
+        &self.binary
+    }
+}
+
+impl Drop for StagedProduct {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 fn is_lower_hex(value: &str, len: usize) -> bool {
@@ -468,7 +565,22 @@ mod tests {
         assert_eq!(loaded, meta);
         assert_eq!(loaded.verify_product(&found).unwrap(), bin);
 
-        std::fs::write(&bin, "#!/bin/sh\necho tampered\n").unwrap();
+        let staged = loaded.stage_product(&found).unwrap();
+        let staged_path = staged.binary().to_path_buf();
+        assert_eq!(
+            staged_path.file_name().and_then(|n| n.to_str()),
+            Some("aperture")
+        );
+        assert_ne!(staged_path, bin);
+        std::fs::write(&bin, "#!/bin/sh\necho replaced\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&staged_path).unwrap(),
+            "#!/bin/sh\necho ok\n"
+        );
+        drop(staged);
+        assert!(!staged_path.exists());
+        assert!(loaded.stage_product(&found).is_err());
+
         let mismatch = loaded.verify_product(&found).unwrap_err().to_string();
         assert!(mismatch.contains(&sha), "{mismatch}");
 

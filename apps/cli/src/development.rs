@@ -296,6 +296,7 @@ fn role(repo: &Repo, command: Role) -> Outcome {
             product,
         } => {
             let spec = repo.resolve(&spec)?;
+            let dir = dir.map(|path| absolute(repo, &path));
             let product = product.map(|path| absolute(repo, &path));
             let started =
                 role::start(repo, &name, &spec, base.as_deref(), dir, product.as_deref())?;

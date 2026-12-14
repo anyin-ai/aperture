@@ -3,10 +3,26 @@ use std::process::Command;
 
 use crate::error::{Error, Result};
 
+const REPO_ENV_VARS: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+];
+
+fn git_command(root: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command.args(args).current_dir(root);
+    for var in REPO_ENV_VARS {
+        command.env_remove(var);
+    }
+    command
+}
+
 pub fn run(root: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(root)
+    let output = git_command(root, args)
         .output()
         .map_err(|error| Error::new(format!("cannot run git: {error}")))?;
     if !output.status.success() {
@@ -20,9 +36,7 @@ pub fn run(root: &Path, args: &[&str]) -> Result<String> {
 }
 
 pub fn succeeds(root: &Path, args: &[&str]) -> bool {
-    Command::new("git")
-        .args(args)
-        .current_dir(root)
+    git_command(root, args)
         .output()
         .is_ok_and(|output| output.status.success())
 }
@@ -509,5 +523,48 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].path, "café.ts");
         assert_eq!(parsed[0].text, "hello");
+    }
+
+    #[test]
+    fn git_invocations_isolate_repo_selection_env_vars_between_fixtures() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_a = dir.path().join("repo-a");
+        let repo_b = dir.path().join("repo-b");
+        std::fs::create_dir_all(&repo_a).unwrap();
+        std::fs::create_dir_all(&repo_b).unwrap();
+        git_in(&repo_a, &["init", "--quiet", "--initial-branch=main"]);
+        git_in(&repo_b, &["init", "--quiet", "--initial-branch=main"]);
+        write_file(&repo_a, "only-a.txt", "a\n");
+        write_file(&repo_b, "only-b.txt", "b\n");
+        git_in(&repo_a, &["add", "--all"]);
+        git_in(&repo_a, &["commit", "--quiet", "-m", "a"]);
+        git_in(&repo_b, &["add", "--all"]);
+        git_in(&repo_b, &["commit", "--quiet", "-m", "b"]);
+
+        let top_a = std::fs::canonicalize(
+            run(&repo_a, &["rev-parse", "--show-toplevel"])
+                .unwrap()
+                .trim(),
+        )
+        .unwrap();
+        let top_b = std::fs::canonicalize(
+            run(&repo_b, &["rev-parse", "--show-toplevel"])
+                .unwrap()
+                .trim(),
+        )
+        .unwrap();
+        assert_eq!(top_a, std::fs::canonicalize(&repo_a).unwrap());
+        assert_eq!(top_b, std::fs::canonicalize(&repo_b).unwrap());
+        assert_ne!(top_a, top_b);
+
+        let mut cmd = git_command(&repo_b, &["rev-parse", "--show-toplevel"]);
+        let env_set: std::collections::BTreeMap<_, _> = cmd.get_envs().collect();
+        for var in REPO_ENV_VARS {
+            assert_eq!(env_set.get(std::ffi::OsStr::new(var)), Some(&None));
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success());
+        let resolved = std::fs::canonicalize(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
+        assert_eq!(resolved, top_b);
     }
 }

@@ -10,6 +10,30 @@ use crate::repo::{self, Repo};
 
 static PNPM_SPEC: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^pnpm@\d+\.\d+\.\d+(?:[+-][0-9A-Za-z.+-]+)?$").unwrap());
+static GIT_VERSION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(\d+)\.(\d+)(?:\.\d+)?").unwrap());
+const MIN_GIT: (u32, u32) = (2, 36);
+
+fn check_git_version(
+    version: std::result::Result<String, String>,
+) -> std::result::Result<String, String> {
+    let raw = version?;
+    let Some(captures) = GIT_VERSION.captures(&raw) else {
+        return Err(format!(
+            "cannot parse Git version from {raw:?}; Git {}.{} or newer is required for merge-commit role checks",
+            MIN_GIT.0, MIN_GIT.1
+        ));
+    };
+    let major: u32 = captures[1].parse().unwrap_or(0);
+    let minor: u32 = captures[2].parse().unwrap_or(0);
+    if (major, minor) < MIN_GIT {
+        return Err(format!(
+            "{raw} is too old for merge-commit role checks (`git show --remerge-diff` requires Git {}.{} or newer)",
+            MIN_GIT.0, MIN_GIT.1
+        ));
+    }
+    Ok(raw)
+}
 
 struct OwnedTempDir(PathBuf);
 
@@ -204,8 +228,8 @@ pub fn run(repo: &Repo) -> Vec<Probe> {
     vec![
         probe(
             "Git",
-            output("git", &["--version"]),
-            "install Git from https://git-scm.com",
+            check_git_version(output("git", &["--version"])),
+            "install or upgrade Git to 2.36 or newer from https://git-scm.com",
         ),
         probe(
             "Docker",
@@ -302,5 +326,27 @@ mod tests {
         drop(first);
         assert!(!path.exists());
         assert!(second.path().is_dir());
+    }
+
+    #[test]
+    fn git_version_check_requires_2_36_across_old_boundary_and_vendor_builds() {
+        for ok in [
+            "git version 2.36.0",
+            "git version 2.36.1.vfs.0.0",
+            "git version 2.39.5 (Apple Git-154)",
+            "git version 2.56.1",
+            "git version 3.0.0",
+        ] {
+            assert_eq!(check_git_version(Ok(ok.into())).unwrap(), ok);
+        }
+        for old in [
+            "git version 2.35.9",
+            "git version 2.35.1.windows.2",
+            "git version 1.9.1",
+            "git version unknown",
+        ] {
+            let err = check_git_version(Ok(old.into())).unwrap_err();
+            assert!(err.contains("2.36"), "{old}: {err}");
+        }
     }
 }
