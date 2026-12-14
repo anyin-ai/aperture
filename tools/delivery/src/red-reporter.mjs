@@ -266,13 +266,29 @@ function isSafeToStringRadix(arg) {
   return Number.isInteger(radix) && radix >= 2 && radix <= 36;
 }
 
-function parseNonNegativeIntegerLiteral(arg) {
+function parseIntegerLiteral(arg) {
   const unwrapped = unwrapExpr(arg);
-  if (!unwrapped || !ts.isNumericLiteral(unwrapped)) {
+  if (!unwrapped) {
     return null;
   }
-  const value = Number(unwrapped.text);
-  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  if (ts.isNumericLiteral(unwrapped)) {
+    const value = Number(unwrapped.text);
+    return Number.isSafeInteger(value) ? value : null;
+  }
+  if (
+    ts.isPrefixUnaryExpression(unwrapped) &&
+    (unwrapped.operator === ts.SyntaxKind.MinusToken ||
+      unwrapped.operator === ts.SyntaxKind.PlusToken)
+  ) {
+    const operand = unwrapExpr(unwrapped.operand);
+    if (!operand || !ts.isNumericLiteral(operand)) {
+      return null;
+    }
+    const raw = Number(operand.text);
+    const value = unwrapped.operator === ts.SyntaxKind.MinusToken ? -raw : raw;
+    return Number.isSafeInteger(value) ? value : null;
+  }
+  return null;
 }
 
 function isSafeSliceCall(call) {
@@ -280,12 +296,12 @@ function isSafeSliceCall(call) {
     return true;
   }
   if (call.arguments.length === 1) {
-    return parseNonNegativeIntegerLiteral(call.arguments[0]) !== null;
+    return parseIntegerLiteral(call.arguments[0]) !== null;
   }
   if (call.arguments.length === 2) {
-    const start = parseNonNegativeIntegerLiteral(call.arguments[0]);
-    const end = parseNonNegativeIntegerLiteral(call.arguments[1]);
-    return start !== null && end !== null && end > start;
+    const start = parseIntegerLiteral(call.arguments[0]);
+    const end = parseIntegerLiteral(call.arguments[1]);
+    return start !== null && end !== null && start >= 0 && end > start;
   }
   return false;
 }
@@ -309,6 +325,7 @@ function isSafeAliasAccessorCall(call, methodName) {
 
 function extractAliasRootIdentifier(expr) {
   let current = unwrapExpr(expr);
+  let sawSlice = false;
   while (current) {
     if (ts.isPropertyAccessExpression(current) || isStaticElementAccess(current)) {
       current = unwrapExpr(current.expression);
@@ -321,13 +338,19 @@ function extractAliasRootIdentifier(expr) {
         ts.isPropertyAccessExpression(callee) &&
         isSafeAliasAccessorCall(current, callee.name.text)
       ) {
+        if (callee.name.text === "slice") {
+          if (sawSlice) {
+            return null;
+          }
+          sawSlice = true;
+        }
         current = unwrapExpr(callee.expression);
         continue;
       }
     }
     break;
   }
-  return current && ts.isIdentifier(current) ? current.text : null;
+  return current && ts.isIdentifier(current) ? { name: current.text, sawSlice } : null;
 }
 
 function extractAliasRootIdentifiers(expr) {
@@ -343,6 +366,7 @@ function resolveBindingObservesWhen(
   rootName,
   targetWhen,
   visitedDecls = new Set(),
+  sawSlice = false,
 ) {
   const anchorStart = anchorNode.getStart(sourceFile);
   let current = anchorNode;
@@ -438,16 +462,20 @@ function resolveBindingObservesWhen(
           return false;
         }
         visitedDecls.add(matchedDecl);
-        return aliasRoots.some((aliasRoot) =>
-          resolveBindingObservesWhen(
+        return aliasRoots.some((aliasRoot) => {
+          if (sawSlice && aliasRoot.sawSlice) {
+            return false;
+          }
+          return resolveBindingObservesWhen(
             sourceFile,
             testCallback,
             matchedDecl.initializer,
-            aliasRoot,
+            aliasRoot.name,
             targetWhen,
             visitedDecls,
-          ),
-        );
+            sawSlice || aliasRoot.sawSlice,
+          );
+        });
       }
     }
     if (current === testCallback) {

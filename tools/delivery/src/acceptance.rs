@@ -1,5 +1,6 @@
+use std::ffi::OsStr;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
@@ -60,12 +61,28 @@ struct BridgeCase {
 }
 
 pub fn files(repo: &Repo, spec: &SpecDir) -> Result<Vec<String>> {
+    Ok(discover_files(repo, spec)?
+        .into_iter()
+        .map(|(report, _)| report)
+        .collect())
+}
+
+fn discover_files(repo: &Repo, spec: &SpecDir) -> Result<Vec<(String, PathBuf)>> {
     let mut found = Vec::new();
-    let dir = repo.path(&spec.tests());
-    if dir.is_dir() {
-        walk(&repo.root, &dir, &mut found)?;
+    let rel_dir = spec.tests();
+    if has_symlink_component(&repo.root, &rel_dir)? {
+        return Ok(found);
     }
-    found.sort();
+    let dir = repo.path(&rel_dir);
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.file_type().is_dir() => {
+            walk(&repo.root, &dir, &mut found)?;
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(Error::io(&dir, &error)),
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(found)
 }
 
@@ -75,6 +92,10 @@ fn is_excluded_dir(name: &str) -> bool {
 
 fn is_spec_file(name: &str) -> bool {
     name.ends_with(".spec.ts")
+}
+
+fn is_spec_file_os(name: &OsStr) -> bool {
+    name.as_encoded_bytes().ends_with(b".spec.ts")
 }
 
 fn is_eligible_path(file: &str) -> bool {
@@ -89,18 +110,75 @@ fn is_eligible_path(file: &str) -> bool {
     })
 }
 
-fn walk(root: &Path, dir: &Path, found: &mut Vec<String>) -> Result<()> {
+fn has_symlink_component(root: &Path, rel: &str) -> Result<bool> {
+    let mut current = root.to_path_buf();
+    for component in rel.split('/') {
+        if component.is_empty() {
+            continue;
+        }
+        current.push(component);
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => return Ok(true),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(Error::io(&current, &error)),
+        }
+    }
+    Ok(false)
+}
+
+fn report_path(root: &Path, path: &Path) -> Result<String> {
+    let rel = path.strip_prefix(root).map_err(|_| {
+        Error::new(format!(
+            "test path '{}' is outside repository root '{}'",
+            path.display(),
+            root.display()
+        ))
+    })?;
+    let mut parts = Vec::new();
+    for component in rel.components() {
+        let Component::Normal(os_part) = component else {
+            return Err(Error::new(format!(
+                "test path '{}' has an unsupported path component",
+                path.display()
+            )));
+        };
+        let Some(part) = os_part.to_str() else {
+            return Err(Error::new(format!(
+                "test path '{}' is not valid UTF-8",
+                path.display()
+            )));
+        };
+        if part.contains('\\') || part.contains('/') {
+            return Err(Error::new(format!(
+                "test path '{}' cannot be represented as a '/'-separated report path",
+                path.display()
+            )));
+        }
+        parts.push(part);
+    }
+    Ok(parts.join("/"))
+}
+
+fn walk(root: &Path, dir: &Path, found: &mut Vec<(String, PathBuf)>) -> Result<()> {
     let entries = std::fs::read_dir(dir).map_err(|error| Error::io(dir, &error))?;
     for entry in entries {
         let entry = entry.map_err(|error| Error::io(dir, &error))?;
         let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if path.is_dir() {
-            if !is_excluded_dir(&name) {
+        let file_type = entry
+            .file_type()
+            .map_err(|error| Error::io(&path, &error))?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let raw_name = entry.file_name();
+        if file_type.is_dir() {
+            if !raw_name.to_str().is_some_and(is_excluded_dir) {
                 walk(root, &path, found)?;
             }
-        } else if is_spec_file(&name) {
-            found.push(relative(root, &path));
+        } else if file_type.is_file() && is_spec_file_os(&raw_name) {
+            let report = report_path(root, &path)?;
+            found.push((report, path));
         }
     }
     Ok(())
@@ -114,14 +192,22 @@ pub fn relative(root: &Path, path: &Path) -> String {
 }
 
 pub fn cases(repo: &Repo, spec: &SpecDir) -> Result<Vec<TestCase>> {
-    let paths = files(repo, spec)?;
-    cases_in_files(repo, &paths)
+    let discovered = discover_files(repo, spec)?;
+    let mut inputs = Vec::with_capacity(discovered.len());
+    for (file, native_path) in discovered {
+        let text = crate::error::read(&native_path)?;
+        inputs.push(FileInput { file, text });
+    }
+    if inputs.is_empty() {
+        return Ok(Vec::new());
+    }
+    parse_with_typescript(&repo.tooling, &inputs)
 }
 
 pub fn cases_in_files(repo: &Repo, files: &[String]) -> Result<Vec<TestCase>> {
     let mut inputs = Vec::with_capacity(files.len());
     for file in files {
-        if !is_eligible_path(file) {
+        if !is_eligible_path(file) || has_symlink_component(&repo.root, file)? {
             continue;
         }
         let text = crate::error::read(&repo.path(file))?;
@@ -441,5 +527,51 @@ mod tests {
         assert!(
             cases_in_files(&repo, &["tests/acceptance/001-good/missing.spec.ts".into()]).is_err()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn walk_and_scoped_paths_skip_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let tests = dir.path().join("tests/acceptance/001-good");
+        let real = tests.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("ac-1.spec.ts"), "").unwrap();
+        symlink(&real, tests.join("alias")).unwrap();
+        symlink(real.join("ac-1.spec.ts"), tests.join("link.spec.ts")).unwrap();
+        symlink(&tests, dir.path().join("tests/acceptance/002-link")).unwrap();
+
+        let repo = Repo::new(dir.path().to_path_buf(), None);
+        let spec = SpecDir::parse("001-good").unwrap();
+        assert_eq!(
+            files(&repo, &spec).unwrap(),
+            ["tests/acceptance/001-good/real/ac-1.spec.ts"]
+        );
+
+        let linked_spec = SpecDir::parse("002-link").unwrap();
+        assert!(files(&repo, &linked_spec).unwrap().is_empty());
+
+        let symlinked_inputs = vec![
+            "tests/acceptance/001-good/alias/ac-1.spec.ts".to_owned(),
+            "tests/acceptance/001-good/link.spec.ts".to_owned(),
+        ];
+        assert!(cases_in_files(&repo, &symlinked_inputs).unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn files_and_cases_reject_backslash_in_native_filename() {
+        let dir = tempfile::tempdir().unwrap();
+        let tests = dir.path().join("tests/acceptance/001-good");
+        std::fs::create_dir_all(&tests).unwrap();
+        std::fs::write(tests.join("a\\b.spec.ts"), "").unwrap();
+
+        let repo = Repo::new(dir.path().to_path_buf(), None);
+        let spec = SpecDir::parse("001-good").unwrap();
+        let err = files(&repo, &spec).unwrap_err().to_string();
+        assert!(err.contains("a\\b.spec.ts"), "unexpected error: {err}");
+        assert!(cases(&repo, &spec).is_err());
     }
 }

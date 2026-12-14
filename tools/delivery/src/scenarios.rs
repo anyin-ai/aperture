@@ -13,6 +13,11 @@ const BRIDGE: &str = include_str!("scenarios.mjs");
 
 static OUTLINE_ROW_AFTER_TAG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:\s*[:\-]\s*|\s+)row\s+(\d+)(?:$|\s|:(?:$|\D))").unwrap());
+static OUTLINE_ROW_IN_PARENS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|\s)\(\s*row\s+(\d+)(?:\s*|\s+[^()]*|:(?:[^\d()][^()]*)?)\)\s*$").unwrap()
+});
+static OUTLINE_ROW_PAREN_MARKER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\(\s*row\b").unwrap());
 
 fn is_tag_char(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'@')
@@ -30,12 +35,19 @@ pub(crate) fn outline_row_id(name: &str, tag: &str) -> Option<usize> {
         let end = pos + tag.len();
         let before_ok = pos == 0 || !is_tag_char(bytes[pos - 1]);
         let after_ok = end == bytes.len() || !is_tag_char(bytes[end]);
-        if before_ok
-            && after_ok
-            && let Some(captures) = OUTLINE_ROW_AFTER_TAG.captures(&name[end..])
-            && let Some(row) = captures[1].parse::<usize>().ok().filter(|&row| row > 0)
-        {
-            return Some(row);
+        if before_ok && after_ok {
+            let rest = &name[end..];
+            if let Some(captures) = OUTLINE_ROW_AFTER_TAG.captures(rest)
+                && let Some(row) = captures[1].parse::<usize>().ok().filter(|&row| row > 0)
+            {
+                return Some(row);
+            }
+            if OUTLINE_ROW_PAREN_MARKER.find_iter(rest).count() == 1
+                && let Some(captures) = OUTLINE_ROW_IN_PARENS.captures(rest)
+                && let Some(row) = captures[1].parse::<usize>().ok().filter(|&row| row > 0)
+            {
+                return Some(row);
+            }
         }
         start = pos + step;
     }
@@ -333,6 +345,20 @@ mod tests {
             Some(3)
         );
         assert_eq!(outline_row_id("@AC-1 - ROW 4:", "@AC-1"), Some(4));
+        assert_eq!(outline_row_id("@AC-1 greets Ada (row 1)", "@AC-1"), Some(1));
+        assert_eq!(outline_row_id("@AC-1 greets Ada (ROW 2)", "@AC-1"), Some(2));
+        assert_eq!(
+            outline_row_id("@AC-1 greets Ada (row 3: Ada)", "@AC-1"),
+            Some(3)
+        );
+        assert_eq!(
+            outline_row_id("@AC-1 greets Ada (row 4:Ada)", "@AC-1"),
+            Some(4)
+        );
+        assert_eq!(
+            outline_row_id("@AC-1 greets Ada (admin) (row 5)", "@AC-1"),
+            Some(5)
+        );
     }
 
     #[test]
@@ -346,5 +372,19 @@ mod tests {
         assert_eq!(outline_row_id("@AC-1 row 1:2", "@AC-1"), None);
         assert_eq!(outline_row_id("@AC-1 row 1a", "@AC-1"), None);
         assert_eq!(outline_row_id("@AC-1 row 0", "@AC-1"), None);
+        assert_eq!(outline_row_id("@AC-1 greets Ada (row 1.5)", "@AC-1"), None);
+        assert_eq!(outline_row_id("@AC-1 greets Ada (row 1.0)", "@AC-1"), None);
+        assert_eq!(outline_row_id("@AC-1 greets Ada (row 1.)", "@AC-1"), None);
+        assert_eq!(outline_row_id("@AC-1 greets Ada (row 1,5)", "@AC-1"), None);
+        assert_eq!(outline_row_id("@AC-1 greets Ada (row 1-2)", "@AC-1"), None);
+        assert_eq!(outline_row_id("@AC-1 greets Ada (row 1/2)", "@AC-1"), None);
+        assert_eq!(outline_row_id("@AC-1 greets Ada (row 1:2)", "@AC-1"), None);
+        assert_eq!(outline_row_id("@AC-1 greets Ada (row 1a)", "@AC-1"), None);
+        assert_eq!(outline_row_id("@AC-1 greets Ada (row 0)", "@AC-1"), None);
+        assert_eq!(
+            outline_row_id("@AC-1 greets Ada (row 1) (row 2)", "@AC-1"),
+            None
+        );
+        assert_eq!(outline_row_id("@AC-1 greets (row 1) Ada", "@AC-1"), None);
     }
 }

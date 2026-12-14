@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde_json::Value;
@@ -849,6 +851,81 @@ fn allocate_edge_port() -> Result<u16> {
     Ok(port)
 }
 
+const DOCKER_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const DOCKER_PROBE_POLL: Duration = Duration::from_millis(20);
+
+enum ProbeError {
+    Unavailable(Error),
+    TimedOut(Error),
+}
+
+fn run_bounded_probe(
+    docker: &Path,
+    args: &[&str],
+    project: &str,
+    deadline: Instant,
+) -> std::result::Result<(std::process::ExitStatus, Vec<u8>), ProbeError> {
+    if Instant::now() >= deadline {
+        return Err(ProbeError::TimedOut(Error::new(format!(
+            "timed out inspecting Docker resources for RED proof Compose project {project}"
+        ))));
+    }
+    let mut stdout_file = tempfile::tempfile().map_err(|error| {
+        ProbeError::Unavailable(Error::new(format!(
+            "cannot inspect Docker resources for RED proof Compose project {project}: {error}"
+        )))
+    })?;
+    let stdout_stdio = stdout_file.try_clone().map(Stdio::from).map_err(|error| {
+        ProbeError::Unavailable(Error::new(format!(
+            "cannot inspect Docker resources for RED proof Compose project {project}: {error}"
+        )))
+    })?;
+    let mut child = Command::new(docker)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(stdout_stdio)
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| {
+            ProbeError::Unavailable(Error::new(format!(
+                "cannot inspect Docker resources for RED proof Compose project {project}: {error}"
+            )))
+        })?;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(ProbeError::TimedOut(Error::new(format!(
+                        "timed out inspecting Docker resources for RED proof Compose project {project}"
+                    ))));
+                }
+                std::thread::sleep(DOCKER_PROBE_POLL.min(deadline - now));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ProbeError::Unavailable(Error::new(format!(
+                    "cannot inspect Docker resources for RED proof Compose project {project}: {error}"
+                ))));
+            }
+        }
+    };
+    let mut stdout = Vec::new();
+    stdout_file
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| stdout_file.read_to_end(&mut stdout))
+        .map_err(|error| {
+            ProbeError::Unavailable(Error::new(format!(
+                "cannot inspect Docker resources for RED proof Compose project {project}: {error}"
+            )))
+        })?;
+    Ok((status, stdout))
+}
+
 struct ProofCompose {
     project: String,
     edge_port: u16,
@@ -856,6 +933,7 @@ struct ProofCompose {
     env_file: Option<PathBuf>,
     cleanup_on_drop: bool,
     docker_available_before: bool,
+    docker_before_timed_out: bool,
 }
 
 impl ProofCompose {
@@ -871,6 +949,7 @@ impl ProofCompose {
             env_file,
             cleanup_on_drop,
             docker_available_before: false,
+            docker_before_timed_out: false,
         };
         if cleanup_on_drop {
             proof.record_before_probe(Path::new("docker"));
@@ -879,8 +958,25 @@ impl ProofCompose {
     }
 
     fn record_before_probe(&mut self, docker: &Path) {
+        self.record_before_probe_with_timeout(docker, DOCKER_PROBE_TIMEOUT);
+    }
+
+    fn record_before_probe_with_timeout(&mut self, docker: &Path, timeout: Duration) {
         if self.project.starts_with("aperture-red-") {
-            self.docker_available_before = self.probe_labeled_resources(docker).is_ok();
+            match self.probe_labeled_resources_with_timeout(docker, timeout) {
+                Ok(_) => {
+                    self.docker_available_before = true;
+                    self.docker_before_timed_out = false;
+                }
+                Err(ProbeError::TimedOut(_)) => {
+                    self.docker_available_before = false;
+                    self.docker_before_timed_out = true;
+                }
+                Err(ProbeError::Unavailable(_)) => {
+                    self.docker_available_before = false;
+                    self.docker_before_timed_out = false;
+                }
+            }
         }
     }
 
@@ -892,53 +988,62 @@ impl ProofCompose {
             .env("ACCEPTANCE_EDGE_PORT", &port);
     }
 
-    fn probe_labeled_resources(&self, docker: &Path) -> Result<bool> {
+    fn probe_labeled_resources_with_timeout(
+        &self,
+        docker: &Path,
+        timeout: Duration,
+    ) -> std::result::Result<bool, ProbeError> {
         let filter = format!("label=com.docker.compose.project={}", self.project);
+        let deadline = Instant::now() + timeout;
         let mut first_error = None;
         for args in [
             &["ps", "-a", "-q", "--filter", filter.as_str()][..],
             &["network", "ls", "-q", "--filter", filter.as_str()][..],
             &["volume", "ls", "-q", "--filter", filter.as_str()][..],
         ] {
-            let output = match Command::new(docker).args(args).output() {
+            let (status, stdout) = match run_bounded_probe(docker, args, &self.project, deadline) {
                 Ok(output) => output,
-                Err(error) => {
-                    first_error.get_or_insert_with(|| {
-                        Error::new(format!(
-                            "cannot inspect Docker resources for RED proof Compose project {}: {error}",
-                            self.project
-                        ))
-                    });
+                Err(ProbeError::TimedOut(error)) => return Err(ProbeError::TimedOut(error)),
+                Err(ProbeError::Unavailable(error)) => {
+                    first_error.get_or_insert(error);
                     continue;
                 }
             };
-            if !output.status.success() {
+            if !status.success() {
                 first_error.get_or_insert_with(|| {
                     Error::new(format!(
-                        "failed to inspect Docker resources for RED proof Compose project {} ({})",
-                        self.project, output.status
+                        "failed to inspect Docker resources for RED proof Compose project {} ({status})",
+                        self.project
                     ))
                 });
                 continue;
             }
-            if !String::from_utf8_lossy(&output.stdout).trim().is_empty() {
+            if !String::from_utf8_lossy(&stdout).trim().is_empty() {
                 return Ok(true);
             }
         }
         if let Some(error) = first_error {
-            return Err(error);
+            return Err(ProbeError::Unavailable(error));
         }
         Ok(false)
     }
 
     fn cleanup_with(&self, docker: &Path) -> Result<()> {
+        self.cleanup_with_timeout(docker, DOCKER_PROBE_TIMEOUT)
+    }
+
+    fn cleanup_with_timeout(&self, docker: &Path, timeout: Duration) -> Result<()> {
         if !self.project.starts_with("aperture-red-") {
             return Ok(());
         }
-        let has_resources = match self.probe_labeled_resources(docker) {
+        let has_resources = match self.probe_labeled_resources_with_timeout(docker, timeout) {
             Ok(found) => found,
-            Err(_) if !self.docker_available_before => return Ok(()),
-            Err(error) => return Err(error),
+            Err(ProbeError::Unavailable(_))
+                if !self.docker_available_before && !self.docker_before_timed_out =>
+            {
+                return Ok(());
+            }
+            Err(ProbeError::Unavailable(error) | ProbeError::TimedOut(error)) => return Err(error),
         };
         if !has_resources {
             return Ok(());
@@ -3680,6 +3785,7 @@ mod tests {
             env_file: None,
             cleanup_on_drop: false,
             docker_available_before: true,
+            docker_before_timed_out: false,
         };
         let (guard_docker, guard_log) = make_fake_docker("guard", "echo unexpected");
         existing.cleanup_with(&guard_docker).unwrap();
@@ -3811,6 +3917,63 @@ mod tests {
         assert!(err.contains(&proof.project), "{err}");
         let empty_calls = std::fs::read_to_string(&empty_log).unwrap();
         assert!(!empty_calls.contains("compose "), "{empty_calls}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn proof_compose_bounds_stalled_probe_and_keeps_timeout_distinct_from_absence() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let make_fake_docker = |name: &str, body: &str| -> PathBuf {
+            let script = dir.path().join(format!("{name}.sh"));
+            std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+            script
+        };
+
+        let stalled = make_fake_docker("stalled", "sleep 5");
+        let daemon_down = make_fake_docker("daemon-down", "exit 1");
+        let ok_empty = make_fake_docker("ok-empty", "exit 0");
+
+        let mut timed_out_before = ProofCompose::new(None, false).unwrap();
+        let started = Instant::now();
+        timed_out_before.record_before_probe_with_timeout(&stalled, Duration::from_millis(150));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(!timed_out_before.docker_available_before);
+        assert!(timed_out_before.docker_before_timed_out);
+
+        let err = timed_out_before
+            .cleanup_with_timeout(&daemon_down, Duration::from_millis(500))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(&timed_out_before.project), "{err}");
+
+        let timeout_err = timed_out_before
+            .cleanup_with_timeout(&stalled, Duration::from_millis(150))
+            .unwrap_err()
+            .to_string();
+        assert!(timeout_err.contains("timed out"), "{timeout_err}");
+        assert!(
+            timeout_err.contains(&timed_out_before.project),
+            "{timeout_err}"
+        );
+        timed_out_before
+            .cleanup_with_timeout(&ok_empty, Duration::from_millis(500))
+            .unwrap();
+
+        let mut absent_before = ProofCompose::new(None, false).unwrap();
+        absent_before.record_before_probe_with_timeout(&daemon_down, Duration::from_millis(500));
+        assert!(!absent_before.docker_available_before);
+        assert!(!absent_before.docker_before_timed_out);
+        absent_before
+            .cleanup_with_timeout(&daemon_down, Duration::from_millis(500))
+            .unwrap();
+        let err = absent_before
+            .cleanup_with_timeout(&stalled, Duration::from_millis(150))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("timed out"), "{err}");
     }
 
     #[test]

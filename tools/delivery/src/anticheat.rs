@@ -13,6 +13,7 @@ use crate::rules::{AntiCheat, Globs, LineKind, ReviewRules, Scope};
 pub const ANTI_CHEAT: &str = "anti-cheat";
 pub const SELF_COMPARISON: &str = "self-comparison";
 const SUPPRESSION_WITHOUT_REASON: &str = "suppression-without-reason";
+const ESLINT_DISABLE: &str = concat!("eslint-", "disable");
 const SELF_COMPARISON_MESSAGE: &str = "an assertion that compares a value with itself cannot fail and asserts nothing; assert on what the scenario's Then names (AGENTS.md, Behavior by Example)";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -41,23 +42,52 @@ struct Compiled<'a> {
 }
 
 impl Compiled<'_> {
-    fn matches(&self, path: &str, text: &str, masked_rust_line: Option<&str>) -> bool {
+    fn matches(&self, path: &str, text: &str, rust_unreasoned: Option<bool>) -> bool {
         let pattern_hit = match &self.unless {
             None => self.pattern.is_match(text),
-            Some(unless) => self.pattern.find_iter(text).any(|found| {
-                !unless
-                    .find_at(text, found.start())
-                    .is_some_and(|exempt| exempt.start() == found.start())
-            }),
+            Some(unless) => {
+                let mut skip_until = 0usize;
+                let mut hit = false;
+                for found in self.pattern.find_iter(text) {
+                    if found.start() < skip_until {
+                        continue;
+                    }
+                    let Some(exempt) = unless
+                        .find_at(text, found.start())
+                        .filter(|exempt| exempt.start() == found.start())
+                    else {
+                        hit = true;
+                        break;
+                    };
+                    skip_until = exempt_span_end(text, found.start(), exempt.end());
+                }
+                hit
+            }
         };
         pattern_hit
             || (self.rule.id == SUPPRESSION_WITHOUT_REASON
                 && path_extension(path) == "rs"
-                && match masked_rust_line {
-                    Some(masked) => unreasoned_cfg_attr_allow_masked(masked),
+                && match rust_unreasoned {
+                    Some(unreasoned) => unreasoned,
                     None => unreasoned_cfg_attr_allow(text),
                 })
     }
+}
+
+fn exempt_span_end(text: &str, start: usize, exempt_end: usize) -> usize {
+    if text[start..].starts_with(ESLINT_DISABLE) {
+        let before = text[..start].trim_end();
+        if before.ends_with("//") {
+            return text.len();
+        }
+        if before.ends_with("/*") {
+            return text[start..]
+                .find("*/")
+                .map(|pos| start + pos + 2)
+                .unwrap_or(text.len());
+        }
+    }
+    exempt_end
 }
 
 fn path_extension(path: &str) -> &str {
@@ -74,18 +104,19 @@ fn has_regex_literals(path: &str) -> bool {
 }
 
 fn unreasoned_cfg_attr_allow(text: &str) -> bool {
-    unreasoned_cfg_attr_allow_masked(&mask_rust_source(text))
+    !unreasoned_cfg_attr_allow_lines(&mask_rust_source(text)).is_empty()
 }
 
-fn unreasoned_cfg_attr_allow_masked(text: &str) -> bool {
-    let bytes = text.as_bytes();
+fn unreasoned_cfg_attr_allow_lines(masked_source: &str) -> BTreeSet<usize> {
+    let mut lines = BTreeSet::new();
+    let bytes = masked_source.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] != b'#' {
             i += 1;
             continue;
         }
-        let rest = &text[i + 1..];
+        let rest = &masked_source[i + 1..];
         let after_bang = rest.strip_prefix('!').unwrap_or(rest);
         let Some(after_bracket) = after_bang.strip_prefix('[') else {
             i += 1;
@@ -101,37 +132,50 @@ fn unreasoned_cfg_attr_allow_masked(text: &str) -> bool {
             i += 1;
             continue;
         }
+        let inner_offset = masked_source.len() - after_attr_ws.len() + 1;
         let (inner, tail) = match balanced(after_attr_ws) {
             Some((inner, tail)) => (inner, tail),
             None => (after_attr_ws[1..].to_owned(), ""),
         };
-        let mut scan = inner.as_str();
-        while let Some(start) = find_call(scan, "allow") {
-            match balanced(&scan[start..]) {
+        let mut scan_offset = 0usize;
+        while let Some(rel_paren) = find_call(&inner[scan_offset..], "allow") {
+            let allow_paren_rel = scan_offset + rel_paren;
+            let allow_kw_start = inner[scan_offset..allow_paren_rel]
+                .rfind("allow")
+                .map(|pos| inner_offset + scan_offset + pos)
+                .unwrap_or(inner_offset + allow_paren_rel);
+            match balanced(&inner[allow_paren_rel..]) {
                 Some((args, next)) => {
+                    let span_end = inner_offset + inner.len() - next.len();
                     if !has_rust_reason(&args) {
-                        return true;
+                        record_line_span(masked_source, allow_kw_start, span_end, &mut lines);
                     }
-                    scan = next;
+                    scan_offset = inner.len() - next.len();
                 }
                 None => {
-                    if !has_rust_reason(&scan[start + 1..]) {
-                        return true;
+                    let span_end = inner_offset + inner.len();
+                    if !has_rust_reason(&inner[allow_paren_rel + 1..]) {
+                        record_line_span(masked_source, allow_kw_start, span_end, &mut lines);
                     }
                     break;
                 }
             }
         }
-        i = text.len() - tail.len();
+        i = masked_source.len() - tail.len();
     }
-    false
+    lines
 }
 
-fn mask_rust_lines(source: &str) -> Vec<String> {
-    mask_rust_source(source)
-        .split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())
-        .collect()
+fn record_line_span(source: &str, start: usize, end: usize, lines: &mut BTreeSet<usize>) {
+    let first = source[..start].bytes().filter(|&b| b == b'\n').count() + 1;
+    let extra = source[start..end]
+        .trim_end_matches(['\n', '\r'])
+        .bytes()
+        .filter(|&b| b == b'\n')
+        .count();
+    for line_no in first..=first + extra {
+        lines.insert(line_no);
+    }
 }
 
 fn mask_rust_source(source: &str) -> String {
@@ -322,7 +366,7 @@ fn masked_rust_head_lines(
     repo: &Repo,
     head: &str,
     lines: &[DiffLine],
-) -> Result<BTreeMap<String, Vec<String>>> {
+) -> Result<BTreeMap<String, BTreeSet<usize>>> {
     let mut paths: BTreeSet<&str> = BTreeSet::new();
     for line in lines {
         if line.added && path_extension(&line.path) == "rs" {
@@ -336,7 +380,10 @@ fn masked_rust_head_lines(
                 "cannot read committed Rust source {path} at {head}"
             ))
         })?;
-        masked.insert(path.to_owned(), mask_rust_lines(&source));
+        masked.insert(
+            path.to_owned(),
+            unreasoned_cfg_attr_allow_lines(&mask_rust_source(&source)),
+        );
     }
     Ok(masked)
 }
@@ -357,7 +404,7 @@ fn scan_with_context(
     config: &AntiCheat,
     lines: &[DiffLine],
     approved_repairs: &BTreeSet<String>,
-    rust_masked: &BTreeMap<String, Vec<String>>,
+    rust_unreasoned: &BTreeMap<String, BTreeSet<usize>>,
 ) -> Result<Vec<Hit>> {
     let tests = Globs::new(&config.test_paths)?;
     let ignored = Globs::new(&config.ignore_paths)?;
@@ -384,21 +431,20 @@ fn scan_with_context(
                 && !ignored.matches(&line.path)
         })
         .collect();
-    let masked_rust_line = |line: &DiffLine| -> Option<&str> {
+    let rust_unreasoned_line = |line: &DiffLine| -> Option<bool> {
         if !line.added || path_extension(&line.path) != "rs" {
             return None;
         }
-        rust_masked
+        rust_unreasoned
             .get(&line.path)
-            .and_then(|file_lines| line.line.checked_sub(1).and_then(|idx| file_lines.get(idx)))
-            .map(String::as_str)
+            .map(|unreasoned| unreasoned.contains(&line.line))
     };
     let is_test = |line: &DiffLine| tests.matches(&line.path);
     let flagged = |line: &DiffLine| {
         rules.iter().any(|other| {
             other.rule.lines == LineKind::Added
                 && other.rule.applies_to != Scope::Product
-                && other.matches(&line.path, &line.text, masked_rust_line(line))
+                && other.matches(&line.path, &line.text, rust_unreasoned_line(line))
         })
     };
     let vacuous = |line: &DiffLine| {
@@ -428,7 +474,7 @@ fn scan_with_context(
             Scope::Product => !tests.matches(&line.path),
         };
         let matches =
-            |line: &DiffLine| compiled.matches(&line.path, &line.text, masked_rust_line(line));
+            |line: &DiffLine| compiled.matches(&line.path, &line.text, rust_unreasoned_line(line));
         match rule.lines {
             LineKind::Added => {
                 for line in relevant
@@ -744,12 +790,7 @@ fn normalized(expression: &str, regex_literals: bool) -> String {
                 quote = Some(c);
                 out.push(c);
             }
-            '/' if regex_literals
-                && !out.chars().next_back().is_some_and(|prev| {
-                    prev.is_alphanumeric()
-                        || matches!(prev, '_' | '$' | ')' | ']' | '}' | '"' | '\'' | '`')
-                }) =>
-            {
+            '/' if regex_literals && slash_starts_regex(&out) => {
                 in_regex = true;
                 out.push(c);
             }
@@ -758,6 +799,17 @@ fn normalized(expression: &str, regex_literals: bool) -> String {
         }
     }
     out
+}
+
+fn ends_value(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']' | '}' | '"' | '\'' | '`')
+}
+
+fn slash_starts_regex(out: &str) -> bool {
+    !out.trim_end_matches('!')
+        .chars()
+        .next_back()
+        .is_some_and(ends_value)
 }
 
 #[cfg(test)]
@@ -1311,13 +1363,17 @@ mod tests {
         let attr = concat!("#[", "cfg_attr(test, allow(dead_code))]");
         let source =
             format!("let fixture = r#\"\n{attr}\n\"#;\n/*\n{attr}\n*/\n{attr}\nfn demo() {{}}\n");
-        let rust_masked = BTreeMap::from([("src/a.rs".to_owned(), mask_rust_lines(&source))]);
+        let rust_unreasoned = BTreeMap::from([(
+            "src/a.rs".to_owned(),
+            unreasoned_cfg_attr_allow_lines(&mask_rust_source(&source)),
+        )]);
         let lines = [
             line("src/a.rs", 2, attr, true),
             line("src/a.rs", 5, attr, true),
             line("src/a.rs", 7, attr, true),
         ];
-        let hits = scan_with_context(&config(), &lines, &BTreeSet::new(), &rust_masked).unwrap();
+        let hits =
+            scan_with_context(&config(), &lines, &BTreeSet::new(), &rust_unreasoned).unwrap();
         let found: Vec<_> = hits
             .iter()
             .map(|hit| (hit.line, hit.rule.as_str()))
@@ -1353,5 +1409,104 @@ mod tests {
             hits.iter()
                 .all(|hit| hit.rule == SUPPRESSION_WITHOUT_REASON)
         );
+    }
+
+    #[test]
+    fn eslint_reason_text_is_not_a_second_directive_while_separate_directive_is() {
+        let line_comment = concat!(
+            "// eslint-",
+            "disable-next-line no-console -- Prefer logging; reserve eslint-",
+            "disable for this CLI."
+        );
+        let block_comment = concat!(
+            "/* eslint-",
+            "disable no-console -- Prefer logging; reserve eslint-",
+            "disable for this CLI */"
+        );
+        let block_then_bare = concat!(
+            "/* eslint-",
+            "disable no-console -- Prefer logging */ /* eslint-",
+            "disable */"
+        );
+        let block_then_line_bare = concat!(
+            "/* eslint-",
+            "disable no-console -- Prefer logging */ // eslint-",
+            "disable-next-line"
+        );
+        let lines = [
+            line("src/a.ts", 1, line_comment, true),
+            line("src/b.ts", 1, block_comment, true),
+            line("src/c.ts", 1, block_then_bare, true),
+            line("src/d.ts", 1, block_then_line_bare, true),
+        ];
+        let hits = scan(&config(), &lines).unwrap();
+        let paths: Vec<_> = hits.iter().map(|hit| hit.path.as_str()).collect();
+        assert_eq!(paths, ["src/c.ts", "src/d.ts"]);
+    }
+
+    #[test]
+    fn multiline_conditional_rust_allows_check_full_attribute_and_reason_spans() {
+        let unreasoned_source = concat!(
+            "#[",
+            "cfg_attr(\n",
+            "    test,\n",
+            "    allow(dead_code)\n",
+            ")]\n",
+            "fn a() {}\n",
+        );
+        let reasoned_source = concat!(
+            "#[",
+            "cfg_attr(\n",
+            "    test,\n",
+            "    allow(\n",
+            "        dead_code,\n",
+            "        reason = \"used in tests\"\n",
+            "    )\n",
+            ")]\n",
+            "fn b() {}\n",
+        );
+        let rust_unreasoned = BTreeMap::from([
+            (
+                "src/a.rs".to_owned(),
+                unreasoned_cfg_attr_allow_lines(&mask_rust_source(unreasoned_source)),
+            ),
+            (
+                "src/b.rs".to_owned(),
+                unreasoned_cfg_attr_allow_lines(&mask_rust_source(reasoned_source)),
+            ),
+        ]);
+        let lines = [
+            line("src/a.rs", 1, concat!("#[", "cfg_attr("), true),
+            line("src/a.rs", 3, "    allow(dead_code)", true),
+            line("src/b.rs", 3, "    allow(", true),
+            line("src/b.rs", 4, "        dead_code,", true),
+            line("src/b.rs", 5, "        reason = \"used in tests\"", true),
+        ];
+        let hits =
+            scan_with_context(&config(), &lines, &BTreeSet::new(), &rust_unreasoned).unwrap();
+        let found: Vec<_> = hits
+            .iter()
+            .map(|hit| (hit.path.as_str(), hit.line, hit.rule.as_str()))
+            .collect();
+        assert_eq!(found, [("src/a.rs", 3, SUPPRESSION_WITHOUT_REASON)]);
+    }
+
+    #[test]
+    fn self_comparison_distinguishes_postfix_non_null_division_from_prefix_not_regex() {
+        for text in [
+            "expect(x! / 2).toBe(x!/2);",
+            "expect(x!! / 2).toBe(x!!/2);",
+            "expect(f(x)! / 2).toBe(f(x)!/2);",
+            "expect(arr[0]! / 2).toBe(arr[0]!/2);",
+        ] {
+            assert!(self_comparison(text), "{text}");
+        }
+        for text in [
+            "expect(!/a b/.test(input)).toBe(!/ab/.test(input));",
+            "expect(!!/a b/.test(input)).toBe(!!/ab/.test(input));",
+            "expect(ok && !/a b/.test(input)).toBe(ok && !/ab/.test(input));",
+        ] {
+            assert!(!self_comparison(text), "{text}");
+        }
     }
 }

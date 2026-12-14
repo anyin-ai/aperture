@@ -1168,6 +1168,22 @@ fn red_reporter_traces_slice_with_safe_positive_literal_ranges_only() {
         "  const prefix = result.stdout.slice(0, end);\n",
         "  expect(prefix).toBe(\"hello\");\n",
         "});\n",
+        "test(\"@AC-7 single negative literal slice\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ stdout: \"hello world!\" }));\n",
+        "  const last = result.stdout.slice(-1);\n",
+        "  expect(last).toBe(\"!\");\n",
+        "});\n",
+        "test(\"@AC-8 chained slice calls\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ stdout: \"hello world!\" }));\n",
+        "  const empty = result.stdout.slice(0, 1).slice(1);\n",
+        "  expect(empty).toBe(\"h\");\n",
+        "});\n",
+        "test(\"@AC-9 chained slice across aliases\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ stdout: \"hello world!\" }));\n",
+        "  const first = result.stdout.slice(0, 1);\n",
+        "  const empty = first.slice(1);\n",
+        "  expect(empty).toBe(\"h\");\n",
+        "});\n",
     );
     std::fs::write(&spec_file, source).unwrap();
 
@@ -1188,6 +1204,9 @@ fn red_reporter_traces_slice_with_safe_positive_literal_ranges_only() {
         "  { id: '4', title: '@AC-4 reversed literal slice range', testLine: 16, expectLine: 19, expectCol: 3 },\n",
         "  { id: '5', title: '@AC-5 negative literal slice range', testLine: 21, expectLine: 24, expectCol: 3 },\n",
         "  { id: '6', title: '@AC-6 non-literal slice bound', testLine: 26, expectLine: 30, expectCol: 3 },\n",
+        "  { id: '7', title: '@AC-7 single negative literal slice', testLine: 32, expectLine: 35, expectCol: 3 },\n",
+        "  { id: '8', title: '@AC-8 chained slice calls', testLine: 37, expectLine: 40, expectCol: 3 },\n",
+        "  { id: '9', title: '@AC-9 chained slice across aliases', testLine: 42, expectLine: 46, expectCol: 3 },\n",
         "];\n",
         "for (const c of cases) {\n",
         "  const test = { id: c.id, title: c.title, location: { file: specFile, line: c.testLine } };\n",
@@ -1230,7 +1249,7 @@ fn red_reporter_traces_slice_with_safe_positive_literal_ranges_only() {
     let report: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&report_file).unwrap()).unwrap();
     let specs = report["suites"][0]["specs"].as_array().unwrap();
-    assert_eq!(specs.len(), 6, "{report}");
+    assert_eq!(specs.len(), 9, "{report}");
     let observed: Vec<bool> = specs
         .iter()
         .map(|spec| {
@@ -1239,5 +1258,8 @@ fn red_reporter_traces_slice_with_safe_positive_literal_ranges_only() {
                 .unwrap()
         })
         .collect();
-    assert_eq!(observed, vec![true, true, false, false, false, false]);
+    assert_eq!(
+        observed,
+        vec![true, true, false, false, false, false, true, false, false]
+    );
 }

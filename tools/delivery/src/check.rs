@@ -72,6 +72,9 @@ enum RetirementEdge {
     MissingLockRetirement {
         spec: String,
     },
+    DuplicateLockRetirement {
+        spec: String,
+    },
 }
 
 impl RetirementEdge {
@@ -79,7 +82,8 @@ impl RetirementEdge {
         match self {
             Self::Active { spec, .. }
             | Self::WithoutReplacement { spec }
-            | Self::MissingLockRetirement { spec } => spec,
+            | Self::MissingLockRetirement { spec }
+            | Self::DuplicateLockRetirement { spec } => spec,
         }
     }
 }
@@ -458,10 +462,15 @@ impl<'a> Checker<'a> {
                     },
                     Some(replaced_by) if state == State::Delivered => {
                         let wanted = format!("{} {}", target.name, entry.tag);
+                        let mut retire_count = 0usize;
                         let mut replacements = Vec::new();
                         if let Some(lock) = delivered_lock.as_ref() {
                             for retired in &lock.retires {
                                 if self.normalise_key(&retired.scenario) != wanted {
+                                    continue;
+                                }
+                                retire_count += 1;
+                                if retire_count > 1 {
                                     continue;
                                 }
                                 let Some(rep) = retired
@@ -492,7 +501,11 @@ impl<'a> Checker<'a> {
                                 }
                             }
                         }
-                        if !replacements.is_empty() {
+                        if retire_count > 1 {
+                            RetirementEdge::DuplicateLockRetirement {
+                                spec: spec_dir.name.clone(),
+                            }
+                        } else if !replacements.is_empty() {
                             RetirementEdge::Active {
                                 spec: spec_dir.name.clone(),
                                 replacement: replaced_by,
@@ -626,11 +639,44 @@ impl<'a> Checker<'a> {
                             );
                             continue;
                         }
+                        RetirementEdge::DuplicateLockRetirement { spec: next_spec } => {
+                            findings.push(
+                                Finding::new(
+                                    link.check,
+                                    format!(
+                                        "replacement {} {} is itself superseded by delivered spec {next_spec}, whose acceptance.lock retires it more than once",
+                                        current.0, current.1
+                                    ),
+                                )
+                                .at(link.location),
+                            );
+                            continue;
+                        }
                         RetirementEdge::Active {
                             spec: next_spec,
                             replacement: next_tag,
                             delivered_replacements,
                         } => {
+                            if is_ambiguous {
+                                if let Some(replacements) = delivered_replacements
+                                    && let Some(expected_file) = current_file.as_deref()
+                                    && !replacements
+                                        .iter()
+                                        .any(|rep| rep.retired_file == expected_file)
+                                {
+                                    findings.push(
+                                        Finding::new(
+                                            link.check,
+                                            format!(
+                                                "replacement {} {} ({expected_file}) is itself superseded by delivered spec {next_spec}, whose acceptance.lock has no matching retirement record for {expected_file}",
+                                                current.0, current.1
+                                            ),
+                                        )
+                                        .at(link.location),
+                                    );
+                                }
+                                continue;
+                            }
                             let next_file = if let Some(replacements) = delivered_replacements {
                                 let matching: Vec<&DeliveredReplacement> =
                                     match current_file.as_deref() {
@@ -681,9 +727,6 @@ impl<'a> Checker<'a> {
                             } else {
                                 None
                             };
-                            if is_ambiguous {
-                                continue;
-                            }
                             (next_spec, next_tag, next_file)
                         }
                     };
@@ -2412,7 +2455,7 @@ mod tests {
             retires: vec![lock::Retired {
                 scenario: "b @AC-1".into(),
                 file: b_file.into(),
-                sha256: b_sha,
+                sha256: b_sha.clone(),
                 replacement: Some(c_file.into()),
             }],
             ..c_lock_missing_retire
@@ -2433,6 +2476,61 @@ mod tests {
             RetirementEdge::Active { spec, replacement, .. }
                 if spec == "003-c" && replacement == "@AC-1"
         ));
+
+        for duplicate_second in [
+            lock::Retired {
+                scenario: "002-b @AC-1".into(),
+                file: b_file.into(),
+                sha256: b_sha,
+                replacement: Some(c_file.into()),
+            },
+            lock::Retired {
+                scenario: "002-b @AC-1".into(),
+                file: b_file.into(),
+                sha256: "0".repeat(64),
+                replacement: None,
+            },
+        ] {
+            let mut dup_lock = c_lock_with_retire.clone();
+            dup_lock.retires.push(duplicate_second);
+            std::fs::write(
+                root.join("specs/003-c/acceptance.lock"),
+                serde_json::to_string_pretty(&dup_lock).unwrap(),
+            )
+            .unwrap();
+
+            let dup_graph = checker.retirement_graph(State::Delivered).unwrap();
+            let dup_edges = dup_graph
+                .get(&("002-b".to_owned(), "@AC-1".to_owned()))
+                .unwrap();
+            assert_eq!(dup_edges.len(), 1);
+            assert!(matches!(
+                &dup_edges[0],
+                RetirementEdge::DuplicateLockRetirement { spec } if spec == "003-c"
+            ));
+
+            let mut dup_findings = Vec::new();
+            checker
+                .check_retirement_chain(
+                    &RetirementLink {
+                        check: INTEGRITY,
+                        location: "specs/002-b/acceptance.lock",
+                        source_spec: &b_spec,
+                        target_spec: &a_spec,
+                        target_tag: "@AC-1",
+                        replacement_tag: "@AC-1",
+                        replacement_file: Some(b_file),
+                    },
+                    &mut dup_findings,
+                )
+                .unwrap();
+            assert!(
+                dup_findings
+                    .iter()
+                    .any(|f| f.message.contains("retires it more than once")),
+                "{dup_findings:?}"
+            );
+        }
     }
 
     #[test]
@@ -2966,9 +3064,45 @@ mod tests {
             },
             &mut findings,
         );
+
+        std::fs::create_dir_all(root.join("specs/006-d")).unwrap();
+        std::fs::write(
+            root.join("specs/006-d/spec.md"),
+            "# 006\n\n## Supersedes\n\n- `b @AC-1`. Replaced by `@AC-1`.\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("specs/006-d/verification.md"), "pass\n").unwrap();
+
+        let mut ambiguous_findings = Vec::new();
+        let ambiguous_res = checker.check_retirement_chain(
+            &RetirementLink {
+                check: INTEGRITY,
+                location: "specs/002-b/acceptance.lock",
+                source_spec: &b_spec,
+                target_spec: &a_spec,
+                target_tag: "@AC-1",
+                replacement_tag: "@AC-1",
+                replacement_file: None,
+            },
+            &mut ambiguous_findings,
+        );
+
         std::fs::set_permissions(&c_path, std::fs::Permissions::from_mode(0o644)).unwrap();
         std::fs::set_permissions(&v_path, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(used_err.is_err());
+        assert!(ambiguous_res.is_ok(), "{ambiguous_res:?}");
+        assert!(
+            ambiguous_findings.iter().any(|f| f
+                .message
+                .contains("replacement 002-b @AC-1 is superseded by more than one spec")),
+            "{ambiguous_findings:?}"
+        );
+        assert!(
+            ambiguous_findings
+                .iter()
+                .any(|f| f.message.contains("no matching retirement record")),
+            "{ambiguous_findings:?}"
+        );
     }
 
     #[test]
