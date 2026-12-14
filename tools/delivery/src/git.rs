@@ -898,7 +898,7 @@ mod tests {
         let base = git_in(root, &["rev-parse", "HEAD"]);
 
         write_file(root, ".gitattributes", "*.rs -diff\n");
-        write_file(root, "src/lib.rs", "pub fn ok() -> bool { cfg!(test) }\n");
+        write_file(root, "src/lib.rs", "pub fn ok() -> bool { false }\n");
         git_in(root, &["add", "--all"]);
         git_in(root, &["commit", "--quiet", "-m", "disable rs diff"]);
 
@@ -917,7 +917,7 @@ mod tests {
                 line.path == "src/lib.rs"
                     && line.added
                     && line.line == 1
-                    && line.text == "pub fn ok() -> bool { cfg!(test) }"
+                    && line.text == "pub fn ok() -> bool { false }"
             }),
             "missing added line in {lines:?}"
         );
