@@ -12,7 +12,7 @@ use crate::markdown;
 const BRIDGE: &str = include_str!("scenarios.mjs");
 
 static OUTLINE_ROW_AFTER_TAG: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^(?:\s*[:\-]\s*|\s+)row\s+(\d+)\b").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)^(?:\s*[:\-]\s*|\s+)row\s+(\d+)(?:$|\s|:(?:\s|$))").unwrap());
 
 fn is_tag_char(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'@')
@@ -320,5 +320,30 @@ mod tests {
         assert!(!is_ac_tag("@AC-"));
         assert!(!is_ac_tag("@AC-x"));
         assert!(!is_ac_tag("@persona-developer"));
+    }
+
+    #[test]
+    fn outline_row_id_accepts_valid_integer_markers() {
+        assert_eq!(outline_row_id("@AC-1 row 1", "@AC-1"), Some(1));
+        assert_eq!(outline_row_id("@AC-1 row 1: Ada", "@AC-1"), Some(1));
+        assert_eq!(outline_row_id("@AC-1 row 2 - Ada", "@AC-1"), Some(2));
+        assert_eq!(
+            outline_row_id("@AC-1: row 3 shows greeting", "@AC-1"),
+            Some(3)
+        );
+        assert_eq!(outline_row_id("@AC-1 - ROW 4:", "@AC-1"), Some(4));
+    }
+
+    #[test]
+    fn outline_row_id_rejects_decimal_and_punctuation_continuations() {
+        assert_eq!(outline_row_id("@AC-1 row 1.5", "@AC-1"), None);
+        assert_eq!(outline_row_id("@AC-1 row 1.0", "@AC-1"), None);
+        assert_eq!(outline_row_id("@AC-1 row 1.", "@AC-1"), None);
+        assert_eq!(outline_row_id("@AC-1 row 1,5", "@AC-1"), None);
+        assert_eq!(outline_row_id("@AC-1 row 1-2", "@AC-1"), None);
+        assert_eq!(outline_row_id("@AC-1 row 1/2", "@AC-1"), None);
+        assert_eq!(outline_row_id("@AC-1 row 1:2", "@AC-1"), None);
+        assert_eq!(outline_row_id("@AC-1 row 1a", "@AC-1"), None);
+        assert_eq!(outline_row_id("@AC-1 row 0", "@AC-1"), None);
     }
 }

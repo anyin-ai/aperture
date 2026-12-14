@@ -257,6 +257,29 @@ function unwrapWhenCall(expr) {
   return null;
 }
 
+function isSafeToStringRadix(arg) {
+  const unwrapped = unwrapExpr(arg);
+  if (!unwrapped || !ts.isNumericLiteral(unwrapped)) {
+    return false;
+  }
+  const radix = Number(unwrapped.text);
+  return Number.isInteger(radix) && radix >= 2 && radix <= 36;
+}
+
+function isSafeAliasAccessorCall(call, methodName) {
+  if (!SAFE_ALIAS_ACCESSOR_METHODS.has(methodName)) {
+    return false;
+  }
+  if (call.arguments.length === 0) {
+    return true;
+  }
+  return (
+    methodName === "toString" &&
+    call.arguments.length === 1 &&
+    isSafeToStringRadix(call.arguments[0])
+  );
+}
+
 function extractAliasRootIdentifier(expr) {
   let current = unwrapExpr(expr);
   while (current) {
@@ -264,12 +287,12 @@ function extractAliasRootIdentifier(expr) {
       current = unwrapExpr(current.expression);
       continue;
     }
-    if (ts.isCallExpression(current) && current.arguments.length === 0) {
+    if (ts.isCallExpression(current)) {
       const callee = unwrapExpr(current.expression);
       if (
         callee &&
         ts.isPropertyAccessExpression(callee) &&
-        SAFE_ALIAS_ACCESSOR_METHODS.has(callee.name.text)
+        isSafeAliasAccessorCall(current, callee.name.text)
       ) {
         current = unwrapExpr(callee.expression);
         continue;

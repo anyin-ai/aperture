@@ -706,8 +706,10 @@ impl StagedAcceptance {
         }
         for top in STAGED_VISIBLE_ROOTS {
             let src = repo.path(top);
-            let Ok(meta) = std::fs::symlink_metadata(&src) else {
-                continue;
+            let meta = match std::fs::symlink_metadata(&src) {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(Error::io(&src, &error)),
             };
             if meta.file_type().is_symlink() {
                 continue;
@@ -744,8 +746,10 @@ fn copy_file_readonly(src: &Path, dst: &Path) -> Result<()> {
 }
 
 fn copy_tree_readonly(src: &Path, dst: &Path) -> Result<()> {
-    let Ok(src_meta) = std::fs::symlink_metadata(src) else {
-        return Ok(());
+    let src_meta = match std::fs::symlink_metadata(src) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(Error::io(src, &error)),
     };
     if src_meta.file_type().is_symlink() || !src_meta.file_type().is_dir() {
         return Ok(());
@@ -758,9 +762,7 @@ fn copy_tree_readonly(src: &Path, dst: &Path) -> Result<()> {
             continue;
         }
         let path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
+        let meta = std::fs::symlink_metadata(&path).map_err(|error| Error::io(&path, &error))?;
         if meta.file_type().is_symlink() {
             continue;
         }
@@ -1526,10 +1528,12 @@ impl LoadedPolicy {
 fn collect_visible_tree_hashes(
     root: &Path,
     dir: &Path,
-    out: &mut BTreeMap<String, String>,
+    out: &mut BTreeMap<PathBuf, String>,
 ) -> Result<()> {
-    let Ok(meta) = std::fs::symlink_metadata(dir) else {
-        return Ok(());
+    let meta = match std::fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(Error::io(dir, &error)),
     };
     if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
         return Ok(());
@@ -1541,9 +1545,8 @@ fn collect_visible_tree_hashes(
             continue;
         }
         let path = entry.path();
-        let Ok(entry_meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
+        let entry_meta =
+            std::fs::symlink_metadata(&path).map_err(|error| Error::io(&path, &error))?;
         if entry_meta.file_type().is_symlink() {
             continue;
         }
@@ -1552,18 +1555,19 @@ fn collect_visible_tree_hashes(
         } else if entry_meta.file_type().is_file()
             && let Ok(rel) = path.strip_prefix(root)
         {
-            let key = rel.to_string_lossy().replace('\\', "/");
-            out.insert(key, lock::sha256(&path)?);
+            out.insert(rel.to_path_buf(), lock::sha256(&path)?);
         }
     }
     Ok(())
 }
 
-fn collect_visible_hashes(root: &Path, out: &mut BTreeMap<String, String>) -> Result<()> {
+fn collect_visible_hashes(root: &Path, out: &mut BTreeMap<PathBuf, String>) -> Result<()> {
     for top in STAGED_VISIBLE_ROOTS {
         let path = root.join(top);
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(Error::io(&path, &error)),
         };
         if meta.file_type().is_symlink() {
             continue;
@@ -1571,7 +1575,7 @@ fn collect_visible_hashes(root: &Path, out: &mut BTreeMap<String, String>) -> Re
         if meta.file_type().is_dir() {
             collect_visible_tree_hashes(root, &path, out)?;
         } else if meta.file_type().is_file() {
-            out.insert(top.to_owned(), lock::sha256(&path)?);
+            out.insert(PathBuf::from(top), lock::sha256(&path)?);
         }
     }
     Ok(())
@@ -1585,6 +1589,7 @@ struct InputSnapshot {
     tests: BTreeMap<String, String>,
     retires: BTreeMap<String, String>,
     config: BTreeMap<String, String>,
+    visible: BTreeMap<PathBuf, String>,
     docs: BTreeMap<String, String>,
 }
 
@@ -1646,20 +1651,20 @@ impl InputSnapshot {
         if pw_path.is_file() {
             config.insert(pw_key, lock::sha256(&pw_path)?);
         }
+        let mut visible = BTreeMap::new();
+        collect_visible_hashes(&exec_repo.root, &mut visible)?;
         let mut docs = BTreeMap::new();
-        let doc_repo = exec_repo;
-        collect_visible_hashes(&doc_repo.root, &mut docs)?;
         if use_loaded_doc {
             docs.insert(doc.dir.spec(), lock::sha256_bytes(doc.text.as_bytes()));
             if let Some(plan) = &doc.plan {
                 docs.insert(doc.dir.plan(), lock::sha256_bytes(plan.as_bytes()));
             }
         } else {
-            let spec_path = doc_repo.path(&doc.dir.spec());
+            let spec_path = source_repo.path(&doc.dir.spec());
             if spec_path.is_file() {
                 docs.insert(doc.dir.spec(), lock::sha256(&spec_path)?);
             }
-            let plan_path = doc_repo.path(&doc.dir.plan());
+            let plan_path = source_repo.path(&doc.dir.plan());
             if plan_path.is_file() {
                 docs.insert(doc.dir.plan(), lock::sha256(&plan_path)?);
             }
@@ -1674,7 +1679,7 @@ impl InputSnapshot {
                 policy.rules_sha256.clone(),
             );
         } else {
-            let glossary_path = doc_repo.path("docs/glossary.md");
+            let glossary_path = source_repo.path("docs/glossary.md");
             if glossary_path.is_file() {
                 docs.insert("docs/glossary.md".to_owned(), lock::sha256(&glossary_path)?);
             }
@@ -1701,6 +1706,7 @@ impl InputSnapshot {
             tests,
             retires,
             config,
+            visible,
             docs,
         })
     }
@@ -1723,6 +1729,13 @@ impl InputSnapshot {
                 if before.get(key) != now.get(key) {
                     changes.push(format!("{label} {key}"));
                 }
+            }
+        }
+        let visible_keys: BTreeSet<&PathBuf> =
+            self.visible.keys().chain(after.visible.keys()).collect();
+        for key in visible_keys {
+            if self.visible.get(key) != after.visible.get(key) {
+                changes.push(format!("visible input {}", key.display()));
             }
         }
         changes
@@ -1849,7 +1862,21 @@ fn cross_check_outcomes_with_scenarios(
             }
             continue;
         }
-        let expected = scenario.examples.max(1);
+        if scenario.examples == 0 {
+            findings.push(
+                Finding::new(
+                    RED,
+                    format!(
+                        "{}: Scenario Outline {} has no Examples rows",
+                        case.file,
+                        scenario.ac_tag().unwrap_or(&scenario.title)
+                    ),
+                )
+                .at(&case.file),
+            );
+            continue;
+        }
+        let expected = scenario.examples;
         let tag = scenario.ac_tag().unwrap_or_default();
         let mut seen = BTreeSet::new();
         let mut duplicates = Vec::new();
@@ -2963,6 +2990,7 @@ mod tests {
             tests: [("tests/acceptance/007-red/ac-1.spec.ts".into(), "t1".into())].into(),
             retires: BTreeMap::new(),
             config: BTreeMap::new(),
+            visible: BTreeMap::new(),
             docs: BTreeMap::new(),
         };
         assert!(before.drift(&before).is_empty());
@@ -3432,6 +3460,7 @@ mod tests {
                 ("tests/acceptance/package.json".into(), "p1".into()),
             ]
             .into(),
+            visible: BTreeMap::new(),
             docs: [
                 ("specs/007-red/spec.md".into(), "s1".into()),
                 ("specs/007-red/plan.md".into(), "pl1".into()),
@@ -4100,5 +4129,216 @@ mod tests {
                 "post-lock should ignore {path}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn visible_walks_propagate_metadata_errors_on_enumerated_entries() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let locked_dir = root.join("docs/locked");
+        std::fs::create_dir_all(&locked_dir).unwrap();
+        let inner = locked_dir.join("secret.md");
+        std::fs::write(&inner, "v1\n").unwrap();
+        std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o400)).unwrap();
+
+        let stat_denied = std::fs::symlink_metadata(&inner).is_err();
+        let dst = dir.path().join("staged");
+        let copy_res = copy_tree_readonly(&root.join("docs"), &dst);
+        let mut hashes = BTreeMap::new();
+        let hash_res = collect_visible_hashes(root, &mut hashes);
+
+        std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        if stat_denied {
+            assert!(
+                copy_res.is_err(),
+                "copy_tree_readonly must propagate stat error"
+            );
+            assert!(
+                hash_res.is_err(),
+                "collect_visible_hashes must propagate stat error"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn visible_hashes_keep_slash_and_backslash_paths_distinct() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("docs/a")).unwrap();
+        let nested = root.join("docs/a/b.md");
+        let backslash = root.join(r"docs/a\b.md");
+        std::fs::write(&nested, "nested-v1\n").unwrap();
+        std::fs::write(&backslash, "backslash-v1\n").unwrap();
+
+        let mut before_visible = BTreeMap::new();
+        collect_visible_hashes(root, &mut before_visible).unwrap();
+        assert_eq!(before_visible.len(), 2, "{before_visible:?}");
+        assert!(before_visible.contains_key(Path::new("docs/a/b.md")));
+        assert!(before_visible.contains_key(Path::new(r"docs/a\b.md")));
+
+        std::fs::write(&backslash, "backslash-v2\n").unwrap();
+        let mut after_visible = BTreeMap::new();
+        collect_visible_hashes(root, &mut after_visible).unwrap();
+
+        let before = InputSnapshot {
+            runner: "@playwright/test 1.65.2".into(),
+            harness: BTreeMap::new(),
+            support: BTreeMap::new(),
+            tests: BTreeMap::new(),
+            retires: BTreeMap::new(),
+            config: BTreeMap::new(),
+            visible: before_visible,
+            docs: BTreeMap::new(),
+        };
+        let after = InputSnapshot {
+            visible: after_visible,
+            ..before.clone()
+        };
+        let drift = before.drift(&after);
+        assert_eq!(drift.len(), 1, "{drift:?}");
+        assert!(drift[0].contains(r"a\b.md"), "{drift:?}");
+    }
+
+    #[test]
+    fn snapshot_keeps_separate_tooling_policy_distinct_from_staged_checkout_inputs() {
+        let checkout_dir = tempfile::tempdir().unwrap();
+        let tooling_dir = tempfile::tempdir().unwrap();
+        let checkout = checkout_dir.path();
+        let tooling = tooling_dir.path();
+
+        std::fs::create_dir_all(checkout.join("docs")).unwrap();
+        std::fs::create_dir_all(checkout.join("quality")).unwrap();
+        std::fs::create_dir_all(checkout.join("specs/007-red")).unwrap();
+        std::fs::create_dir_all(checkout.join("tests/acceptance/_harness")).unwrap();
+        std::fs::create_dir_all(checkout.join("tests/acceptance/007-red")).unwrap();
+        std::fs::create_dir_all(checkout.join("tests/acceptance/node_modules/@playwright/test"))
+            .unwrap();
+        std::fs::write(
+            checkout.join("tests/acceptance/node_modules/@playwright/test/package.json"),
+            r#"{"name":"@playwright/test","version":"1.65.2"}"#,
+        )
+        .unwrap();
+        std::fs::write(checkout.join("docs/glossary.md"), "# Glossary\n").unwrap();
+        std::fs::write(
+            checkout.join("quality/review-rules.yaml"),
+            "checkout_rules: v1\n",
+        )
+        .unwrap();
+        std::fs::write(checkout.join("specs/007-red/spec.md"), "# Spec 007\n").unwrap();
+
+        std::fs::create_dir_all(tooling.join("quality")).unwrap();
+        std::fs::write(
+            tooling.join("quality/review-rules.yaml"),
+            "tooling_rules: v1\n",
+        )
+        .unwrap();
+
+        let repo = Repo::new(checkout.to_path_buf(), Some(tooling.to_path_buf()));
+        let spec = SpecDir::parse("007-red").unwrap();
+        let rules_text =
+            crate::error::read(&repo.tooling.join(crate::rules::REVIEW_RULES)).unwrap();
+        let glossary_text = crate::error::read(&repo.path("docs/glossary.md")).unwrap();
+        let loaded_policy = LoadedPolicy::from_sources(&rules_text, &glossary_text);
+        let doc = SpecDoc {
+            dir: spec.clone(),
+            text: "# Spec 007\n".to_owned(),
+            headings: vec![],
+            tier: None,
+            supersedes: vec![],
+            scenarios: vec![],
+            parse_errors: vec![],
+            plan: None,
+        };
+        let staged = StagedAcceptance::create(&repo, &spec).unwrap();
+        let exec_repo = staged.repo(&repo.tooling);
+        let before =
+            InputSnapshot::capture_before(&exec_repo, &repo, &doc, Some(&loaded_policy)).unwrap();
+
+        assert_eq!(
+            before
+                .visible
+                .get(Path::new(crate::rules::REVIEW_RULES))
+                .map(String::as_str),
+            Some(lock::sha256_bytes(b"checkout_rules: v1\n").as_str())
+        );
+        assert_eq!(
+            before
+                .docs
+                .get(crate::rules::REVIEW_RULES)
+                .map(String::as_str),
+            Some(lock::sha256_bytes(b"tooling_rules: v1\n").as_str())
+        );
+
+        std::fs::write(
+            checkout.join("quality/review-rules.yaml"),
+            "checkout_rules: v2\n",
+        )
+        .unwrap();
+        let after_checkout_edit = InputSnapshot::capture_source(&repo, &doc).unwrap();
+        let checkout_drift = before.drift(&after_checkout_edit);
+        assert!(
+            checkout_drift
+                .iter()
+                .any(|item| item.contains("visible input") && item.contains("review-rules.yaml")),
+            "{checkout_drift:?}"
+        );
+
+        std::fs::write(
+            checkout.join("quality/review-rules.yaml"),
+            "checkout_rules: v1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tooling.join("quality/review-rules.yaml"),
+            "tooling_rules: v2\n",
+        )
+        .unwrap();
+        let after_tooling_edit = InputSnapshot::capture_source(&repo, &doc).unwrap();
+        let tooling_drift = before.drift(&after_tooling_edit);
+        assert!(
+            tooling_drift
+                .iter()
+                .any(|item| item.contains("spec input") && item.contains("review-rules.yaml")),
+            "{tooling_drift:?}"
+        );
+    }
+
+    #[test]
+    fn cross_check_outcomes_rejects_outline_with_zero_example_rows() {
+        let scenarios = vec![crate::scenarios::Scenario {
+            title: "empty outline".into(),
+            line: 1,
+            tags: vec!["@AC-1".into()],
+            outline: true,
+            examples: 0,
+            steps: vec![],
+        }];
+        let cases = vec![acceptance::TestCase {
+            file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
+            title: "@AC-1 row ${row}".into(),
+            line: 2,
+            tags: vec!["@AC-1".into()],
+        }];
+        let row1 = Outcome {
+            file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
+            title: "@AC-1 row 1".into(),
+            line: Some(2),
+            file_sha256_begin: None,
+            file_sha256_end: None,
+            verdict: Verdict::Red,
+        };
+
+        let findings = cross_check_outcomes_with_scenarios(&cases, &[row1], &scenarios);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(
+            findings[0].message.contains("no Examples rows"),
+            "{}",
+            findings[0]
+        );
     }
 }

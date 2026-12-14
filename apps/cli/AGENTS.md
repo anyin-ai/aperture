@@ -8,10 +8,11 @@ The `aperture` command a person runs. `dev up`, `dev down`, `dev status` and `de
 bazel test //apps/cli/... //tools/delivery/...
 bazel build -c opt //apps/cli:aperture
 cargo test -p aperture-cli -p aperture-delivery
+pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
 cargo test -p aperture-cli --features development
 ```
 
-Release builds (`bazel build -c opt`, `cargo build --release`) leave the `development` feature off. `tests/cli.rs` checks the command list in both modes.
+The `--features development` Cargo test (`tests/packet.rs`) requires Node with native TypeScript support on `PATH` and the acceptance packages installed via `pnpm` (Corepack). Release builds (`bazel build -c opt`, `cargo build --release`) leave the `development` feature off. `tests/cli.rs` checks the command list in both modes.
 
 ## Run
 

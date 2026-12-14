@@ -920,6 +920,106 @@ fn red_reporter_traces_safe_derived_aliases_only() {
 }
 
 #[test]
+fn red_reporter_traces_to_string_with_safe_literal_radix_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let spec_file = root.join("to-string-radix.spec.ts");
+    let report_file = root.join("red-report.json");
+    let source = concat!(
+        "test(\"@AC-1 valid literal radix\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ status: 0 }));\n",
+        "  const rendered = result.status?.toString(10);\n",
+        "  expect(rendered).toBe(\"0\");\n",
+        "});\n",
+        "test(\"@AC-2 out of range radix\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ status: 0 }));\n",
+        "  const rendered = result.status?.toString(37);\n",
+        "  expect(rendered).toBe(\"0\");\n",
+        "});\n",
+        "test(\"@AC-3 non-literal radix\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ status: 0 }));\n",
+        "  const base = 10;\n",
+        "  const rendered = result.status?.toString(base);\n",
+        "  expect(rendered).toBe(\"0\");\n",
+        "});\n",
+        "test(\"@AC-4 non-toString accessor with argument\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ stdout: \" ok \" }));\n",
+        "  const output = result.stdout.trim(10);\n",
+        "  expect(output).toBe(\"ok\");\n",
+        "});\n",
+    );
+    std::fs::write(&spec_file, source).unwrap();
+
+    let reporter = workspace_root().join("tools/delivery/src/red-reporter.mjs");
+    let script = concat!(
+        "import { pathToFileURL } from 'node:url';\n",
+        "const { default: RedReporter } = await import(pathToFileURL(process.argv[1]).href);\n",
+        "const specFile = process.argv[2];\n",
+        "const outFile = process.argv[3];\n",
+        "const rootDir = process.argv[4];\n",
+        "process.env.APERTURE_RED_REPORT = outFile;\n",
+        "const reporter = new RedReporter();\n",
+        "reporter.onBegin({ rootDir });\n",
+        "const cases = [\n",
+        "  { id: '1', title: '@AC-1 valid literal radix', testLine: 1, expectLine: 4, expectCol: 3 },\n",
+        "  { id: '2', title: '@AC-2 out of range radix', testLine: 6, expectLine: 9, expectCol: 3 },\n",
+        "  { id: '3', title: '@AC-3 non-literal radix', testLine: 11, expectLine: 15, expectCol: 3 },\n",
+        "  { id: '4', title: '@AC-4 non-toString accessor with argument', testLine: 17, expectLine: 20, expectCol: 3 },\n",
+        "];\n",
+        "for (const c of cases) {\n",
+        "  const test = { id: c.id, title: c.title, location: { file: specFile, line: c.testLine } };\n",
+        "  reporter.onTestBegin(test);\n",
+        "  reporter.onTestEnd(test, {\n",
+        "    status: 'failed',\n",
+        "    errors: [],\n",
+        "    steps: [{\n",
+        "      title: 'Then',\n",
+        "      error: null,\n",
+        "      steps: [{\n",
+        "        category: 'expect',\n",
+        "        title: 'expect(received).toBe(expected)',\n",
+        "        location: { file: specFile, line: c.expectLine, column: c.expectCol },\n",
+        "        error: { message: 'expected 0', stack: '' },\n",
+        "        steps: [],\n",
+        "      }],\n",
+        "    }],\n",
+        "  });\n",
+        "}\n",
+        "reporter.onEnd({ status: 'failed' });\n",
+    );
+    let output = Command::new("node")
+        .current_dir(workspace_root())
+        .arg("--input-type=module")
+        .arg("-e")
+        .arg(script)
+        .arg(&reporter)
+        .arg(&spec_file)
+        .arg(&report_file)
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&report_file).unwrap()).unwrap();
+    let specs = report["suites"][0]["specs"].as_array().unwrap();
+    assert_eq!(specs.len(), 4, "{report}");
+    let observed: Vec<bool> = specs
+        .iter()
+        .map(|spec| {
+            spec["tests"][0]["results"][0]["steps"][0]["expectSteps"][0]["observesNearestWhen"]
+                .as_bool()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(observed, vec![true, false, false, false]);
+}
+
+#[test]
 fn red_reporter_prefers_executed_when_location_over_unexecuted_branch() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

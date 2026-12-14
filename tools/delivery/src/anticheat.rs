@@ -41,7 +41,7 @@ struct Compiled<'a> {
 }
 
 impl Compiled<'_> {
-    fn matches(&self, text: &str) -> bool {
+    fn matches(&self, path: &str, text: &str) -> bool {
         let pattern_hit = match &self.unless {
             None => self.pattern.is_match(text),
             Some(unless) => self.pattern.find_iter(text).any(|found| {
@@ -51,24 +51,65 @@ impl Compiled<'_> {
             }),
         };
         pattern_hit
-            || (self.rule.id == SUPPRESSION_WITHOUT_REASON && unreasoned_cfg_attr_allow(text))
+            || (self.rule.id == SUPPRESSION_WITHOUT_REASON
+                && path_extension(path) == "rs"
+                && unreasoned_cfg_attr_allow(text))
     }
 }
 
+fn path_extension(path: &str) -> &str {
+    path.rsplit_once('.')
+        .map(|(_, ext)| ext)
+        .unwrap_or_default()
+}
+
+fn has_regex_literals(path: &str) -> bool {
+    matches!(
+        path_extension(path),
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs"
+    )
+}
+
 fn unreasoned_cfg_attr_allow(text: &str) -> bool {
-    let mut rest = text;
-    while let Some(pos) = rest.find('#') {
-        rest = &rest[pos + 1..];
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(end) = skip_rust_raw_string(bytes, i) {
+            i = end;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if bytes[i] != b'#' {
+            i += 1;
+            continue;
+        }
+        let rest = &text[i + 1..];
         let after_bang = rest.strip_prefix('!').unwrap_or(rest);
         let Some(after_bracket) = after_bang.strip_prefix('[') else {
+            i += 1;
             continue;
         };
         let after_ws = after_bracket.trim_start();
         let Some(after_attr) = after_ws.strip_prefix("cfg_attr") else {
+            i += 1;
             continue;
         };
         let after_attr_ws = after_attr.trim_start();
         if !after_attr_ws.starts_with('(') {
+            i += 1;
             continue;
         }
         let (inner, tail) = match balanced(after_attr_ws) {
@@ -92,9 +133,45 @@ fn unreasoned_cfg_attr_allow(text: &str) -> bool {
                 }
             }
         }
-        rest = tail;
+        i = text.len() - tail.len();
     }
     false
+}
+
+fn skip_rust_raw_string(bytes: &[u8], start: usize) -> Option<usize> {
+    let r_pos = match bytes[start] {
+        b'r' => start,
+        b'b' | b'c' if bytes.get(start + 1) == Some(&b'r') => start + 1,
+        _ => return None,
+    };
+    if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        return None;
+    }
+    let mut pos = r_pos + 1;
+    let mut hashes = 0usize;
+    while pos < bytes.len() && bytes[pos] == b'#' {
+        hashes += 1;
+        pos += 1;
+    }
+    if bytes.get(pos) != Some(&b'"') {
+        return None;
+    }
+    pos += 1;
+    while pos < bytes.len() {
+        if bytes[pos] == b'"' {
+            pos += 1;
+            let mut closing = 0usize;
+            while closing < hashes && pos + closing < bytes.len() && bytes[pos + closing] == b'#' {
+                closing += 1;
+            }
+            if closing == hashes {
+                return Some(pos + closing);
+            }
+        } else {
+            pos += 1;
+        }
+    }
+    Some(bytes.len())
 }
 
 fn has_rust_reason(args: &str) -> bool {
@@ -147,11 +224,7 @@ fn scan_with_repairs(
     let relevant: Vec<&DiffLine> = lines
         .iter()
         .filter(|line| {
-            let extension = line
-                .path
-                .rsplit_once('.')
-                .map(|(_, ext)| ext)
-                .unwrap_or_default();
+            let extension = path_extension(&line.path);
             config.code_extensions.iter().any(|ext| ext == extension)
                 && !ignored.matches(&line.path)
         })
@@ -161,13 +234,20 @@ fn scan_with_repairs(
         rules.iter().any(|other| {
             other.rule.lines == LineKind::Added
                 && other.rule.applies_to != Scope::Product
-                && other.matches(&line.text)
+                && other.matches(&line.path, &line.text)
         })
     };
-    let vacuous = |line: &DiffLine| is_test(line) && (self_comparison(&line.text) || flagged(line));
+    let vacuous = |line: &DiffLine| {
+        is_test(line) && (self_comparison_in(&line.path, &line.text) || flagged(line))
+    };
     let mut hits: Vec<Hit> = relevant
         .iter()
-        .filter(|line| line.added && is_test(line) && self_comparison(&line.text) && !flagged(line))
+        .filter(|line| {
+            line.added
+                && is_test(line)
+                && self_comparison_in(&line.path, &line.text)
+                && !flagged(line)
+        })
         .map(|line| Hit {
             path: line.path.clone(),
             line: line.line,
@@ -183,7 +263,7 @@ fn scan_with_repairs(
             Scope::Test => tests.matches(&line.path),
             Scope::Product => !tests.matches(&line.path),
         };
-        let matches = |line: &DiffLine| compiled.matches(&line.text);
+        let matches = |line: &DiffLine| compiled.matches(&line.path, &line.text);
         match rule.lines {
             LineKind::Added => {
                 for line in relevant
@@ -308,20 +388,31 @@ fn approved_repairs(repo: &Repo, base: &str, lines: &[DiffLine]) -> Result<BTree
 }
 
 pub fn self_comparison(text: &str) -> bool {
-    expect_self_comparison(text)
+    self_comparison_with_regex(text, true)
+}
+
+fn self_comparison_in(path: &str, text: &str) -> bool {
+    self_comparison_with_regex(text, has_regex_literals(path))
+}
+
+fn self_comparison_with_regex(text: &str, regex_literals: bool) -> bool {
+    expect_self_comparison(text, regex_literals)
         || ["assert_eq!", "assertEquals", "assertSame"]
             .iter()
-            .any(|call| call_args(text, call).is_some_and(|args| same_pair(&args)))
+            .any(|call| call_args(text, call).is_some_and(|args| same_pair(&args, regex_literals)))
         || ["assert!", "assertTrue", "assert"].iter().any(|call| {
-            call_args(text, call).is_some_and(|args| args.len() == 1 && self_equality(&args[0]))
+            call_args(text, call)
+                .is_some_and(|args| args.len() == 1 && self_equality(&args[0], regex_literals))
         })
         || text
             .trim_start()
             .strip_prefix("assert ")
-            .is_some_and(|rest| self_equality(rest.split(',').next().unwrap_or(rest)))
+            .is_some_and(|rest| {
+                self_equality(rest.split(',').next().unwrap_or(rest), regex_literals)
+            })
 }
 
-fn expect_self_comparison(text: &str) -> bool {
+fn expect_self_comparison(text: &str, regex_literals: bool) -> bool {
     let mut rest = text;
     while let Some(start) = find_call(rest, "expect") {
         let after = &rest[start..];
@@ -336,9 +427,9 @@ fn expect_self_comparison(text: &str) -> bool {
                 .filter(|args| args.starts_with('('))
                 .and_then(balanced)
                 .is_some_and(|(expected, _)| {
-                    split_args(&expected)
-                        .first()
-                        .is_some_and(|e| normalized(e) == normalized(&actual))
+                    split_args(&expected).first().is_some_and(|e| {
+                        normalized(e, regex_literals) == normalized(&actual, regex_literals)
+                    })
                 });
             if compared {
                 return true;
@@ -434,22 +525,23 @@ fn split_args(inner: &str) -> Vec<String> {
     args
 }
 
-fn same_pair(args: &[String]) -> bool {
+fn same_pair(args: &[String], regex_literals: bool) -> bool {
     args.len() >= 2
-        && !normalized(&args[0]).is_empty()
-        && normalized(&args[0]) == normalized(&args[1])
+        && !normalized(&args[0], regex_literals).is_empty()
+        && normalized(&args[0], regex_literals) == normalized(&args[1], regex_literals)
 }
 
-fn self_equality(expression: &str) -> bool {
+fn self_equality(expression: &str, regex_literals: bool) -> bool {
     ["===", "=="]
         .iter()
         .find_map(|op| expression.split_once(op))
         .is_some_and(|(left, right)| {
-            !normalized(left).is_empty() && normalized(left) == normalized(right)
+            !normalized(left, regex_literals).is_empty()
+                && normalized(left, regex_literals) == normalized(right, regex_literals)
         })
 }
 
-fn normalized(expression: &str) -> String {
+fn normalized(expression: &str, regex_literals: bool) -> String {
     let mut out = String::with_capacity(expression.len());
     let mut quote: Option<char> = None;
     let mut in_regex = false;
@@ -487,10 +579,11 @@ fn normalized(expression: &str) -> String {
                 quote = Some(c);
                 out.push(c);
             }
-            '/' if !out.chars().next_back().is_some_and(|prev| {
-                prev.is_alphanumeric()
-                    || matches!(prev, '_' | '$' | ')' | ']' | '}' | '"' | '\'' | '`')
-            }) =>
+            '/' if regex_literals
+                && !out.chars().next_back().is_some_and(|prev| {
+                    prev.is_alphanumeric()
+                        || matches!(prev, '_' | '$' | ')' | ']' | '}' | '"' | '\'' | '`')
+                }) =>
             {
                 in_regex = true;
                 out.push(c);
@@ -982,5 +1075,69 @@ mod tests {
         ] {
             assert!(self_comparison(text), "{text}");
         }
+    }
+
+    #[test]
+    fn conditional_rust_allows_ignore_string_literals_and_non_rust_files() {
+        let ts_literal = concat!(
+            "const sample = \"#[",
+            "cfg_attr(test, allow(dead_code))]\";"
+        );
+        let rs_literal = concat!("let sample = \"#[", "cfg_attr(test, allow(dead_code))]\";");
+        let rs_raw_literal = concat!(
+            "let sample = r#\"#[",
+            "cfg_attr(test, allow(dead_code))]\"#;"
+        );
+        let rs_real_after_literal =
+            concat!("let s = \"ok\"; #[", "cfg_attr(test, allow(dead_code))]");
+        let lines = [
+            line("tests/a.spec.ts", 1, ts_literal, true),
+            line("src/a.rs", 1, rs_literal, true),
+            line("src/b.rs", 1, rs_raw_literal, true),
+            line("src/c.rs", 1, rs_real_after_literal, true),
+        ];
+        let hits = scan(&config(), &lines).unwrap();
+        let paths: Vec<_> = hits.iter().map(|hit| hit.path.as_str()).collect();
+        assert_eq!(paths, ["src/c.rs"]);
+        assert_eq!(hits[0].rule, SUPPRESSION_WITHOUT_REASON);
+    }
+
+    #[test]
+    fn python_floor_division_self_comparison_is_detected_while_js_regex_whitespace_is_preserved() {
+        let mut cfg = config();
+        cfg.code_extensions.push("py".into());
+        cfg.test_paths.push("**/test_*.py".into());
+        let lines = [
+            line("tests/test_math.py", 1, "assert a // b == a//b", true),
+            line("tests/test_math.py", 2, "assert a // b == a // c", true),
+            line(
+                "tests/a.spec.ts",
+                1,
+                "expect(/a b/.test(input)).toBe(/ab/.test(input));",
+                true,
+            ),
+            line(
+                "tests/a.spec.ts",
+                2,
+                "expect(/a b/.test(input)).toBe( /a b/ .test( input ) );",
+                true,
+            ),
+        ];
+        let hits: Vec<_> = scan(&cfg, &lines)
+            .unwrap()
+            .into_iter()
+            .map(|hit| (hit.path, hit.line, hit.rule))
+            .collect();
+        assert_eq!(
+            hits,
+            [
+                ("tests/a.spec.ts".to_owned(), 2, SELF_COMPARISON.to_owned()),
+                (
+                    "tests/test_math.py".to_owned(),
+                    1,
+                    SELF_COMPARISON.to_owned()
+                ),
+            ]
+        );
     }
 }

@@ -56,17 +56,23 @@ pub struct Checker<'a> {
 type ScenarioKey = (String, String);
 
 enum RetirementEdge {
-    Active { spec: String, replacement: String },
-    InvalidReplacement { spec: String, replacement: String },
-    WithoutReplacement { spec: String },
-    MissingLockRetirement { spec: String },
+    Active {
+        spec: String,
+        replacement: String,
+        delivered_replacements: Option<Vec<lock::LockedTest>>,
+    },
+    WithoutReplacement {
+        spec: String,
+    },
+    MissingLockRetirement {
+        spec: String,
+    },
 }
 
 impl RetirementEdge {
     fn spec(&self) -> &str {
         match self {
             Self::Active { spec, .. }
-            | Self::InvalidReplacement { spec, .. }
             | Self::WithoutReplacement { spec }
             | Self::MissingLockRetirement { spec } => spec,
         }
@@ -371,7 +377,36 @@ impl<'a> Checker<'a> {
             return Ok(false);
         }
         let path = repo.path(&locked_test.file);
-        Ok(path.is_file() && lock::sha256(&path)? == locked_test.sha256)
+        if !path.is_file() {
+            return Ok(false);
+        }
+        if lock::sha256(&path)? == locked_test.sha256 {
+            return Ok(true);
+        }
+        Ok(Disputes::load(repo, spec)?.accepted(&locked_test.file))
+    }
+
+    fn has_valid_locked_replacement(
+        repo: &Repo,
+        spec: &SpecDir,
+        scenario: &str,
+        locked_tests: &[lock::LockedTest],
+    ) -> Result<bool> {
+        let mut matching_disk = Vec::new();
+        for locked in locked_tests {
+            if locked.scenario == scenario && Self::locked_test_matches_disk(repo, spec, locked)? {
+                matching_disk.push(locked);
+            }
+        }
+        if matching_disk.is_empty() {
+            return Ok(false);
+        }
+        let cases = acceptance::cases(repo, spec)?;
+        Ok(matching_disk.iter().any(|locked| {
+            cases
+                .iter()
+                .any(|case| case.file == locked.file && case.tags.iter().any(|tag| tag == scenario))
+        }))
     }
 
     fn retirement_graph(&self, source_state: State) -> Result<RetirementGraph> {
@@ -407,54 +442,42 @@ impl<'a> Checker<'a> {
                     },
                     Some(replaced_by) if state == State::Delivered => {
                         let wanted = format!("{} {}", target.name, entry.tag);
-                        let mut has_matching_lock_retirement = false;
-                        let mut has_invalid_replacement = false;
+                        let mut replacements = Vec::new();
                         if let Some(lock) = delivered_lock.as_ref() {
                             for retired in &lock.retires {
-                                let mut has_locked_replacement = false;
-                                let mut matches_replacement = false;
-                                if let Some(rep) = retired.replacement.as_deref()
-                                    && rep != retired.file
-                                {
-                                    for locked_test in &lock.tests {
-                                        if locked_test.file == rep
-                                            && locked_test.scenario == replaced_by
-                                        {
-                                            has_locked_replacement = true;
-                                            if Self::locked_test_matches_disk(
-                                                self.repo,
-                                                &spec_dir,
-                                                locked_test,
-                                            )? {
-                                                matches_replacement = true;
-                                                break;
-                                            }
-                                        }
-                                    }
+                                if self.normalise_key(&retired.scenario) != wanted {
+                                    continue;
                                 }
-                                if self.normalise_key(&retired.scenario) == wanted
-                                    && has_locked_replacement
+                                let Some(rep) = retired
+                                    .replacement
+                                    .as_deref()
+                                    .filter(|rep| *rep != retired.file)
+                                else {
+                                    continue;
+                                };
+                                let matching: Vec<lock::LockedTest> = lock
+                                    .tests
+                                    .iter()
+                                    .filter(|locked_test| {
+                                        locked_test.file == rep
+                                            && locked_test.scenario == replaced_by
+                                    })
+                                    .cloned()
+                                    .collect();
+                                if !matching.is_empty()
                                     && Self::retired_matches_target(
                                         self.repo, retired, &target, &entry.tag,
                                     )?
                                 {
-                                    if matches_replacement {
-                                        has_matching_lock_retirement = true;
-                                        break;
-                                    }
-                                    has_invalid_replacement = true;
+                                    replacements.extend(matching);
                                 }
                             }
                         }
-                        if has_matching_lock_retirement {
+                        if !replacements.is_empty() {
                             RetirementEdge::Active {
                                 spec: spec_dir.name.clone(),
                                 replacement: replaced_by,
-                            }
-                        } else if has_invalid_replacement {
-                            RetirementEdge::InvalidReplacement {
-                                spec: spec_dir.name.clone(),
-                                replacement: replaced_by,
+                                delivered_replacements: Some(replacements),
                             }
                         } else {
                             RetirementEdge::MissingLockRetirement {
@@ -465,6 +488,7 @@ impl<'a> Checker<'a> {
                     Some(replaced_by) => RetirementEdge::Active {
                         spec: spec_dir.name.clone(),
                         replacement: replaced_by,
+                        delivered_replacements: None,
                     },
                 };
                 graph
@@ -580,25 +604,31 @@ impl<'a> Checker<'a> {
                             );
                             continue;
                         }
-                        RetirementEdge::InvalidReplacement {
-                            spec: next_spec,
-                            replacement: next_tag,
-                        } => {
-                            findings.push(
-                                Finding::new(
-                                    link.check,
-                                    format!(
-                                        "terminal replacement {next_spec} {next_tag} is missing an active locked acceptance test"
-                                    ),
-                                )
-                                .at(link.location),
-                            );
-                            continue;
-                        }
                         RetirementEdge::Active {
                             spec: next_spec,
                             replacement: next_tag,
+                            delivered_replacements,
                         } => {
+                            if let Some(replacements) = delivered_replacements {
+                                let next_dir = self.repo.resolve(next_spec)?;
+                                if !Self::has_valid_locked_replacement(
+                                    self.repo,
+                                    &next_dir,
+                                    next_tag,
+                                    replacements,
+                                )? {
+                                    findings.push(
+                                        Finding::new(
+                                            link.check,
+                                            format!(
+                                                "terminal replacement {next_spec} {next_tag} is missing an active locked acceptance test"
+                                            ),
+                                        )
+                                        .at(link.location),
+                                    );
+                                    continue;
+                                }
+                            }
                             if is_ambiguous {
                                 continue;
                             }
@@ -641,22 +671,15 @@ impl<'a> Checker<'a> {
                         .at(link.location),
                     );
                 } else if self.repo.state(&term_dir) != State::Approved {
-                    let term_cases = acceptance::cases(self.repo, &term_dir)?;
-                    let mut has_active_locked = false;
-                    if let Some(lock) = Lock::load(self.repo, &term_dir)? {
-                        for locked in &lock.tests {
-                            if locked.scenario == current.1
-                                && term_cases.iter().any(|case| {
-                                    case.file == locked.file
-                                        && case.tags.iter().any(|tag| tag == &current.1)
-                                })
-                                && Self::locked_test_matches_disk(self.repo, &term_dir, locked)?
-                            {
-                                has_active_locked = true;
-                                break;
-                            }
-                        }
-                    }
+                    let has_active_locked = match Lock::load(self.repo, &term_dir)? {
+                        Some(lock) => Self::has_valid_locked_replacement(
+                            self.repo,
+                            &term_dir,
+                            &current.1,
+                            &lock.tests,
+                        )?,
+                        None => false,
+                    };
                     if !has_active_locked {
                         findings.push(
                             Finding::new(
@@ -2335,7 +2358,7 @@ mod tests {
         assert_eq!(valid_edges.len(), 1);
         assert!(matches!(
             &valid_edges[0],
-            RetirementEdge::Active { spec, replacement }
+            RetirementEdge::Active { spec, replacement, .. }
                 if spec == "003-c" && replacement == "@AC-1"
         ));
     }
@@ -2633,8 +2656,11 @@ mod tests {
         assert_eq!(clean_edges.len(), 1);
         assert!(matches!(
             &clean_edges[0],
-            RetirementEdge::Active { spec, replacement }
-                if spec == "003-c" && replacement == "@AC-1"
+            RetirementEdge::Active {
+                spec,
+                replacement,
+                delivered_replacements: Some(reps),
+            } if spec == "003-c" && replacement == "@AC-1" && reps.len() == 1
         ));
         assert!(Checker::locked_test_matches_disk(&repo, &c_spec, &c_locked).unwrap());
 
@@ -2651,8 +2677,11 @@ mod tests {
         assert_eq!(stale_edges.len(), 1);
         assert!(matches!(
             &stale_edges[0],
-            RetirementEdge::InvalidReplacement { spec, replacement }
-                if spec == "003-c" && replacement == "@AC-1"
+            RetirementEdge::Active {
+                spec,
+                replacement,
+                delivered_replacements: Some(reps),
+            } if spec == "003-c" && replacement == "@AC-1" && reps.len() == 1
         ));
         assert!(!Checker::locked_test_matches_disk(&repo, &c_spec, &c_locked).unwrap());
 
@@ -2676,6 +2705,193 @@ mod tests {
                 .contains("terminal replacement 003-c @AC-1 is missing an active locked")),
             "{stale_findings:?}"
         );
+
+        std::fs::write(
+            root.join("specs/003-c/disputes.md"),
+            format!("# Disputes\n\n## `{c_file}`\n\nStatus: open\n"),
+        )
+        .unwrap();
+        assert!(!Checker::locked_test_matches_disk(&repo, &c_spec, &c_locked).unwrap());
+
+        std::fs::write(
+            root.join("specs/003-c/disputes.md"),
+            format!("# Disputes\n\n## `{c_file}`\n\nStatus: accepted\n"),
+        )
+        .unwrap();
+        assert!(Checker::locked_test_matches_disk(&repo, &c_spec, &c_locked).unwrap());
+
+        std::fs::remove_file(root.join(c_file)).unwrap();
+        assert!(!Checker::locked_test_matches_disk(&repo, &c_spec, &c_locked).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retirement_graph_defers_replacement_io_to_used_edges() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(root.join("quality")).unwrap();
+        std::fs::write(
+            root.join("docs/glossary.md"),
+            "| Word | Means |\n|---|---|\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("quality/review-rules.yaml"),
+            "spec_layout:\n  spec_headings: []\n  plan_headings: []\nscenario_tags: []\nobservable: []\nbanned_phrases: []\nrisk_rules: []\nanti_cheat:\n  code_extensions: [rs]\n  test_paths: []\n  rules: []\n",
+        )
+        .unwrap();
+
+        for (slug, spec_md, test_body) in [
+            (
+                "001-a",
+                "# 001\n",
+                "test(\"@AC-1 a\", () => { expect(actual).toBe(\"a\"); });\n",
+            ),
+            (
+                "002-b",
+                "# 002\n\n## Supersedes\n\n- `a @AC-1`. Replaced by `@AC-1`.\n",
+                "test(\"@AC-1 b\", () => { expect(actual).toBe(\"b\"); });\n",
+            ),
+            (
+                "003-c",
+                "# 003\n\n## Supersedes\n\n- `b @AC-1`. Replaced by `@AC-1`.\n",
+                "test(\"@AC-1 c\", () => { expect(actual).toBe(\"c\"); });\n",
+            ),
+            (
+                "004-u",
+                "# 004\n",
+                "test(\"@AC-1 u\", () => { expect(actual).toBe(\"u\"); });\n",
+            ),
+            (
+                "005-v",
+                "# 005\n\n## Supersedes\n\n- `u @AC-1`. Replaced by `@AC-1`.\n",
+                "test(\"@AC-1 v\", () => { expect(actual).toBe(\"v\"); });\n",
+            ),
+        ] {
+            std::fs::create_dir_all(root.join(format!("specs/{slug}"))).unwrap();
+            std::fs::create_dir_all(root.join(format!("tests/acceptance/{slug}"))).unwrap();
+            std::fs::write(root.join(format!("specs/{slug}/spec.md")), spec_md).unwrap();
+            std::fs::write(root.join(format!("specs/{slug}/verification.md")), "pass\n").unwrap();
+            std::fs::write(
+                root.join(format!("tests/acceptance/{slug}/ac1.spec.ts")),
+                test_body,
+            )
+            .unwrap();
+        }
+
+        let a_file = "tests/acceptance/001-a/ac1.spec.ts";
+        let b_file = "tests/acceptance/002-b/ac1.spec.ts";
+        let c_file = "tests/acceptance/003-c/ac1.spec.ts";
+        let u_file = "tests/acceptance/004-u/ac1.spec.ts";
+        let v_file = "tests/acceptance/005-v/ac1.spec.ts";
+        let a_sha = lock::sha256(&root.join(a_file)).unwrap();
+        let b_sha = lock::sha256(&root.join(b_file)).unwrap();
+        let c_sha = lock::sha256(&root.join(c_file)).unwrap();
+        let u_sha = lock::sha256(&root.join(u_file)).unwrap();
+        let v_sha = lock::sha256(&root.join(v_file)).unwrap();
+
+        let make_lock = |spec: &str, file: &str, sha: String, retires: Vec<lock::Retired>| Lock {
+            version: 1,
+            spec: spec.into(),
+            base: "HEAD".into(),
+            runner: "playwright".into(),
+            harness: BTreeMap::new(),
+            tests: vec![lock::LockedTest {
+                file: file.into(),
+                scenario: "@AC-1".into(),
+                sha256: sha,
+            }],
+            retires,
+            support: BTreeMap::new(),
+        };
+
+        for (slug, lock) in [
+            ("001-a", make_lock("001-a", a_file, a_sha.clone(), vec![])),
+            (
+                "002-b",
+                make_lock(
+                    "002-b",
+                    b_file,
+                    b_sha.clone(),
+                    vec![lock::Retired {
+                        scenario: "a @AC-1".into(),
+                        file: a_file.into(),
+                        sha256: a_sha,
+                        replacement: Some(b_file.into()),
+                    }],
+                ),
+            ),
+            (
+                "003-c",
+                make_lock(
+                    "003-c",
+                    c_file,
+                    c_sha,
+                    vec![lock::Retired {
+                        scenario: "b @AC-1".into(),
+                        file: b_file.into(),
+                        sha256: b_sha,
+                        replacement: Some(c_file.into()),
+                    }],
+                ),
+            ),
+            ("004-u", make_lock("004-u", u_file, u_sha.clone(), vec![])),
+            (
+                "005-v",
+                make_lock(
+                    "005-v",
+                    v_file,
+                    v_sha,
+                    vec![lock::Retired {
+                        scenario: "u @AC-1".into(),
+                        file: u_file.into(),
+                        sha256: u_sha,
+                        replacement: Some(v_file.into()),
+                    }],
+                ),
+            ),
+        ] {
+            std::fs::write(
+                root.join(format!("specs/{slug}/acceptance.lock")),
+                serde_json::to_string_pretty(&lock).unwrap(),
+            )
+            .unwrap();
+        }
+
+        let v_path = root.join(v_file);
+        std::fs::set_permissions(&v_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&v_path).is_ok() {
+            std::fs::set_permissions(&v_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            return;
+        }
+
+        let repo = Repo::new(root.to_path_buf(), None);
+        let checker = Checker::new(&repo).unwrap();
+        let a_spec = SpecDir::parse("001-a").unwrap();
+        let b_spec = SpecDir::parse("002-b").unwrap();
+
+        assert!(checker.retirement_graph(State::Delivered).is_ok());
+
+        let c_path = root.join(c_file);
+        std::fs::set_permissions(&c_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let mut findings = Vec::new();
+        let used_err = checker.check_retirement_chain(
+            &RetirementLink {
+                check: INTEGRITY,
+                location: "specs/002-b/acceptance.lock",
+                source_spec: &b_spec,
+                target_spec: &a_spec,
+                target_tag: "@AC-1",
+                replacement_tag: "@AC-1",
+            },
+            &mut findings,
+        );
+        std::fs::set_permissions(&c_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&v_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(used_err.is_err());
     }
 
     #[test]
