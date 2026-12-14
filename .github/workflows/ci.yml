@@ -34,8 +34,11 @@ jobs:
             https://github.com/bazel-contrib/target-determinator/releases/download/v0.34.1/target-determinator.linux.amd64
           echo "7f3360cf38d43d4d106440e8ce9d394d4b16bde52af11cd010e897394cec439b  $RUNNER_TEMP/target-determinator" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/target-determinator"
+          cp .github/maven-downloader.cfg "$RUNNER_TEMP/maven-downloader.cfg"
           if git cat-file -e "$BASE_SHA:MODULE.bazel" 2>/dev/null; then
-            "$RUNNER_TEMP/target-determinator" -working-directory . "$BASE_SHA" > "$RUNNER_TEMP/affected.txt"
+            "$RUNNER_TEMP/target-determinator" -working-directory . \
+              -bazel-opts="--downloader_config=$RUNNER_TEMP/maven-downloader.cfg" \
+              "$BASE_SHA" > "$RUNNER_TEMP/affected.txt"
           else
             echo "//..." > "$RUNNER_TEMP/affected.txt"
           fi
@@ -44,6 +47,7 @@ jobs:
         run: |
           if [ -s "$RUNNER_TEMP/affected.txt" ]; then
             bazel test --config=ci --config=lint --build_tests_only=false \
+              --downloader_config="$RUNNER_TEMP/maven-downloader.cfg" \
               --target_pattern_file="$RUNNER_TEMP/affected.txt"
           else
             echo "No affected targets."
