@@ -3,6 +3,9 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 binary="${1:-$root/bazel-bin/apps/cli/aperture}"
+if [[ $binary != /* ]]; then
+  binary="$PWD/$binary"
+fi
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
 
