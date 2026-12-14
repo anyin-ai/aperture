@@ -1,10 +1,10 @@
 # Verification of Spec 001
 
-Last implementer commit verified: `d9a6461947d1d63bc9b2bf4ec53dce09fc0339ea`
+Last implementer commit verified: `e32ae154b3ab8bf9306e7b235adaf9dd35fe3ad9`
 
 ## Outcome
 
-**FAIL.** Developers can scaffold, validate and lock the supplied examples, prepare role directories and render scorecards and review packets. All 33 locked examples passed four runs each. The RED proof correctly distinguished the planned command’s output from unrelated fixture assertions in all held-out cases. Three dependency policy errors still block a passing scorecard. They route to IMPL.
+**FAIL.** Developers can scaffold, validate and lock the supplied examples, prepare role directories and render scorecards and review packets. All 33 locked examples passed four runs each. The RED proof correctly distinguished the planned command’s output from unrelated fixture assertions in all held-out cases. The merged amendment adds seven scenarios with no tests, no verifier wrapper and no protected report manifest. The scorecard and the standalone dependency check now agree on three licence errors.
 
 ### Held-out RED proof checks (AC-8 and AC-10)
 
@@ -30,6 +30,8 @@ A chain of two constants leading to `output.stdout` also locked. Aliasing a fixt
 
 ### Dependency policy failure (IMPL)
 
+The previous implementation `fc03c48` reported 101 static-analysis errors in the scorecard and three in the standalone dependency check. This revision resolves that discrepancy on macOS. Its detached snapshot links both the root and acceptance installations (`tools/delivery/src/verify.rs:451–499`). Both SARIF producers emitted zero findings. In a separate controlled archive, linking only the acceptance test installation reproduced 101 errors. Adding the workspace installation reduced that to three. The 98 extra “declares no SPDX licence” findings came from missing local metadata.
+
 `aperture dev verify dependencies` exited 1 with three errors and zero warnings. The versions are already in the merge base. The new check makes the existing entries visible.
 
 - `@img/sharp-wasm32@0.35.6` lacks the required dynamic-linking evidence.
@@ -38,7 +40,7 @@ A chain of two constants leading to `output.stdout` also locked. Aliasing a fixt
 
 ## Evidence per scenario
 
-The table gives the verdict on each named example. The local Playwright JUnit report recorded 33 tests, zero failures, zero errors and zero skips in 23.70 seconds. Each row corresponds to one matching test title under `tests/acceptance/001-delivery-tooling/`. Three additional runs produced `99 passed` with retries disabled.
+The first table covers the original 33 examples. The amendment follows separately. The local Playwright JUnit report recorded 33 tests, zero failures, zero errors and zero skips in 26.80 seconds. Each row corresponds to one matching test title under `tests/acceptance/001-delivery-tooling/`. Three additional runs produced `99 passed` with retries disabled.
 
 | Example | Verdict | Expected observation and test evidence |
 |---|---|---|
@@ -80,22 +82,96 @@ Additional held-out checks rejected a missing persona, two personas, duplicate A
 
 Six concurrent test-author exports to distinct directories all succeeded. Of six concurrent exports to the same directory, one succeeded and five reported that the directory already existed. All seven exports retained their metadata and original spec and excluded apps and services. A clean fixture passed branch verification. An unstaged edit and the same staged edit both exited 1 naming the changed spec.
 
+### Report evidence amendment
+
+**The plan requires implementation to stop here.** The checkout supplies neither a verifier wrapper nor a manifest protected from the producer. No `report_set` field exists in `tools/delivery/src/verify.rs:284–293`. The report adapters read loose files, and the same local account controls the test outputs. I could replace the JUnit file and add a nested SARIF report after execution. No protected active record was available to invalidate, authenticate or compare. Separate temporary directories and content hashes alone cannot establish control over who can replace a record.
+
+I exercised all four native producers. Real Playwright and Bazel JUnit and both linters' SARIF went into this checkout's ignored report directories. One additional cargo-mutants run against a pinned diff caught the `outline_row_id` mutant at `tools/delivery/src/verify.rs:107:5`. The native JSON records `outcomes` with `Success` and `CaughtMutant`. The adapter requires `schemaVersion` and `files` (`tools/delivery/src/reports.rs:873–880,938–982`). I found no trusted converter or producer verification for the intermediate input. A separate negative check copied the raw outcomes into a disposable mutation fixture. Verification exited 1 with “missing field `schemaVersion`”. The implementation checkout kept the raw result outside the adapter directories. No active run, converted mutation report or verifier evidence manifest was fabricated.
+
+**Seven scenarios fail.** The trace reports no matching tests for all seven (TEST). The missing implementation and observed behavior below route to IMPL. The observations use isolated copies of the existing `good` fixture and are negative checks. Its own `lock.base` is the literal `fixture`, so its overall RED entry independently failed. I could not establish the passing wrapper preconditions or exercise every outline row. The individual report metrics below are still observable.
+
+| Example | Verdict | Expected observation and evidence |
+|---|---|---|
+| AC-41 | FAIL | No wrapper to start a fresh run, preserve unrelated files and publish the producer manifest. No run ID was generated. |
+| AC-42 | FAIL | Explicit `--reports` produced ten checks but no `report_set`, run ID, file list or digests. |
+| AC-43 | FAIL | After advancing fixture HEAD with a README commit, verification credited the earlier unit XML as 3/3 passed under the new SHA. No producer SHA or stale-run diagnosis appeared. |
+| AC-44 | FAIL | Replacing a passing XML file with different passing XML retained 3/3. An extra nested SARIF file increased warnings from one to two. Neither a digest mismatch nor an unexpected-file error was reported. Anti-cheat ran independently. |
+| AC-45 | FAIL | After changing a unit result to failure, default packet mode retained the cached 3/3. Recomputing JSON showed 2/3. An explicit unbound copy also rendered a packet without an unbound diagnostic. The fixture's overall status was already fail. |
+| AC-46 | FAIL | Local packet mode returned 1 and rendered eight headings with the RED waiver, but could not identify a fresh producer run for the verifier commit. |
+| AC-47 | FAIL | No wrapper or controlled active record to invalidate on interruption. A first successful bound run was unavailable, so interruption rows could not execute. |
+
+The branch check rejected unstaged and staged edits. A separate spec verification also rejected a staged change after I restored the working copy's bytes to HEAD. The report-root and merge-base arguments in the generated acceptance rerun were quoted even for an apostrophe in the directory name. After making the workspace dependencies available in the temporary fixture and disabling pnpm's pre-run install check, the generated command ran exactly two greeting tests, wrote new acceptance XML, linked the selected unit directory and preserved the original XML. It exited 1 because the fixture RED check failed.
+
 ## Try it
 
-Run from the repository root with the locked Rust and JavaScript dependencies installed.
+Run from a fresh clone at the verified commit. These commands reproduce local diagnostics only. They do not establish AC-41–47 provenance. I used the versions listed in section 8 and an already populated Cargo cache. The temporary tools directory supplied `clippy-sarif` 0.8.0 and `cargo-mutants` 27.1.0. If those binaries are already on PATH, omit the second export.
 
 ```sh
-cargo build --locked -p aperture-cli --features development
+export DOCKER_HOST=unix:/private/tmp/aperture-red-no-docker.sock
+export PATH="/private/tmp/aperture25.InWSxVNg/producer-tools/bin:$PATH"
+cargo build --locked --offline -p aperture-cli --features development
 export ACCEPTANCE_APERTURE="$PWD/target/debug/aperture"
-"$ACCEPTANCE_APERTURE" dev spec check 001
+pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
+cargo test --locked --offline -p aperture-cli -p aperture-delivery --features development
 pnpm --dir tests/acceptance exec playwright test --project=required 001-delivery-tooling
-pnpm --dir tests/acceptance exec playwright test --project=required 001-delivery-tooling --repeat-each=3 --workers=2 --reporter=list
+pnpm --dir tests/acceptance exec playwright test --project=required 001-delivery-tooling --repeat-each=3 --workers=2 --reporter=list --output=../../test-results/repeat
+```
+
+Bazel 9.3.3 ran the five selected tests without test-result reuse in this new checkout. I staged only their JUnit XML.
+
+```sh
+bazel test --config=ci --config=lint --lockfile_mode=error --nocache_test_results //tools/delivery/... //apps/cli/... //tests/acceptance/...
+mkdir -p reports/unit
+for test in apps/cli/cli_test apps/cli/unit_test tools/delivery/delivery_test tests/acceptance/lint tests/acceptance/typecheck
+do
+  cp "bazel-testlogs/$test/test.xml" "reports/unit/${test##*/}.xml" || exit 1
+done
+```
+
+Generate both SARIF files with ESLint 10.16.0 and Clippy. The formatter is installed under ignored build output.
+
+```sh
+npm install --prefix "$PWD/target/verifier-sarif" --ignore-scripts --no-audit --no-fund --legacy-peer-deps --package-lock=false @microsoft/eslint-formatter-sarif@3.1.0
+mkdir -p reports/sarif
+node node_modules/eslint/bin/eslint.js tests/acceptance --format "$(node -p "require.resolve('./target/verifier-sarif/node_modules/@microsoft/eslint-formatter-sarif')")" --output-file reports/sarif/eslint.sarif
+cargo clippy --locked --offline -p aperture-cli -p aperture-delivery --features development --all-targets --message-format=json -- -D warnings >target/clippy.jsonl
+clippy-sarif <target/clippy.jsonl >reports/sarif/clippy.sarif
+```
+
+Reproduce the separate native mutation probe on the changed file. This single mutant has no effect on the domain and application score. The raw output stays under `target/mutation-probe/mutants.out/`.
+
+```sh
+export CARGO_NET_OFFLINE=true
+git diff --no-ext-diff origin/main...HEAD -- tools/delivery/src/verify.rs >target/verify.diff
+cargo mutants -p aperture-delivery --in-diff target/verify.diff -f 'tools/delivery/src/verify.rs' -F 'replace outline_row_id .* with None' -o target/mutation-probe -j 1 -- --lib
+```
+
+Run the following checks separately. Nonzero exits are expected on this revision.
+
+```sh
+"$ACCEPTANCE_APERTURE" dev spec check 001
 "$ACCEPTANCE_APERTURE" dev verify dependencies
 "$ACCEPTANCE_APERTURE" dev verify spec 001 --json
 "$ACCEPTANCE_APERTURE" dev verify spec 001 --packet
 ```
 
-The scorecard also consumes unit JUnit under `reports/unit` and SARIF under `reports/sarif`.
+To reproduce the previous dependency discrepancy, compare identical tracked inputs before and after making the workspace installation visible to the snapshot. This is a diagnostic on a disposable archive.
+
+```sh
+sample="$(mktemp -d "$PWD/target/snapshot.XXXXXX")"
+git archive HEAD | tar -xf - -C "$sample"
+ln -s "$PWD/tests/acceptance/node_modules" "$sample/tests/acceptance/node_modules"
+binary="$PWD/target/debug/aperture"
+(
+ cd "$sample"
+ "$binary" dev verify dependencies >before.log 2>&1 || tail -1 before.log
+)
+ln -s "$PWD/node_modules" "$sample/node_modules"
+(
+ cd "$sample"
+ "$binary" dev verify dependencies >after.log 2>&1 || tail -1 after.log
+)
+```
 
 ## Unrequested changes
 
@@ -103,23 +179,23 @@ Verifier judgment. The standalone `verify dependencies` command, sixth delivery 
 
 ## Changed expectations
 
-The new policy files define review rules and licence checks, 70% and 85% mutation thresholds from ten mutants, and zero new flakes. The acceptance harness separates required from pending tests. Spec 001 adds a lock and records accepted bootstrap repairs in `disputes.md`. Spec and plan match the merge base. No public API, database migration or snapshot changed.
+The merged spec adds AC-41 through AC-47. The new policy files define review rules and licence checks, 70% and 85% mutation thresholds from ten mutants, and zero new flakes. The acceptance harness separates required from pending tests. Spec 001 adds a lock and records accepted bootstrap repairs in `disputes.md`. Spec and plan match the merge base. No public API, database migration or snapshot changed.
 
 ## Not verified
 
 - No live stack or Spec 000 suite. Spec 001 runs local fixture repositories with no service changes. Docker unavailability was simulated with a nonexistent socket.
 - No repository-wide CI, remote workflow verdicts, branch protection, secret or vulnerability scans, or human approval. PR 25 explicitly uses an advisory PR-built grader because the merge base lacks this tooling.
-- No real mutation run. The scorecard found no changed domain or application files in scope and cargo-mutants was unavailable. The synthetic checks above exercise report handling only.
+- No converted mutation score or full changed-file mutation run. The scorecard found no changed domain or application files in scope. The native one-mutant probe is separate. No protected wrapper run at either the implementation or verifier commit.
 - No independent upstream maintenance and ownership audit for every new dependency. Build evidence and the policy findings above cover local compatibility and declared licences. The plan does not list the merger and tracer candidates requested by ADR 0009.
 - I reviewed the diff by scope and read the changed checks and tests selectively. The required full human code read remains outstanding.
 
 ## Where to read code
 
-Read `tools/delivery/src/red.rs` and `red-reporter.mjs` for the observation checks and `dependencies.rs`, `tools/delivery/licence-evidence.json` and `quality/dependencies.yaml` for the three findings. Review `.github/workflows/delivery.yml` for the bootstrap exception, the other `quality/` files for thresholds and scan rules, and the harness, locks, role and verification code for which tests and commits count. Check Cargo, Bazel and pnpm changes for new dependencies. ADR 0009 requires a human to read the entire bootstrap change.
+Read `tools/delivery/src/red.rs` and `red-reporter.mjs` for the observation checks and `tools/delivery/src/dependencies.rs`, `tools/delivery/licence-evidence.json` and `quality/dependencies.yaml` for the three findings. Review `.github/workflows/delivery.yml` for the bootstrap exception, the other `quality/` files for thresholds and scan rules, and the harness, locks, role and verification code for which tests and commits count. Check Cargo, Bazel and pnpm changes for new dependencies. ADR 0009 requires a human to read the entire bootstrap change.
 
 ## Scorecard and provenance
 
-- Clean remote clone with the unpublished implementation fetched locally and checked out detached on 2026-12-14, macOS arm64, rustc 1.100.1, Node 26.15.0, pnpm 10.33.4, Playwright 1.65.2 and Bazel 9.3.3. Merge base `5dcdc6aa2747a91c90dcb0ee3d2948fd2a1c601f` was an ancestor of the verified commit. Local runs have no GitHub run ID.
-- `cargo test --locked --offline -p aperture-cli -p aperture-delivery --features development` passed 215 tests. Bazel with `--config=ci --config=lint` passed all five test targets under `//apps/cli/...`, `//tools/delivery/...` and `//tests/acceptance/...`. Cargo fmt, Clippy, TypeScript, acceptance Prettier and ESLint passed.
-- The verifier used the five Bazel JUnit files, Playwright JUnit and ESLint SARIF 2.1.0 produced with the temporary Microsoft ESLint formatter 3.1.0. `dev verify spec 001 --json` exited 1. Structure, trace, integrity, anti-cheat (zero hits and no new suppressions found), acceptance and unit passed. RED was waived by ADR 0009 and mutation was out of scope. Static analysis reported the three policy errors. Role separation on the incoming commit reported the previous stale verdict naming `3ba9374`, which this report supersedes.
+- Clean remote clone with the unpublished implementation fetched locally and checked out detached on 2026-12-14, macOS arm64, rustc 1.100.1, Node 26.15.0, pnpm 10.33.4, Playwright 1.65.2 and Bazel 9.3.3. Merge base `a16b28666bb5dd6c811f56ce0e1c92fc832c8e59` was an ancestor of the verified commit. Local runs have no GitHub run ID.
+- `cargo test --locked --offline -p aperture-cli -p aperture-delivery --features development` passed 235 tests. Bazel with `--config=ci --config=lint` passed all five test targets under `//apps/cli/...`, `//tools/delivery/...` and `//tests/acceptance/...`. Cargo fmt, Clippy, TypeScript, acceptance Prettier and ESLint passed.
+- The verifier used the five Bazel JUnit files, Playwright JUnit, Clippy SARIF and ESLint SARIF 2.1.0 produced with the temporary Microsoft ESLint formatter 3.1.0. `dev verify spec 001 --json` exited 1. Structure, integrity, anti-cheat (zero hits and no new suppressions found) and unit passed. Scenario trace failed with seven missing tests. Acceptance reported 33 of 40. RED was waived by ADR 0009 and mutation was out of scope. Static analysis reported the same three errors as the standalone dependency check. Role separation on the incoming commit reported the previous stale verdict naming `d9a6461`, which this report supersedes.
 - Spec supplied on main. Bootstrap tests and implementation share the implementer role under ADR 0009. Implementation trailers identify Cursor with Claude Opus 5.5 and OpenCode with Gemini 4 Neon. This independent verifier used Codex with GPT-6, session `01a27547-e668-7ec3-8032-651f1cb0c8d6`.
