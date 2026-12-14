@@ -39,6 +39,16 @@ struct Compiled<'a> {
     unless: Option<Regex>,
 }
 
+impl Compiled<'_> {
+    fn matches(&self, text: &str) -> bool {
+        self.pattern.is_match(text)
+            && !self
+                .unless
+                .as_ref()
+                .is_some_and(|unless| unless.is_match(text))
+    }
+}
+
 pub fn run(repo: &Repo, base: &str) -> Result<Vec<Hit>> {
     let rules = ReviewRules::load(&repo.tooling)?;
     let lines = git::diff_lines(&repo.root, base)?;
@@ -89,7 +99,7 @@ fn scan_with_repairs(
         rules.iter().any(|other| {
             other.rule.lines == LineKind::Added
                 && other.rule.applies_to != Scope::Product
-                && other.pattern.is_match(&line.text)
+                && other.matches(&line.text)
         })
     };
     let vacuous = |line: &DiffLine| is_test(line) && (self_comparison(&line.text) || flagged(line));
@@ -111,13 +121,7 @@ fn scan_with_repairs(
             Scope::Test => tests.matches(&line.path),
             Scope::Product => !tests.matches(&line.path),
         };
-        let matches = |line: &DiffLine| {
-            compiled.pattern.is_match(&line.text)
-                && !compiled
-                    .unless
-                    .as_ref()
-                    .is_some_and(|unless| unless.is_match(&line.text))
-        };
+        let matches = |line: &DiffLine| compiled.matches(&line.text);
         match rule.lines {
             LineKind::Added => {
                 for line in relevant
@@ -384,7 +388,31 @@ fn self_equality(expression: &str) -> bool {
 }
 
 fn normalized(expression: &str) -> String {
-    expression.chars().filter(|c| !c.is_whitespace()).collect()
+    let mut out = String::with_capacity(expression.len());
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for c in expression.chars() {
+        if let Some(q) = quote {
+            out.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' | '`' => {
+                quote = Some(c);
+                out.push(c);
+            }
+            _ if c.is_whitespace() => {}
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -663,6 +691,32 @@ mod tests {
         ] {
             assert!(!self_comparison(text), "{text}");
         }
+    }
+
+    #[test]
+    fn self_comparison_preserves_whitespace_inside_literals() {
+        for text in [
+            r#"assert_eq!(normalize("a b"), normalize("ab"));"#,
+            r#"expect(normalize('a b')).toBe(normalize('ab'));"#,
+            r#"expect(normalize(`a b`)).toBe(normalize(`ab`));"#,
+            r#"assert_eq!(normalize("a \" b"), normalize("a \"b"));"#,
+        ] {
+            assert!(!self_comparison(text), "{text}");
+        }
+        assert!(self_comparison(
+            r#"assert_eq!(normalize( "a b" ), normalize("a b"));"#
+        ));
+    }
+
+    #[test]
+    fn a_reasoned_suppression_does_not_hide_a_self_comparison() {
+        let text = concat!(
+            "expect(x).toBe(x); // eslint-",
+            "disable-next-line no-console -- the CLI prints to stdout"
+        );
+        let hits = scan(&config(), &[line("tests/a.spec.ts", 3, text, true)]).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].rule, SELF_COMPARISON);
     }
 
     #[test]

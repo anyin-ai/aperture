@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::error::{Error, Result};
-use crate::repo::SpecDir;
+use crate::spec_dir::{SPECS, SpecDir};
 
 const REPO_ENV_VARS: [&str; 6] = [
     "GIT_DIR",
@@ -96,7 +96,7 @@ pub fn base_locked_specs(root: &Path, base: &str) -> Result<Vec<String>> {
             && let Some(folder) = parts.next()
             && parts.next() == Some("acceptance.lock")
             && parts.next().is_none()
-            && crate::repo::SpecDir::parse(folder).is_some()
+            && SpecDir::parse(folder).is_some()
             && !specs.iter().any(|existing| existing == folder)
         {
             specs.push(folder.to_owned());
@@ -138,20 +138,12 @@ pub fn tree_paths(root: &Path, rev: &str) -> Result<Vec<String>> {
 pub fn specs_at(root: &Path, rev: &str) -> Result<Vec<SpecDir>> {
     let output = run(
         root,
-        &[
-            "ls-tree",
-            "-r",
-            "--name-only",
-            "-z",
-            rev,
-            "--",
-            crate::repo::SPECS,
-        ],
+        &["ls-tree", "-r", "--name-only", "-z", rev, "--", SPECS],
     )?;
     let mut specs: BTreeSet<SpecDir> = BTreeSet::new();
     for path in nul_paths(&output) {
         let mut parts = path.split('/');
-        if parts.next() == Some(crate::repo::SPECS)
+        if parts.next() == Some(SPECS)
             && let Some(folder) = parts.next()
             && parts.next().is_some()
             && let Some(dir) = SpecDir::parse(folder)
@@ -422,6 +414,8 @@ pub fn diff_lines_between(root: &Path, from: &str, to: &str) -> Result<Vec<DiffL
                 "diff",
                 "--no-color",
                 "--no-ext-diff",
+                "--no-textconv",
+                "--text",
                 "--no-renames",
                 "-U0",
                 from,
@@ -891,5 +885,41 @@ mod tests {
         assert!(!snapshot_path.exists());
         let list = run(root, &["worktree", "list", "--porcelain"]).unwrap();
         assert_eq!(list.matches("worktree ").count(), 1, "{list}");
+    }
+
+    #[test]
+    fn diff_lines_forces_text_when_gitattributes_disables_diff() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git_in(root, &["init", "--quiet", "--initial-branch=main"]);
+        write_file(root, "src/lib.rs", "pub fn ok() -> bool { true }\n");
+        git_in(root, &["add", "--all"]);
+        git_in(root, &["commit", "--quiet", "-m", "base"]);
+        let base = git_in(root, &["rev-parse", "HEAD"]);
+
+        write_file(root, ".gitattributes", "*.rs -diff\n");
+        write_file(root, "src/lib.rs", "pub fn ok() -> bool { cfg!(test) }\n");
+        git_in(root, &["add", "--all"]);
+        git_in(root, &["commit", "--quiet", "-m", "disable rs diff"]);
+
+        let lines = diff_lines(root, &base).unwrap();
+        assert!(
+            lines.iter().any(|line| {
+                line.path == "src/lib.rs"
+                    && !line.added
+                    && line.line == 1
+                    && line.text == "pub fn ok() -> bool { true }"
+            }),
+            "missing removed line in {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| {
+                line.path == "src/lib.rs"
+                    && line.added
+                    && line.line == 1
+                    && line.text == "pub fn ok() -> bool { cfg!(test) }"
+            }),
+            "missing added line in {lines:?}"
+        );
     }
 }

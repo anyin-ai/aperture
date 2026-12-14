@@ -833,6 +833,7 @@ struct ProofCompose {
     project: String,
     edge_port: u16,
     compose_file: Option<PathBuf>,
+    env_file: Option<PathBuf>,
     cleanup_on_drop: bool,
 }
 
@@ -841,10 +842,12 @@ impl ProofCompose {
         let compose_file = product_cwd
             .map(|cwd| cwd.join("deploy/compose/compose.yaml"))
             .filter(|path| path.is_file());
+        let env_file = product_cwd.map(|cwd| cwd.join("deploy/config/.env"));
         Ok(Self {
             project: unique_compose_project(),
             edge_port: allocate_edge_port()?,
             compose_file,
+            env_file,
             cleanup_on_drop,
         })
     }
@@ -875,9 +878,9 @@ impl ProofCompose {
         false
     }
 
-    fn cleanup_with(&self, docker: &Path) {
+    fn cleanup_with(&self, docker: &Path) -> Result<()> {
         if !self.project.starts_with("aperture-red-") || !self.has_labeled_resources(docker) {
-            return;
+            return Ok(());
         }
         let mut down = Command::new(docker);
         down.arg("compose");
@@ -885,22 +888,44 @@ impl ProofCompose {
             && compose_file.is_file()
         {
             down.arg("-f").arg(compose_file);
+            if let Some(env_file) = &self.env_file
+                && env_file.is_file()
+            {
+                down.arg("--env-file").arg(env_file);
+            }
         }
         down.args(["-p", &self.project, "down", "--volumes", "--remove-orphans"])
             .env("COMPOSE_PROJECT_NAME", &self.project)
             .env("APERTURE_EDGE_PORT", self.edge_port.to_string());
-        let _ = down.status();
+        let status = down.status().map_err(|error| {
+            Error::new(format!(
+                "cannot tear down RED proof Compose project {}: {error}",
+                self.project
+            ))
+        })?;
+        if !status.success() {
+            return Err(Error::new(format!(
+                "failed to tear down RED proof Compose project {} ({status})",
+                self.project
+            )));
+        }
+        Ok(())
     }
 
-    fn cleanup(&self) {
-        self.cleanup_with(Path::new("docker"));
+    fn cleanup(&self) -> Result<()> {
+        self.cleanup_with(Path::new("docker"))
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        self.cleanup_on_drop = false;
+        self.cleanup()
     }
 }
 
 impl Drop for ProofCompose {
     fn drop(&mut self) {
         if self.cleanup_on_drop {
-            self.cleanup();
+            let _ = self.cleanup();
         }
     }
 }
@@ -913,7 +938,7 @@ fn run_with_cwd(
 ) -> Result<Value> {
     let acceptance = repo.path(repo::ACCEPTANCE);
     let cli = lock::playwright_cli(&acceptance)?;
-    let proof_compose = ProofCompose::new(product_cwd, true)?;
+    let mut proof_compose = ProofCompose::new(product_cwd, true)?;
     let pid = std::process::id();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -955,6 +980,7 @@ fn run_with_cwd(
     let report: Value = serde_json::from_str(&text)
         .map_err(|error| Error::new(format!("bad test runner report: {error}")))?;
     validate_run_status(&report)?;
+    proof_compose.finish()?;
     Ok(report)
 }
 
@@ -2643,6 +2669,12 @@ mod tests {
                 line: 2,
                 tags: vec!["@AC-2".into()],
             },
+            acceptance::TestCase {
+                file: "tests/acceptance/001-good/ac-3.spec.ts".into(),
+                title: "@AC-3 greeting ${}".into(),
+                line: 4,
+                tags: vec!["@AC-3".into()],
+            },
         ];
         let outcomes = vec![
             Outcome {
@@ -2669,6 +2701,14 @@ mod tests {
                 file_sha256_end: None,
                 verdict: Verdict::Red,
             },
+            Outcome {
+                file: "tests/acceptance/001-good/ac-3.spec.ts".into(),
+                title: "@AC-3 greeting Ada".into(),
+                line: Some(4),
+                file_sha256_begin: None,
+                file_sha256_end: None,
+                verdict: Verdict::Red,
+            },
         ];
         assert!(cross_check_outcomes(&cases, &outcomes).is_empty());
 
@@ -2682,6 +2722,7 @@ mod tests {
                 verdict: Verdict::Red,
             },
             outcomes[2].clone(),
+            outcomes[3].clone(),
         ];
         let aliased_findings = cross_check_outcomes(&cases, &aliased);
         assert_eq!(aliased_findings.len(), 2, "{aliased_findings:?}");
@@ -3327,7 +3368,9 @@ mod tests {
             Some(first.edge_port.to_string().as_str())
         );
 
-        first.cleanup_with(Path::new("/nonexistent/aperture-missing-docker"));
+        first
+            .cleanup_with(Path::new("/nonexistent/aperture-missing-docker"))
+            .unwrap();
     }
 
     #[cfg(unix)]
@@ -3352,7 +3395,7 @@ mod tests {
 
         let (net_docker, net_log) =
             make_fake_docker("net", "if [ \"$1\" = \"network\" ]; then echo net-1; fi");
-        generated.cleanup_with(&net_docker);
+        generated.cleanup_with(&net_docker).unwrap();
         let net_calls = std::fs::read_to_string(&net_log).unwrap();
         assert!(
             net_calls.contains(&format!(
@@ -3364,7 +3407,7 @@ mod tests {
 
         let (vol_docker, vol_log) =
             make_fake_docker("vol", "if [ \"$1\" = \"volume\" ]; then echo vol-1; fi");
-        generated.cleanup_with(&vol_docker);
+        generated.cleanup_with(&vol_docker).unwrap();
         let vol_calls = std::fs::read_to_string(&vol_log).unwrap();
         assert!(
             vol_calls.contains(&format!(
@@ -3375,7 +3418,7 @@ mod tests {
         );
 
         let (empty_docker, empty_log) = make_fake_docker("empty", ":");
-        generated.cleanup_with(&empty_docker);
+        generated.cleanup_with(&empty_docker).unwrap();
         let empty_calls = std::fs::read_to_string(&empty_log).unwrap();
         assert!(!empty_calls.contains("compose "), "{empty_calls}");
 
@@ -3383,11 +3426,44 @@ mod tests {
             project: "aperture".to_owned(),
             edge_port: generated.edge_port,
             compose_file: None,
+            env_file: None,
             cleanup_on_drop: false,
         };
         let (guard_docker, guard_log) = make_fake_docker("guard", "echo unexpected");
-        existing.cleanup_with(&guard_docker);
+        existing.cleanup_with(&guard_docker).unwrap();
         assert!(!guard_log.exists());
+
+        let worktree = dir.path().join("product");
+        let compose_file = worktree.join("deploy/compose/compose.yaml");
+        let env_file = worktree.join("deploy/config/.env");
+        std::fs::create_dir_all(compose_file.parent().unwrap()).unwrap();
+        std::fs::write(&compose_file, "services: {}\n").unwrap();
+        let with_env = ProofCompose::new(Some(&worktree), false).unwrap();
+        std::fs::create_dir_all(env_file.parent().unwrap()).unwrap();
+        let secret = "super-secret-postgres-password";
+        std::fs::write(&env_file, format!("POSTGRES_PASSWORD={secret}\n")).unwrap();
+
+        let (env_docker, env_log) =
+            make_fake_docker("env", "if [ \"$1\" = \"ps\" ]; then echo ctr-1; fi");
+        with_env.cleanup_with(&env_docker).unwrap();
+        let env_calls = std::fs::read_to_string(&env_log).unwrap();
+        assert!(
+            env_calls.contains(&format!(
+                "compose -f {} --env-file {} -p {} down --volumes --remove-orphans",
+                compose_file.display(),
+                env_file.display(),
+                with_env.project
+            )),
+            "{env_calls}"
+        );
+
+        let (fail_docker, _) = make_fake_docker(
+            "fail",
+            "if [ \"$1\" = \"ps\" ]; then echo ctr-1; elif [ \"$1\" = \"compose\" ]; then exit 1; fi",
+        );
+        let err = with_env.cleanup_with(&fail_docker).unwrap_err().to_string();
+        assert!(err.contains(&with_env.project), "{err}");
+        assert!(!err.contains(secret), "{err}");
     }
 
     #[test]

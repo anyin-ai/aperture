@@ -5,6 +5,7 @@ use glob::{MatchOptions, Pattern};
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
+use crate::repo::SpecDir;
 
 pub const ROLES: &str = "quality/roles.yaml";
 pub const REVIEW_RULES: &str = "quality/review-rules.yaml";
@@ -80,6 +81,11 @@ impl Roles {
     }
 
     pub fn may_write(&self, role: &Role, spec: &str, path: &str) -> Result<bool> {
+        if !is_safe_spec_pattern(spec) {
+            return Err(Error::new(format!(
+                "unsafe spec name {spec:?} for path rule interpolation"
+            )));
+        }
         let expand = |patterns: &[String]| -> Vec<String> {
             patterns
                 .iter()
@@ -111,6 +117,13 @@ impl Roles {
         }
         Ok(None)
     }
+}
+
+fn is_safe_spec_pattern(spec: &str) -> bool {
+    spec == "*"
+        || SpecDir::parse(spec).is_some_and(|dir| dir.has_valid_slug())
+        || (spec.len() == 3 && spec.bytes().all(|byte| byte.is_ascii_digit()))
+        || SpecDir::is_valid_slug(spec)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -313,5 +326,42 @@ model_families:
         assert!(globs.matches("specs/001-good/acceptance.lock"));
         assert!(!globs.matches("specs/a/b/acceptance.lock"));
         assert!(globs.matches(".github/workflows/ci.yml"));
+    }
+
+    #[test]
+    fn unsafe_spec_names_are_rejected_before_glob_interpolation() {
+        let roles = roles();
+        let author = roles.role("test-author").unwrap();
+        for bad in [
+            "002-*",
+            "**",
+            "002-?",
+            "002-[a-z]",
+            "../002-other",
+            "002-a/b",
+            "",
+        ] {
+            assert!(
+                roles
+                    .may_write(author, bad, "tests/acceptance/002-other/a.spec.ts")
+                    .is_err(),
+                "{bad:?}"
+            );
+        }
+        assert!(
+            roles
+                .may_write(author, "*", "tests/acceptance/002-other/a.spec.ts")
+                .unwrap()
+        );
+        assert!(
+            !roles
+                .may_write(author, "001", "tests/acceptance/002-other/a.spec.ts")
+                .unwrap()
+        );
+        assert!(
+            !roles
+                .may_write(author, "good", "tests/acceptance/002-other/a.spec.ts")
+                .unwrap()
+        );
     }
 }

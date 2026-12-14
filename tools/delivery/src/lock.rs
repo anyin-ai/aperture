@@ -1,11 +1,10 @@
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
+pub use crate::digest::{hex, sha256, sha256_bytes};
 use crate::error::{Error, Result};
 use crate::repo::{self, Repo, SpecDir};
 
@@ -102,24 +101,6 @@ impl Lock {
         }
         Ok(())
     }
-}
-
-pub fn sha256_bytes(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
-
-pub fn sha256(path: &Path) -> Result<String> {
-    let bytes = std::fs::read(path).map_err(|error| Error::io(path, &error))?;
-    Ok(sha256_bytes(&bytes))
-}
-
-pub fn hex(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
-            let _ = write!(out, "{byte:02x}");
-            out
-        })
 }
 
 pub fn harness(repo: &Repo) -> Result<BTreeMap<String, String>> {

@@ -549,12 +549,13 @@ pub fn spec(repo: &Repo, spec: &SpecDir, options: &Options) -> Result<Scorecard>
             .measured(status, format!("{} findings", evidence.len()), "0 findings")
             .with_evidence(evidence)
     };
+    let quoted_name = shell_quote(name);
     let mut entries = vec![
         counted(
             SPEC_CHECK,
             Route::Spec,
             format!(
-                "aperture dev spec check {name} --only {} --only {}",
+                "aperture dev spec check {quoted_name} --only {} --only {}",
                 check::STRUCTURE,
                 check::GLOSSARY
             ),
@@ -563,13 +564,19 @@ pub fn spec(repo: &Repo, spec: &SpecDir, options: &Options) -> Result<Scorecard>
         counted(
             check::TRACE,
             Route::Test,
-            format!("aperture dev spec check {name} --only {}", check::TRACE),
+            format!(
+                "aperture dev spec check {quoted_name} --only {}",
+                check::TRACE
+            ),
             findings(&[check::TRACE]),
         ),
         counted(
             check::INTEGRITY,
             Route::Test,
-            format!("aperture dev spec check {name} --only {}", check::INTEGRITY),
+            format!(
+                "aperture dev spec check {quoted_name} --only {}",
+                check::INTEGRITY
+            ),
             findings(&[check::INTEGRITY]),
         ),
     ];
@@ -635,7 +642,7 @@ fn red_proof(
     let rerun = |target: &str| {
         format!(
             "aperture dev spec lock {} --check --base {}",
-            spec.name,
+            shell_quote(&spec.name),
             shell_quote(target)
         )
     };
@@ -1064,13 +1071,43 @@ fn replacement_targets_from(spec: &SpecDir, others: &[(SpecDoc, Option<Lock>)]) 
     targets.into_iter().collect()
 }
 
+fn validate_delivered_lock(repo: &Repo, lock: Lock) -> Result<Option<Lock>> {
+    for retired in &lock.retires {
+        let Some((target_ref, tag)) = retired.scenario.rsplit_once(' ') else {
+            return Ok(None);
+        };
+        let Ok(target) = repo.resolve(target_ref) else {
+            return Ok(None);
+        };
+        if !check::Checker::retired_matches_target(repo, retired, &target, tag)? {
+            return Ok(None);
+        }
+        if let Some(rep_file) = retired.replacement.as_deref() {
+            if rep_file.split('/').any(|part| part == "..") {
+                return Ok(None);
+            }
+            let Some(locked_test) = lock.tests.iter().find(|test| test.file == rep_file) else {
+                return Ok(None);
+            };
+            let rep_path = repo.path(rep_file);
+            if !rep_path.is_file() || crate::lock::sha256(&rep_path)? != locked_test.sha256 {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(lock))
+}
+
 fn delivered_others(repo: &Repo, spec: &SpecDir) -> Result<Vec<(SpecDoc, Option<Lock>)>> {
     let mut others = Vec::new();
     for other in repo.specs()? {
         if other == *spec || repo.state(&other) != State::Delivered {
             continue;
         }
-        let lock = Lock::load(repo, &other)?;
+        let lock = match Lock::load(repo, &other)? {
+            Some(lock) => validate_delivered_lock(repo, lock)?,
+            None => None,
+        };
         let other_doc = SpecDoc::load(repo, &other)?;
         others.push((other_doc, lock));
     }
@@ -1115,12 +1152,12 @@ fn format_acceptance_rerun(
             .iter()
             .map(|target| shell_quote(&escape_playwright_regex(target))),
     );
+    let spec_arg = shell_quote(&spec.name);
     let base_arg = shell_quote(base);
     let reports_arg = shell_quote(&reports.to_string_lossy());
     format!(
-        "reports={reports_arg} && case \"$reports\" in /*) ;; *) reports=\"$PWD/$reports\" ;; esac && tmp=${{TMPDIR:-/tmp}} && run=$(mktemp -d \"${{tmp%/}}/aperture-rerun-{name}.XXXXXX\") && mkdir -p \"$run/acceptance\" && for d in unit sarif mutation; do if [ -d \"$reports/$d\" ]; then ln -s \"$reports/$d\" \"$run/$d\"; fi; done && (PLAYWRIGHT_JUNIT_OUTPUT_FILE=\"$run/acceptance/junit.xml\" pnpm --dir {acceptance} exec playwright test {targets} --reporter=junit; rc=$?; if [ -s \"$run/acceptance/junit.xml\" ]; then aperture dev verify spec {name} --base {base_arg} --json --reports \"$run\"; vrc=$?; if [ \"$rc\" -ne 0 ]; then exit \"$rc\"; fi; exit \"$vrc\"; else if [ \"$rc\" -ne 0 ]; then exit \"$rc\"; fi; exit 1; fi)",
+        "reports={reports_arg} && case \"$reports\" in /*) ;; *) reports=\"$PWD/$reports\" ;; esac && tmp=${{TMPDIR:-/tmp}} && run=$(mktemp -d \"${{tmp%/}}/aperture-rerun.XXXXXX\") && mkdir -p \"$run/acceptance\" && for d in unit sarif mutation; do if [ -d \"$reports/$d\" ]; then ln -s \"$reports/$d\" \"$run/$d\"; fi; done && (PLAYWRIGHT_JUNIT_OUTPUT_FILE=\"$run/acceptance/junit.xml\" pnpm --dir {acceptance} exec playwright test {targets} --reporter=junit; rc=$?; if [ -s \"$run/acceptance/junit.xml\" ]; then aperture dev verify spec {spec_arg} --base {base_arg} --json --reports \"$run\"; vrc=$?; if [ \"$rc\" -ne 0 ]; then exit \"$rc\"; fi; exit \"$vrc\"; else if [ \"$rc\" -ne 0 ]; then exit \"$rc\"; fi; exit 1; fi)",
         acceptance = repo::ACCEPTANCE,
-        name = spec.name,
         targets = args.join(" ")
     )
 }
@@ -1149,15 +1186,23 @@ fn acceptance_tests(
             threshold,
         ));
     }
-    let Some(cases) = junit_cases(&dir)? else {
-        return Ok(entry.measured(
-            missing(state),
-            missing_metric(
-                state,
-                &format!("no JUnit XML under {}", relative(repo, &dir)),
-            ),
-            threshold,
-        ));
+    let cases = match junit_cases(&dir) {
+        Ok(Some(cases)) => cases,
+        Ok(None) => {
+            return Ok(entry.measured(
+                missing(state),
+                missing_metric(
+                    state,
+                    &format!("no JUnit XML under {}", relative(repo, &dir)),
+                ),
+                threshold,
+            ));
+        }
+        Err(error) => {
+            return Ok(entry
+                .measured(Status::Fail, "unreadable acceptance JUnit XML", threshold)
+                .with_evidence(vec![error.to_string()]));
+        }
     };
     let tests = acceptance::cases(repo, spec)?;
     let retired = retirements(repo, spec, &cases)?;
@@ -1396,12 +1441,20 @@ fn unit(reports: &Path, state: State) -> Result<Entry> {
             .to_owned(),
     );
     let threshold = "every unit and integration test passes";
-    let Some(cases) = junit_cases(&reports.join("unit"))? else {
-        return Ok(entry.measured(
-            missing(state),
-            missing_metric(state, "no JUnit XML under reports/unit"),
-            threshold,
-        ));
+    let cases = match junit_cases(&reports.join("unit")) {
+        Ok(Some(cases)) => cases,
+        Ok(None) => {
+            return Ok(entry.measured(
+                missing(state),
+                missing_metric(state, "no JUnit XML under reports/unit"),
+                threshold,
+            ));
+        }
+        Err(error) => {
+            return Ok(entry
+                .measured(Status::Fail, "unreadable unit JUnit XML", threshold)
+                .with_evidence(vec![error.to_string()]));
+        }
     };
     let mut passed = 0usize;
     let mut skipped = 0usize;
@@ -1463,7 +1516,14 @@ fn static_analysis(
         .map(Problem::evidence)
         .collect();
     let mut warnings = dependencies.len() - errors.len();
-    let files = reports::find(&reports.join("sarif"), &["sarif", "json"])?;
+    let files = match reports::find(&reports.join("sarif"), &["sarif", "json"]) {
+        Ok(files) => files,
+        Err(error) => {
+            return Ok(entry
+                .measured(Status::Fail, "unreadable SARIF report", threshold)
+                .with_evidence(vec![error.to_string()]));
+        }
+    };
     if files.is_empty() {
         let status = if errors.len() as u64 > max_errors {
             Status::Fail
@@ -1485,7 +1545,15 @@ fn static_analysis(
             .with_evidence(errors));
     }
     for file in &files {
-        for result in reports::sarif(file)? {
+        let results = match reports::sarif(file) {
+            Ok(results) => results,
+            Err(error) => {
+                return Ok(entry
+                    .measured(Status::Fail, "unreadable SARIF report", threshold)
+                    .with_evidence(vec![error.to_string()]));
+            }
+        };
+        for result in results {
             match result.level.as_str() {
                 "error" => errors.push(format!(
                     "{}: {}: {}",
@@ -1522,7 +1590,8 @@ fn mutation(
         MUTATION,
         Route::Impl,
         format!(
-            "aperture dev verify spec {name} --json, after the mutation tool writes mutation-testing JSON for the changed lines to reports/mutation/"
+            "aperture dev verify spec {} --json, after the mutation tool writes mutation-testing JSON for the changed lines to reports/mutation/",
+            shell_quote(name)
         ),
     );
     let Some(limits) = tier.and_then(|tier| thresholds.tier(tier)) else {
@@ -1550,7 +1619,14 @@ fn mutation(
                 "no changed file matches mutation_scope in quality/thresholds.yaml".to_owned(),
             ]));
     }
-    let files = reports::find(&reports.join("mutation"), &["json"])?;
+    let files = match reports::find(&reports.join("mutation"), &["json"]) {
+        Ok(files) => files,
+        Err(error) => {
+            return Ok(entry
+                .measured(Status::Fail, "unreadable mutation report", threshold)
+                .with_evidence(vec![error.to_string()]));
+        }
+    };
     if files.is_empty() {
         return Ok(entry.measured(
             missing(state),
@@ -1562,7 +1638,14 @@ fn mutation(
     let mut survivors = Vec::new();
     let mut outside = 0usize;
     for file in &files {
-        let report = reports::mutation(file)?;
+        let report = match reports::mutation(file) {
+            Ok(report) => report,
+            Err(error) => {
+                return Ok(entry
+                    .measured(Status::Fail, "unreadable mutation report", threshold)
+                    .with_evidence(vec![error.to_string()]));
+            }
+        };
         for (path, mutants) in report.files.iter().filter(|(path, _)| scope.matches(path)) {
             for mutant in &mutants.mutants {
                 if !on_changed_line(changed, path, mutant.location.start.line) {
@@ -2144,7 +2227,7 @@ mod tests {
         assert!(!rerun.contains("$reports/reruns"), "{rerun}");
         assert!(
             rerun.contains(
-                "reports='reports' && case \"$reports\" in /*) ;; *) reports=\"$PWD/$reports\" ;; esac && tmp=${TMPDIR:-/tmp} && run=$(mktemp -d \"${tmp%/}/aperture-rerun-001-good.XXXXXX\")"
+                "reports='reports' && case \"$reports\" in /*) ;; *) reports=\"$PWD/$reports\" ;; esac && tmp=${TMPDIR:-/tmp} && run=$(mktemp -d \"${tmp%/}/aperture-rerun.XXXXXX\")"
             ),
             "{rerun}"
         );
@@ -2186,7 +2269,7 @@ mod tests {
             "{rerun}"
         );
         assert!(
-            rerun.contains("aperture dev verify spec 001-good --base 'release/it'\\''s-1' --json --reports \"$run\""),
+            rerun.contains("aperture dev verify spec '001-good' --base 'release/it'\\''s-1' --json --reports \"$run\""),
             "{rerun}"
         );
     }
@@ -2615,7 +2698,7 @@ mod tests {
             "{rerun}"
         );
         assert!(
-            rerun.contains("rc=$?; if [ -s \"$run/acceptance/junit.xml\" ]; then aperture dev verify spec 001-good --base 'abc123' --json --reports \"$run\"; vrc=$?; if [ \"$rc\" -ne 0 ]; then exit \"$rc\"; fi; exit \"$vrc\"; else if [ \"$rc\" -ne 0 ]; then exit \"$rc\"; fi; exit 1; fi"),
+            rerun.contains("rc=$?; if [ -s \"$run/acceptance/junit.xml\" ]; then aperture dev verify spec '001-good' --base 'abc123' --json --reports \"$run\"; vrc=$?; if [ \"$rc\" -ne 0 ]; then exit \"$rc\"; fi; exit \"$vrc\"; else if [ \"$rc\" -ne 0 ]; then exit \"$rc\"; fi; exit 1; fi"),
             "{rerun}"
         );
     }
@@ -3126,7 +3209,9 @@ mod tests {
         assert!(rerun.contains("reports='fixtures/evidence'"), "{rerun}");
         assert!(!rerun.contains("$reports/reruns"), "{rerun}");
         assert!(
-            rerun.contains("tmp=${TMPDIR:-/tmp} && run=$(mktemp -d \"${tmp%/}/aperture-rerun-001-good.XXXXXX\")"),
+            rerun.contains(
+                "tmp=${TMPDIR:-/tmp} && run=$(mktemp -d \"${tmp%/}/aperture-rerun.XXXXXX\")"
+            ),
             "{rerun}"
         );
         assert!(
@@ -3135,9 +3220,280 @@ mod tests {
         );
         assert!(
             rerun.contains(
-                "aperture dev verify spec 001-good --base 'deadbeef' --json --reports \"$run\""
+                "aperture dev verify spec '001-good' --base 'deadbeef' --json --reports \"$run\""
             ),
             "{rerun}"
+        );
+    }
+
+    #[test]
+    fn delivered_lock_validation_rejects_tampered_retired_and_replacement_digests() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("specs/001-good")).unwrap();
+        std::fs::create_dir_all(root.join("specs/011-superseder")).unwrap();
+        std::fs::create_dir_all(root.join("tests/acceptance/001-good")).unwrap();
+        std::fs::create_dir_all(root.join("tests/acceptance/011-superseder")).unwrap();
+
+        let good_test = root.join("tests/acceptance/001-good/ac-1.spec.ts");
+        let rep_test = root.join("tests/acceptance/011-superseder/ac-1-rep.spec.ts");
+        std::fs::write(&good_test, "test('@AC-1', () => {});\n").unwrap();
+        std::fs::write(&rep_test, "test('@AC-1', () => {});\n").unwrap();
+        let good_sha = crate::lock::sha256(&good_test).unwrap();
+        let rep_sha = crate::lock::sha256(&rep_test).unwrap();
+
+        let good_lock = Lock {
+            version: 1,
+            spec: "001-good".into(),
+            base: "a".repeat(40),
+            runner: "@playwright/test 1.65.2".into(),
+            harness: BTreeMap::new(),
+            tests: vec![crate::lock::LockedTest {
+                file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
+                scenario: "@AC-1".into(),
+                sha256: good_sha.clone(),
+            }],
+            retires: Vec::new(),
+            support: BTreeMap::new(),
+        };
+        std::fs::write(
+            root.join("specs/001-good/acceptance.lock"),
+            serde_json::to_string_pretty(&good_lock).unwrap(),
+        )
+        .unwrap();
+
+        let repo = Repo::new(root.to_path_buf(), None);
+        let good = SpecDir::parse("001-good").unwrap();
+        let make_sup_doc = || {
+            SpecDoc::from_parts(
+                SpecDir::parse("011-superseder").unwrap(),
+                "# 011\n\n## Supersedes\n\n- `good @AC-1`. Replaced by `@AC-1`.\n".into(),
+                None,
+                crate::scenarios::Parsed {
+                    scenarios: vec![crate::scenarios::Scenario {
+                        title: "Replacement".into(),
+                        line: 10,
+                        tags: vec!["@AC-1".into()],
+                        outline: false,
+                        examples: 0,
+                        steps: vec![],
+                    }],
+                    errors: vec![],
+                },
+            )
+        };
+        let valid_lock = Lock {
+            version: 1,
+            spec: "011-superseder".into(),
+            base: "a".repeat(40),
+            runner: "@playwright/test 1.65.2".into(),
+            harness: BTreeMap::new(),
+            tests: vec![crate::lock::LockedTest {
+                file: "tests/acceptance/011-superseder/ac-1-rep.spec.ts".into(),
+                scenario: "@AC-1".into(),
+                sha256: rep_sha,
+            }],
+            retires: vec![crate::lock::Retired {
+                scenario: "good @AC-1".into(),
+                file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
+                sha256: good_sha,
+                replacement: Some("tests/acceptance/011-superseder/ac-1-rep.spec.ts".into()),
+            }],
+            support: BTreeMap::new(),
+        };
+
+        let passing_rep = [reports::JunitCase {
+            classname: "011-superseder/ac-1-rep.spec.ts".into(),
+            name: "@AC-1".into(),
+            result: CaseResult::Passed,
+        }];
+
+        let valid = validate_delivered_lock(&repo, valid_lock.clone()).unwrap();
+        assert!(valid.is_some());
+        let valid_others = vec![(make_sup_doc(), valid)];
+        assert_eq!(
+            replacement_targets_from(&good, &valid_others),
+            ["011-superseder/ac-1-rep.spec.ts"]
+        );
+        let valid_retired = retirements_from(&good, &valid_others, &passing_rep);
+        assert_eq!(valid_retired.len(), 1);
+        assert!(valid_retired[0].replaced());
+
+        let mut bad_retired_sha = valid_lock.clone();
+        bad_retired_sha.retires[0].sha256 = "0".repeat(64);
+        let rejected = validate_delivered_lock(&repo, bad_retired_sha).unwrap();
+        assert!(rejected.is_none());
+        let rejected_others = vec![(make_sup_doc(), rejected)];
+        assert!(replacement_targets_from(&good, &rejected_others).is_empty());
+        let rejected_retired = retirements_from(&good, &rejected_others, &passing_rep);
+        assert_eq!(rejected_retired.len(), 1);
+        assert!(!rejected_retired[0].replaced());
+        assert!(
+            rejected_retired[0].result.contains("011-superseder"),
+            "{:?}",
+            rejected_retired[0]
+        );
+
+        let mut bad_rep_sha = valid_lock;
+        bad_rep_sha.tests[0].sha256 = "0".repeat(64);
+        let rejected_rep = validate_delivered_lock(&repo, bad_rep_sha).unwrap();
+        assert!(rejected_rep.is_none());
+        let rejected_rep_others = vec![(make_sup_doc(), rejected_rep)];
+        assert!(replacement_targets_from(&good, &rejected_rep_others).is_empty());
+        let rejected_rep_retired = retirements_from(&good, &rejected_rep_others, &passing_rep);
+        assert_eq!(rejected_rep_retired.len(), 1);
+        assert!(!rejected_rep_retired[0].replaced());
+    }
+
+    #[test]
+    fn rerun_commands_shell_quote_spec_names_and_use_fixed_temp_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = SpecDir::parse("001-bad$(id)'x").unwrap();
+        let rerun = format_acceptance_rerun(&spec, &[], "main", Path::new("reports"));
+        assert!(
+            rerun.contains("run=$(mktemp -d \"${tmp%/}/aperture-rerun.XXXXXX\")"),
+            "{rerun}"
+        );
+        assert!(
+            rerun.contains(
+                "aperture dev verify spec '001-bad$(id)'\\''x' --base 'main' --json --reports \"$run\""
+            ),
+            "{rerun}"
+        );
+        assert!(!rerun.contains("aperture-rerun-001-bad"), "{rerun}");
+
+        let thresholds = Thresholds {
+            tiers: BTreeMap::new(),
+            mutation_scope: Vec::new(),
+            static_analysis: crate::rules::StaticAnalysis { max_errors: 0 },
+        };
+        let mut_entry = mutation(
+            dir.path(),
+            &thresholds,
+            None,
+            &spec.name,
+            State::Delivered,
+            &None,
+        )
+        .unwrap();
+        assert!(
+            mut_entry
+                .rerun
+                .contains("aperture dev verify spec '001-bad$(id)'\\''x' --json"),
+            "{}",
+            mut_entry.rerun
+        );
+    }
+
+    #[test]
+    fn malformed_reports_fail_as_impl_entries_without_claiming_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let unit_dir = root.join("unit");
+        std::fs::create_dir_all(&unit_dir).unwrap();
+        let bad_unit = unit_dir.join("broken.xml");
+        std::fs::write(&bad_unit, "<testsuite><testcase").unwrap();
+        let unit_entry = unit(root, State::Delivered).unwrap();
+        assert_eq!(unit_entry.status, Status::Fail);
+        assert_eq!(unit_entry.route, Route::Impl);
+        assert!(
+            unit_entry
+                .evidence
+                .iter()
+                .any(|line| line.contains("broken.xml")),
+            "{:?}",
+            unit_entry.evidence
+        );
+
+        let sarif_dir = root.join("sarif");
+        std::fs::create_dir_all(&sarif_dir).unwrap();
+        let bad_sarif = sarif_dir.join("broken.sarif");
+        std::fs::write(&bad_sarif, "{not json").unwrap();
+        let sarif_entry = static_analysis(root, 0, State::Delivered, &[]).unwrap();
+        assert_eq!(sarif_entry.status, Status::Fail);
+        assert_eq!(sarif_entry.route, Route::Impl);
+        assert!(
+            sarif_entry
+                .evidence
+                .iter()
+                .any(|line| line.contains("broken.sarif")),
+            "{:?}",
+            sarif_entry.evidence
+        );
+
+        let mutation_dir = root.join("mutation");
+        std::fs::create_dir_all(&mutation_dir).unwrap();
+        let bad_mutation = mutation_dir.join("broken.json");
+        std::fs::write(&bad_mutation, "{not json").unwrap();
+        let thresholds = Thresholds {
+            tiers: [(
+                "1".to_owned(),
+                crate::rules::TierThresholds {
+                    mutation: crate::rules::MutationThreshold {
+                        score: 70.0,
+                        minimum_mutants: 10,
+                    },
+                    new_flaky_acceptance_tests: 0,
+                    verifiers: 1,
+                    verifier_model_family: "any".into(),
+                    human_code_read: "always".into(),
+                },
+            )]
+            .into(),
+            mutation_scope: vec!["**/domain/**".into()],
+            static_analysis: crate::rules::StaticAnalysis { max_errors: 0 },
+        };
+        let mut_entry = mutation(
+            root,
+            &thresholds,
+            Some(1),
+            "001-good",
+            State::Delivered,
+            &None,
+        )
+        .unwrap();
+        assert_eq!(mut_entry.status, Status::Fail);
+        assert_eq!(mut_entry.route, Route::Impl);
+        assert!(mut_entry.survivors.is_empty());
+        assert!(
+            mut_entry
+                .evidence
+                .iter()
+                .any(|line| line.contains("broken.json")),
+            "{:?}",
+            mut_entry.evidence
+        );
+
+        let acceptance_dir = root.join("acceptance");
+        std::fs::create_dir_all(&acceptance_dir).unwrap();
+        std::fs::create_dir_all(root.join("specs")).unwrap();
+        let bad_acc = acceptance_dir.join("broken.xml");
+        std::fs::write(&bad_acc, "<testsuite><testcase").unwrap();
+        let repo = Repo::new(root.to_path_buf(), None);
+        let good = SpecDir::parse("001-good").unwrap();
+        let doc = SpecDoc::from_parts(
+            good.clone(),
+            "# 001\n".into(),
+            None,
+            crate::scenarios::Parsed {
+                scenarios: Vec::new(),
+                errors: Vec::new(),
+            },
+        );
+        let acc_entry =
+            acceptance_tests(&repo, &good, &doc, State::Delivered, "main", root).unwrap();
+        assert_eq!(acc_entry.status, Status::Fail);
+        assert_eq!(acc_entry.route, Route::Impl);
+        assert!(acc_entry.scenarios.is_empty());
+        assert!(acc_entry.retired.is_empty());
+        assert!(
+            acc_entry
+                .evidence
+                .iter()
+                .any(|line| line.contains("broken.xml")),
+            "{:?}",
+            acc_entry.evidence
         );
     }
 }

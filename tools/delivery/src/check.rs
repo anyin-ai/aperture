@@ -61,6 +61,16 @@ enum RetirementEdge {
     MissingLockRetirement { spec: String },
 }
 
+impl RetirementEdge {
+    fn spec(&self) -> &str {
+        match self {
+            Self::Active { spec, .. }
+            | Self::WithoutReplacement { spec }
+            | Self::MissingLockRetirement { spec } => spec,
+        }
+    }
+}
+
 type RetirementGraph = BTreeMap<ScenarioKey, Vec<RetirementEdge>>;
 
 struct RetirementLink<'a> {
@@ -315,8 +325,8 @@ impl<'a> Checker<'a> {
         Ok(findings)
     }
 
-    fn retired_matches_target(
-        &self,
+    pub(crate) fn retired_matches_target(
+        repo: &Repo,
         retired: &lock::Retired,
         target: &SpecDir,
         tag: &str,
@@ -327,18 +337,18 @@ impl<'a> Checker<'a> {
         {
             return Ok(false);
         }
-        let path = self.repo.path(&retired.file);
+        let path = repo.path(&retired.file);
         if !path.is_file() || lock::sha256(&path)? != retired.sha256 {
             return Ok(false);
         }
-        match Lock::load(self.repo, target) {
+        match Lock::load(repo, target) {
             Ok(Some(target_lock)) => Ok(target_lock.tests.iter().any(|locked_test| {
                 locked_test.file == retired.file
                     && locked_test.scenario == tag
                     && locked_test.sha256 == retired.sha256
             })),
             Ok(None) if UNLOCKED_SPECS.contains(&target.name.as_str()) => {
-                let target_cases = acceptance::cases(self.repo, target)?;
+                let target_cases = acceptance::cases(repo, target)?;
                 Ok(target_cases
                     .iter()
                     .any(|case| case.file == retired.file && case.tags.iter().any(|t| t == tag)))
@@ -393,7 +403,9 @@ impl<'a> Checker<'a> {
                                     });
                                 if self.normalise_key(&retired.scenario) == wanted
                                     && matches_replacement
-                                    && self.retired_matches_target(retired, &target, &entry.tag)?
+                                    && Self::retired_matches_target(
+                                        self.repo, retired, &target, &entry.tag,
+                                    )?
                                 {
                                     has_matching_lock_retirement = true;
                                     break;
@@ -445,6 +457,36 @@ impl<'a> Checker<'a> {
         }
         let graph = self.retirement_graph(self.repo.state(link.source_spec))?;
         let start = (link.target_spec.name.clone(), link.target_tag.to_owned());
+        if let Some(start_edges) = graph.get(&start) {
+            let competitors: Vec<&str> = start_edges
+                .iter()
+                .map(RetirementEdge::spec)
+                .filter(|spec| *spec != link.source_spec.name)
+                .collect();
+            let self_claims = start_edges
+                .iter()
+                .filter(|edge| edge.spec() == link.source_spec.name)
+                .count();
+            if !competitors.is_empty() || self_claims > 1 {
+                let mut claimers: Vec<&str> =
+                    start_edges.iter().map(RetirementEdge::spec).collect();
+                if self_claims == 0 {
+                    claimers.push(&link.source_spec.name);
+                }
+                findings.push(
+                    Finding::new(
+                        link.check,
+                        format!(
+                            "scenario {} {} is superseded by more than one spec: {}",
+                            start.0,
+                            start.1,
+                            claimers.join(", ")
+                        ),
+                    )
+                    .at(link.location),
+                );
+            }
+        }
         let first = (
             link.source_spec.name.clone(),
             link.replacement_tag.to_owned(),
@@ -452,8 +494,24 @@ impl<'a> Checker<'a> {
         let mut stack: Vec<(Vec<ScenarioKey>, ScenarioKey)> =
             vec![(vec![start, first.clone()], first)];
         let mut reported_cycle = false;
+        let mut reported_ambiguous = BTreeSet::new();
         while let Some((path, current)) = stack.pop() {
             if let Some(nexts) = graph.get(&current) {
+                if nexts.len() > 1 && reported_ambiguous.insert(current.clone()) {
+                    let claimers: Vec<&str> = nexts.iter().map(RetirementEdge::spec).collect();
+                    findings.push(
+                        Finding::new(
+                            link.check,
+                            format!(
+                                "replacement {} {} is superseded by more than one spec: {}",
+                                current.0,
+                                current.1,
+                                claimers.join(", ")
+                            ),
+                        )
+                        .at(link.location),
+                    );
+                }
                 for edge in nexts {
                     let (next_spec, next_tag) = match edge {
                         RetirementEdge::WithoutReplacement { spec: next_spec } => {
@@ -553,6 +611,24 @@ impl<'a> Checker<'a> {
 
     fn supersedes(&self, doc: &SpecDoc) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();
+        if let Some(section) = markdown::section(&doc.text, "Supersedes") {
+            let parsed_lines: BTreeSet<usize> =
+                doc.supersedes.iter().map(|entry| entry.line).collect();
+            for item in markdown::list_items(&section.body, section.body_line) {
+                if !parsed_lines.contains(&item.line) {
+                    findings.push(
+                        Finding::new(
+                            STRUCTURE,
+                            format!(
+                                "Supersedes bullet {:?} is malformed; expected \"<spec> @AC-n. ... Replaced by @AC-m.\"",
+                                item.text
+                            ),
+                        )
+                        .at(doc.location(item.line)),
+                    );
+                }
+            }
+        }
         for entry in &doc.supersedes {
             let at = doc.location(entry.line);
             let Ok(target) = self.repo.resolve(&entry.spec) else {
@@ -2196,5 +2272,178 @@ mod tests {
             RetirementEdge::Active { spec, replacement }
                 if spec == "003-c" && replacement == "@AC-1"
         ));
+    }
+
+    #[test]
+    fn competing_retirement_claims_are_rejected_at_start_and_continuation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(root.join("quality")).unwrap();
+        for name in ["001-a", "002-b", "003-c", "004-draft", "005-e"] {
+            std::fs::create_dir_all(root.join("specs").join(name)).unwrap();
+        }
+        std::fs::write(
+            root.join("docs/glossary.md"),
+            "| Word | Means |\n|---|---|\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("quality/review-rules.yaml"),
+            "spec_layout:\n  spec_headings: []\n  plan_headings: []\nscenario_tags: []\nobservable: []\nbanned_phrases: []\nrisk_rules: []\nanti_cheat:\n  code_extensions: [rs]\n  test_paths: []\n  rules: []\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("specs/001-a/spec.md"), "# 001\n").unwrap();
+        std::fs::write(root.join("specs/001-a/verification.md"), "pass\n").unwrap();
+        std::fs::write(
+            root.join("specs/002-b/spec.md"),
+            "# 002\n\n## Supersedes\n\n- `a @AC-1`. Replaced by `@AC-1`.\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("specs/002-b/verification.md"), "pass\n").unwrap();
+        std::fs::write(
+            root.join("specs/004-draft/spec.md"),
+            "# 004\n\n## Supersedes\n\n- `a @AC-1`. Replaced by `@AC-1`.\n",
+        )
+        .unwrap();
+
+        let repo = Repo::new(root.to_path_buf(), None);
+        let checker = Checker::new(&repo).unwrap();
+        let a_spec = SpecDir::parse("001-a").unwrap();
+        let b_spec = SpecDir::parse("002-b").unwrap();
+
+        let mut draft_findings = Vec::new();
+        checker
+            .check_retirement_chain(
+                &RetirementLink {
+                    check: INTEGRITY,
+                    location: "specs/002-b/acceptance.lock",
+                    source_spec: &b_spec,
+                    target_spec: &a_spec,
+                    target_tag: "@AC-1",
+                    replacement_tag: "@AC-1",
+                },
+                &mut draft_findings,
+            )
+            .unwrap();
+        assert!(draft_findings.is_empty(), "{draft_findings:?}");
+
+        std::fs::write(
+            root.join("specs/003-c/spec.md"),
+            "# 003\n\n## Supersedes\n\n- `a @AC-1`. Replaced by `@AC-1`.\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("specs/003-c/verification.md"), "pass\n").unwrap();
+
+        let mut start_findings = Vec::new();
+        checker
+            .check_retirement_chain(
+                &RetirementLink {
+                    check: INTEGRITY,
+                    location: "specs/002-b/acceptance.lock",
+                    source_spec: &b_spec,
+                    target_spec: &a_spec,
+                    target_tag: "@AC-1",
+                    replacement_tag: "@AC-1",
+                },
+                &mut start_findings,
+            )
+            .unwrap();
+        assert!(
+            start_findings.iter().any(|f| f
+                .message
+                .contains("scenario 001-a @AC-1 is superseded by more than one spec")),
+            "{start_findings:?}"
+        );
+
+        std::fs::write(
+            root.join("specs/003-c/spec.md"),
+            "# 003\n\n## Supersedes\n\n- `b @AC-1`. Replaced by `@AC-1`.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("specs/005-e/spec.md"),
+            "# 005\n\n## Supersedes\n\n- `b @AC-1`. Retired.\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("specs/005-e/verification.md"), "pass\n").unwrap();
+
+        let mut continuation_findings = Vec::new();
+        checker
+            .check_retirement_chain(
+                &RetirementLink {
+                    check: INTEGRITY,
+                    location: "specs/002-b/acceptance.lock",
+                    source_spec: &b_spec,
+                    target_spec: &a_spec,
+                    target_tag: "@AC-1",
+                    replacement_tag: "@AC-1",
+                },
+                &mut continuation_findings,
+            )
+            .unwrap();
+        assert!(
+            continuation_findings.iter().any(|f| f
+                .message
+                .contains("replacement 002-b @AC-1 is superseded by more than one spec")),
+            "{continuation_findings:?}"
+        );
+        assert!(
+            continuation_findings
+                .iter()
+                .any(|f| f.message.contains("no matching retirement record")),
+            "{continuation_findings:?}"
+        );
+        assert!(
+            continuation_findings
+                .iter()
+                .any(|f| f.message.contains("without a replacement scenario")),
+            "{continuation_findings:?}"
+        );
+    }
+
+    #[test]
+    fn malformed_supersedes_bullet_reports_line_specific_finding() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(root.join("quality")).unwrap();
+        std::fs::write(
+            root.join("docs/glossary.md"),
+            "| Word | Means |\n|---|---|\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("quality/review-rules.yaml"),
+            "spec_layout:\n  spec_headings: []\n  plan_headings: []\nscenario_tags: []\nobservable: []\nbanned_phrases: []\nrisk_rules: []\nanti_cheat:\n  code_extensions: [rs]\n  test_paths: []\n  rules: []\n",
+        )
+        .unwrap();
+
+        let repo = Repo::new(root.to_path_buf(), None);
+        let checker = Checker::new(&repo).unwrap();
+        let spec_dir = SpecDir::parse("002-new").unwrap();
+
+        let malformed = SpecDoc::from_parts(
+            spec_dir.clone(),
+            "# 002\n\n## Supersedes\n\n- 001-old AC-1. Replaced by @AC-2.\n".into(),
+            None,
+            crate::scenarios::Parsed::default(),
+        );
+        let findings = checker.supersedes(&malformed).unwrap();
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].check, STRUCTURE);
+        assert_eq!(
+            findings[0].location.as_deref(),
+            Some("specs/002-new/spec.md:5")
+        );
+        assert!(findings[0].message.contains("is malformed"), "{findings:?}");
+
+        let none = SpecDoc::from_parts(
+            spec_dir,
+            "# 002\n\n## Supersedes\n\nNone.\n".into(),
+            None,
+            crate::scenarios::Parsed::default(),
+        );
+        assert!(checker.supersedes(&none).unwrap().is_empty());
     }
 }

@@ -112,14 +112,16 @@ jobs:
           pm=$(git show "$MERGE_BASE:package.json" | node -e 'const fs = require("node:fs"); const pm = JSON.parse(fs.readFileSync(0, "utf8")).packageManager; if (typeof pm !== "string" || !/^pnpm@\d+\.\d+\.\d+(?:[+-][0-9A-Za-z.+-]+)?$/.test(pm)) { process.exit(1); } process.stdout.write(pm);')
           corepack enable
           corepack prepare "$pm" --activate
+          trusted_base="$RUNNER_TEMP/tooling"
+          git worktree add --detach "$trusted_base" "$MERGE_BASE"
+          pnpm --config.ignore-pnpmfile=true --config.manage-package-manager-versions=false --dir "$trusted_base" install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --filter @aperture/acceptance
           tooling="$GITHUB_WORKSPACE"
           if [ "$BINDING" = "true" ]; then
-            tooling="$RUNNER_TEMP/tooling"
-            git worktree add --detach "$tooling" "$MERGE_BASE"
-            pnpm --config.ignore-pnpmfile=true --config.manage-package-manager-versions=false --dir "$tooling" install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --filter @aperture/acceptance
+            tooling="$trusted_base"
           fi
           pnpm --config.ignore-pnpmfile=true --config.manage-package-manager-versions=false install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --filter @aperture/acceptance
           echo "TOOLING=$tooling" >> "$GITHUB_ENV"
+          echo "TRUSTED_BASE=$trusted_base" >> "$GITHUB_ENV"
       - name: Run the check
         run: |
           grader=("$RUNNER_TEMP/bin/grader" --delivery-tooling "$TOOLING")
@@ -143,7 +145,7 @@ jobs:
                 echo "All specs qualify for RED reuse (trusted ancestry and unchanged relevant inputs), are bootstrap-exempt, or need no lock yet."
                 exit 0
               fi
-              pnpm --config.ignore-pnpmfile=true --config.manage-package-manager-versions=false --dir tests/acceptance exec playwright install --with-deps chromium
+              pnpm --config.ignore-pnpmfile=true --config.manage-package-manager-versions=false --dir "$TRUSTED_BASE/tests/acceptance" exec playwright install --with-deps chromium
               failed=0
               for spec in $specs; do
                 if "${grader[@]}" dev spec lock "$spec" --base "$MERGE_BASE" --check; then

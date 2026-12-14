@@ -13,6 +13,19 @@ const ts = (() => {
 })();
 
 const TEST_MODIFIERS = new Set(["only", "skip", "fixme", "fail"]);
+const SAFE_ALIAS_ACCESSOR_METHODS = new Set([
+  "trim",
+  "trimStart",
+  "trimEnd",
+  "toLowerCase",
+  "toUpperCase",
+  "toString",
+  "split",
+  "slice",
+  "substring",
+  "at",
+  "get",
+]);
 const COMPARISON_OPERATORS = new Set(
   ts
     ? [
@@ -251,8 +264,23 @@ function unwrapWhenCall(expr) {
 
 function extractAliasRootIdentifier(expr) {
   let current = unwrapExpr(expr);
-  while (current && (ts.isPropertyAccessExpression(current) || isStaticElementAccess(current))) {
-    current = unwrapExpr(current.expression);
+  while (current) {
+    if (ts.isPropertyAccessExpression(current) || isStaticElementAccess(current)) {
+      current = unwrapExpr(current.expression);
+      continue;
+    }
+    if (ts.isCallExpression(current)) {
+      const callee = unwrapExpr(current.expression);
+      if (
+        callee &&
+        ts.isPropertyAccessExpression(callee) &&
+        SAFE_ALIAS_ACCESSOR_METHODS.has(callee.name.text)
+      ) {
+        current = unwrapExpr(callee.expression);
+        continue;
+      }
+    }
+    break;
   }
   return current && ts.isIdentifier(current) ? current.text : null;
 }
@@ -419,7 +447,51 @@ function findNearestWhenBefore(sourceFile, testCallback, expectCall) {
   return nearest;
 }
 
-function observesNearestWhen(sourceFile, testLocation, expectLocation) {
+function findWhenAtLocation(sourceFile, testCallback, expectCall, whenLocation) {
+  if (!whenLocation?.file || typeof whenLocation.line !== "number") {
+    return null;
+  }
+  if (path.resolve(whenLocation.file) !== path.resolve(sourceFile.fileName)) {
+    return null;
+  }
+  let pos;
+  try {
+    const line = whenLocation.line - 1;
+    const character = Math.max(0, (whenLocation.column ?? 1) - 1);
+    pos = sourceFile.getPositionOfLineAndCharacter(line, character);
+  } catch {
+    return null;
+  }
+  const ancestors = new Set();
+  for (let current = expectCall; current; current = current.parent) {
+    ancestors.add(current);
+    if (current === testCallback) {
+      break;
+    }
+  }
+  let matched = null;
+  function visit(node) {
+    if (node !== testCallback && ts.isCallExpression(node) && isTestCallee(node.expression)) {
+      return;
+    }
+    if (ts.isFunctionLike(node) && !ancestors.has(node)) {
+      return;
+    }
+    if (node.getStart(sourceFile) <= pos && pos <= node.getEnd()) {
+      if (ts.isCallExpression(node)) {
+        const callee = unwrapExpr(node.expression);
+        if (ts.isIdentifier(callee) && callee.text === "when") {
+          matched = node;
+        }
+      }
+      ts.forEachChild(node, visit);
+    }
+  }
+  visit(testCallback);
+  return matched;
+}
+
+function observesNearestWhen(sourceFile, testLocation, expectLocation, whenLocation) {
   if (!ts || !sourceFile || !testLocation?.file || !expectLocation?.file) {
     return false;
   }
@@ -434,7 +506,9 @@ function observesNearestWhen(sourceFile, testLocation, expectLocation) {
   if (!expectCall || expectCall.arguments.length === 0) {
     return false;
   }
-  const nearestWhen = findNearestWhenBefore(sourceFile, testCallback, expectCall);
+  const nearestWhen =
+    findWhenAtLocation(sourceFile, testCallback, expectCall, whenLocation) ??
+    findNearestWhenBefore(sourceFile, testCallback, expectCall);
   if (!nearestWhen) {
     return false;
   }
@@ -473,7 +547,7 @@ function causalTitles(step, outerMessage, out) {
   }
 }
 
-function collectExpectErrors(step, out, sourceFile, testLocation) {
+function collectExpectErrors(step, out, sourceFile, testLocation, whenLocation) {
   for (const child of step.steps ?? []) {
     if (child.category === "expect" && child.error) {
       const message = child.error.message ?? "";
@@ -487,10 +561,15 @@ function collectExpectErrors(step, out, sourceFile, testLocation) {
         titles,
         message,
         stack: child.error.stack ?? "",
-        observesNearestWhen: observesNearestWhen(sourceFile, testLocation, child.location),
+        observesNearestWhen: observesNearestWhen(
+          sourceFile,
+          testLocation,
+          child.location,
+          whenLocation,
+        ),
       });
     } else {
-      collectExpectErrors(child, out, sourceFile, testLocation);
+      collectExpectErrors(child, out, sourceFile, testLocation, whenLocation);
     }
   }
 }
@@ -540,9 +619,13 @@ export default class RedReporter {
   onTestEnd(test, result) {
     const file = path.relative(this.rootDir, test.location.file).split(path.sep).join("/");
     const sourceFile = this.getSourceFile(test.location.file);
+    let lastWhenLocation = null;
     const steps = (result.steps ?? []).map((step) => {
+      if ((step.title ?? "").startsWith("When ")) {
+        lastWhenLocation = step.location ?? null;
+      }
       const expectSteps = [];
-      collectExpectErrors(step, expectSteps, sourceFile, test.location);
+      collectExpectErrors(step, expectSteps, sourceFile, test.location, lastWhenLocation);
       return {
         title: step.title ?? "",
         error: step.error

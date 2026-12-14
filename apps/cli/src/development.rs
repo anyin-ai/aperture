@@ -379,29 +379,6 @@ fn print_scorecard(scorecard: &Scorecard) {
     }
 }
 
-fn load_cached_scorecard(
-    repo: &Repo,
-    dir: &aperture_delivery::repo::SpecDir,
-    base: &str,
-    show_packet: bool,
-    json: bool,
-    explicit_reports: bool,
-) -> aperture_delivery::Result<Option<Scorecard>> {
-    if !show_packet || json || explicit_reports {
-        return Ok(None);
-    }
-    match Scorecard::load(repo, dir)? {
-        Some(existing) => match existing.staleness(repo, dir, base)? {
-            None => Ok(Some(existing)),
-            Some(stale) => {
-                eprintln!("{stale}");
-                Ok(None)
-            }
-        },
-        None => Ok(None),
-    }
-}
-
 fn verify(repo: &Repo, command: Verify) -> Outcome {
     match command {
         Verify::Spec {
@@ -412,20 +389,10 @@ fn verify(repo: &Repo, command: Verify) -> Outcome {
             reports,
         } => {
             let dir = repo.resolve(&spec)?;
-            let explicit_reports = reports.is_some();
             let options =
                 verify::Options::new(repo, base, reports.map(|path| absolute(repo, &path)));
-            let base = aperture_delivery::git::merge_base(&repo.root, options.base.as_deref())?;
-            let existing =
-                load_cached_scorecard(repo, &dir, &base, show_packet, json, explicit_reports)?;
-            let scorecard = match existing {
-                Some(existing) => existing,
-                None => {
-                    let scorecard = verify::spec(repo, &dir, &options)?;
-                    scorecard.write(repo, &dir)?;
-                    scorecard
-                }
-            };
+            let scorecard = verify::spec(repo, &dir, &options)?;
+            scorecard.write(repo, &dir)?;
             if show_packet {
                 print!(
                     "{}",
@@ -502,10 +469,9 @@ fn doctor(repo: &Repo) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aperture_delivery::repo::SpecDir;
 
     #[test]
-    fn explicit_reports_skips_reading_malformed_cached_scorecard() {
+    fn default_packet_recomputes_instead_of_reading_cached_scorecard() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::create_dir_all(root.join("specs/013-approved-only")).unwrap();
@@ -515,24 +481,21 @@ mod tests {
         )
         .unwrap();
         let repo = Repo::new(root.to_path_buf(), None);
-        let spec = SpecDir::parse("013-approved-only").unwrap();
 
+        let err = verify(
+            &repo,
+            Verify::Spec {
+                spec: "013-approved-only".to_owned(),
+                json: false,
+                packet: true,
+                base: None,
+                reports: None,
+            },
+        )
+        .unwrap_err();
         assert!(
-            load_cached_scorecard(&repo, &spec, "base", true, false, true)
-                .unwrap()
-                .is_none()
+            !err.to_string().contains("verification.json"),
+            "default --packet should recompute instead of reading cached verification.json: {err}"
         );
-        assert!(
-            load_cached_scorecard(&repo, &spec, "base", false, false, false)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            load_cached_scorecard(&repo, &spec, "base", true, true, false)
-                .unwrap()
-                .is_none()
-        );
-        let err = load_cached_scorecard(&repo, &spec, "base", true, false, false).unwrap_err();
-        assert!(err.to_string().contains("verification.json"), "{err}");
     }
 }

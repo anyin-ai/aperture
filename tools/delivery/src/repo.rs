@@ -4,11 +4,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::{git, lock};
+use crate::{digest, git};
 
-pub const SPECS: &str = "specs";
-pub const ACCEPTANCE: &str = "tests/acceptance";
-pub const HARNESS: &str = "tests/acceptance/_harness";
+pub use crate::spec_dir::{ACCEPTANCE, HARNESS, SPECS, SpecDir};
+
 pub const ISOLATED_METADATA: &str = ".git/aperture/test-author.json";
 pub const ISOLATED_PRODUCT: &str = ".git/aperture/bin/aperture";
 
@@ -65,7 +64,7 @@ impl IsolatedMetadata {
                 self.role
             )));
         }
-        let Some(parsed) = SpecDir::parse(&self.spec) else {
+        let Some(parsed) = SpecDir::parse(&self.spec).filter(SpecDir::has_valid_slug) else {
             return Err(Error::new(format!(
                 "{ISOLATED_METADATA}: invalid spec name {:?}",
                 self.spec
@@ -179,7 +178,7 @@ impl IsolatedMetadata {
                 product.path
             )));
         }
-        let actual = lock::sha256(&path)?;
+        let actual = digest::sha256(&path)?;
         if actual != product.sha256 {
             return Err(Error::new(format!(
                 "the pinned product binary {} has sha256 {actual}, expected {}",
@@ -216,7 +215,7 @@ impl IsolatedMetadata {
             )));
         }
         let staged = StagedProduct::create(&source)?;
-        let actual = lock::sha256(staged.binary())?;
+        let actual = digest::sha256(staged.binary())?;
         if actual != product.sha256 {
             return Err(Error::new(format!(
                 "the pinned product binary {} has sha256 {actual}, expected {}",
@@ -366,7 +365,11 @@ impl Repo {
             .filter(|spec| spec.matches(reference))
             .collect();
         match found.as_slice() {
-            [spec] => Ok((*spec).clone()),
+            [spec] if spec.has_valid_slug() => Ok((*spec).clone()),
+            [spec] => Err(Error::new(format!(
+                "invalid spec directory name {:?} in {SPECS}/",
+                spec.name
+            ))),
             [] => Err(Error::new(format!(
                 "no spec named {reference:?} in {SPECS}/"
             ))),
@@ -389,63 +392,6 @@ impl Repo {
         } else {
             State::Approved
         }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct SpecDir {
-    pub number: String,
-    pub slug: String,
-    pub name: String,
-}
-
-impl SpecDir {
-    pub fn parse(name: &str) -> Option<Self> {
-        let (number, slug) = name.split_once('-')?;
-        if number.len() != 3 || !number.bytes().all(|b| b.is_ascii_digit()) || slug.is_empty() {
-            return None;
-        }
-        Some(Self {
-            number: number.to_owned(),
-            slug: slug.to_owned(),
-            name: name.to_owned(),
-        })
-    }
-
-    pub fn matches(&self, reference: &str) -> bool {
-        reference == self.name || reference == self.slug || reference == self.number
-    }
-
-    pub fn dir(&self) -> String {
-        format!("{SPECS}/{}", self.name)
-    }
-
-    pub fn file(&self, name: &str) -> String {
-        format!("{SPECS}/{}/{name}", self.name)
-    }
-
-    pub fn spec(&self) -> String {
-        self.file("spec.md")
-    }
-
-    pub fn plan(&self) -> String {
-        self.file("plan.md")
-    }
-
-    pub fn lock(&self) -> String {
-        self.file("acceptance.lock")
-    }
-
-    pub fn verification(&self) -> String {
-        self.file("verification.md")
-    }
-
-    pub fn disputes(&self) -> String {
-        self.file("disputes.md")
-    }
-
-    pub fn tests(&self) -> String {
-        format!("{ACCEPTANCE}/{}", self.name)
     }
 }
 
@@ -497,6 +443,18 @@ mod tests {
     }
 
     #[test]
+    fn unsafe_spec_dir_names_are_listed_but_rejected_by_resolve() {
+        let dir = checkout(&["001-good", "002-*"]);
+        let repo = Repo::new(dir.path().to_path_buf(), None);
+        let names: Vec<_> = repo.specs().unwrap().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["001-good", "002-*"]);
+        assert!(repo.resolve("002-*").is_err());
+        assert!(repo.resolve("002").is_err());
+        assert_eq!(repo.resolve("001").unwrap().name, "001-good");
+        assert_eq!(repo.resolve("good").unwrap().name, "001-good");
+    }
+
+    #[test]
     fn the_state_is_read_from_the_files() {
         let dir = checkout(&["001-good"]);
         let repo = Repo::new(dir.path().to_path_buf(), None);
@@ -537,7 +495,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let sha = lock::sha256(&bin).unwrap();
+        let sha = digest::sha256(&bin).unwrap();
         run_git(&["add", "--all"]);
         run_git(&[
             "commit",

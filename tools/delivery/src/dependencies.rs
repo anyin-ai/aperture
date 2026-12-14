@@ -502,7 +502,11 @@ pub fn cargo(metadata: &Value) -> Result<Vec<Package>> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|package| !package["source"].is_null())
+        .filter(|package| {
+            package["id"]
+                .as_str()
+                .is_none_or(|id| !members.contains(id))
+        })
         .map(|package| {
             let id = package["id"].as_str().unwrap_or_default();
             Package {
@@ -1177,6 +1181,55 @@ packages:
             problems
                 .iter()
                 .any(|p| p.rule == BAN && p.message.contains("@cucumber/cucumber")),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn cargo_includes_non_workspace_path_dependencies_in_inventory() {
+        let metadata = json!({
+            "workspace_members": ["path+file:///w/cli#0.0.0"],
+            "packages": [
+                {"id": "path+file:///w/cli#0.0.0", "name": "cli", "version": "0.0.0", "license": "MIT", "source": null},
+                {"id": "path+file:///external/gherkin#0.14.0", "name": "gherkin", "version": "0.14.0", "license": "GPL-3.0-only", "source": null},
+                {"id": "path+file:///external/helper#1.0.0", "name": "helper", "version": "1.0.0", "license": "MIT", "source": null}
+            ],
+            "resolve": {"nodes": [
+                {"id": "path+file:///w/cli#0.0.0", "deps": [{"pkg": "path+file:///external/gherkin#0.14.0"}]},
+                {"id": "path+file:///external/gherkin#0.14.0", "deps": [{"pkg": "path+file:///external/helper#1.0.0"}]}
+            ]}
+        });
+        let packages = cargo(&metadata).unwrap();
+        assert_eq!(
+            packages,
+            [
+                Package {
+                    language: Language::Rust,
+                    name: "gherkin".into(),
+                    version: "0.14.0".into(),
+                    direct: true,
+                    licence: Licence::Declared("GPL-3.0-only".into()),
+                },
+                Package {
+                    language: Language::Rust,
+                    name: "helper".into(),
+                    version: "1.0.0".into(),
+                    direct: false,
+                    licence: Licence::Declared("MIT".into()),
+                },
+            ]
+        );
+        let problems = evaluate(&policy(), &packages).unwrap();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.rule == BAN && p.message.contains("gherkin")),
+            "{problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.rule == LICENCE && p.message.contains("gherkin 0.14.0")),
             "{problems:?}"
         );
     }

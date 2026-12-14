@@ -186,7 +186,7 @@ function extractTitle(arg, scope, sourceFile, sourceText) {
   if (chunks === null) {
     return null;
   }
-  return { title: raw, literal_chunks: chunks };
+  return { title: chunks.join("${}"), literal_chunks: chunks };
 }
 
 function bindPatternShadow(name, scope) {

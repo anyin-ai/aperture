@@ -269,6 +269,13 @@ fn export(
             directory.display()
         )));
     }
+    if !directory.join(spec.spec()).is_file() {
+        return Err(Error::new(format!(
+            "export from {base} did not include {} for spec {}",
+            spec.spec(),
+            spec.name
+        )));
+    }
     git::run(directory, &["init", "--quiet", "--initial-branch=main"])?;
     let pinned = product
         .map(|source| pin_product(source, directory))
@@ -281,21 +288,24 @@ fn export(
         spec.name
     );
     git::run(directory, &["add", "--all"])?;
-    git::run(
-        directory,
-        &[
-            "-c",
-            "user.name=aperture",
-            "-c",
-            "user.email=aperture@localhost",
-            "commit",
-            "--quiet",
-            "--no-verify",
-            "-m",
-            &message,
-        ],
-    )?;
+    git::run(directory, &export_commit_args(&message))?;
     Ok(pinned)
+}
+
+fn export_commit_args(message: &str) -> [&str; 11] {
+    [
+        "-c",
+        "user.name=aperture",
+        "-c",
+        "user.email=aperture@localhost",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "--no-verify",
+        "-m",
+        message,
+    ]
 }
 
 fn pin_product(source: &Path, directory: &Path) -> Result<IsolatedProduct> {
@@ -503,10 +513,39 @@ fn resolve_spec(specs: &[SpecDir], reference: &str) -> Option<SpecDir> {
     }
 }
 
+fn load_policy(repo: &Repo, merge_base: &str) -> Result<(Roles, ReviewRules)> {
+    if repo.tooling != repo.root {
+        return Ok((
+            Roles::load(&repo.tooling)?,
+            ReviewRules::load(&repo.tooling)?,
+        ));
+    }
+    let short_base = &merge_base[..merge_base.len().min(12)];
+    let roles = match git::show_file(&repo.root, merge_base, crate::rules::ROLES)? {
+        Some(text) => crate::yaml::parse(&text).map_err(|error| {
+            Error::new(format!(
+                "{} at merge base {short_base}: {error}",
+                crate::rules::ROLES
+            ))
+        })?,
+        None => Roles::load(&repo.tooling)?,
+    };
+    let review = match git::show_file(&repo.root, merge_base, crate::rules::REVIEW_RULES)? {
+        Some(text) => crate::yaml::parse(&text).map_err(|error| {
+            Error::new(format!(
+                "{} at merge base {short_base}: {error}",
+                crate::rules::REVIEW_RULES
+            ))
+        })?,
+        None => ReviewRules::load(&repo.tooling)?,
+    };
+    Ok((roles, review))
+}
+
 pub fn check(repo: &Repo, base: Option<&str>) -> Result<RoleReport> {
-    let roles = Roles::load(&repo.tooling)?;
     let head = git::resolve(&repo.root, "HEAD")?;
     let merge_base = git::merge_base_between(&repo.root, &head, base)?;
+    let (roles, review) = load_policy(repo, &merge_base)?;
     let commits = git::commits(&repo.root, &format!("{merge_base}..{head}"))?;
     let committed_specs = git::specs_at(&repo.root, &head)?;
     let mut findings = Vec::new();
@@ -548,7 +587,7 @@ pub fn check(repo: &Repo, base: Option<&str>) -> Result<RoleReport> {
             None
         }
     };
-    let code = ReviewRules::load(&repo.tooling)?.anti_cheat.code_extensions;
+    let code = review.anti_cheat.code_extensions;
     let paths = git::diff_paths_between(&repo.root, &merge_base, &head)?;
     let named_spec = commits
         .iter()
@@ -866,13 +905,19 @@ fn spec_commits(
 
 pub const BOOTSTRAP_SPECS: [&str; 2] = ["000-boot", "001-delivery-tooling"];
 
-const BOOTSTRAP_PATHS: [&str; 7] = [
+const BOOTSTRAP_PATHS: [&str; 13] = [
     ".github/**",
     "quality/thresholds.yaml",
     "quality/dependencies.yaml",
     "quality/review-rules.yaml",
     "tools/delivery/**",
-    "tests/acceptance/**",
+    "tests/acceptance/{spec}/**",
+    "tests/acceptance/_harness/**",
+    "tests/acceptance/BUILD.bazel",
+    "tests/acceptance/package.json",
+    "tests/acceptance/pnpm-lock.yaml",
+    "tests/acceptance/playwright.config.ts",
+    "tests/acceptance/tsconfig.json",
     "specs/{spec}/acceptance.lock",
 ];
 
@@ -1807,5 +1852,178 @@ commit_trailers:
             std::fs::read_to_string(kept.join("done.txt")).unwrap(),
             "ok"
         );
+    }
+
+    #[test]
+    fn bootstrap_test_exemption_is_scoped_to_own_spec_and_shared_roots() {
+        let delivery = bootstrap_paths("implementer", "001-delivery-tooling").unwrap();
+        assert!(delivery.matches("tests/acceptance/001-delivery-tooling/ac-1.spec.ts"));
+        assert!(delivery.matches("tests/acceptance/_harness/suite.ts"));
+        assert!(delivery.matches("tests/acceptance/BUILD.bazel"));
+        assert!(delivery.matches("tests/acceptance/package.json"));
+        assert!(delivery.matches("tests/acceptance/pnpm-lock.yaml"));
+        assert!(delivery.matches("tests/acceptance/playwright.config.ts"));
+        assert!(delivery.matches("tests/acceptance/tsconfig.json"));
+        assert!(!delivery.matches("tests/acceptance/002-sign-in/ac-1.spec.ts"));
+        assert!(!delivery.matches("tests/acceptance/000-boot/ac-1.spec.ts"));
+
+        let boot = bootstrap_paths("implementer", "000-boot").unwrap();
+        assert!(boot.matches("tests/acceptance/000-boot/ac-1.spec.ts"));
+        assert!(boot.matches("tests/acceptance/_harness/steps.ts"));
+        assert!(!boot.matches("tests/acceptance/001-delivery-tooling/ac-1.spec.ts"));
+        assert!(!boot.matches("tests/acceptance/002-sign-in/ac-1.spec.ts"));
+    }
+
+    #[test]
+    fn role_check_uses_merge_base_policy_by_default_and_honors_explicit_tooling() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let run_git = |args: &[&str]| {
+            let mut all = vec![
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            all.extend_from_slice(args);
+            git::run(&root, &all).unwrap().trim().to_owned()
+        };
+        std::fs::create_dir_all(root.join("specs/002-sign-in")).unwrap();
+        std::fs::create_dir_all(root.join("quality")).unwrap();
+        std::fs::write(
+            root.join("specs/002-sign-in/spec.md"),
+            "# 002\n\n## Risk tier\n\nTier 1.\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("quality/roles.yaml"), ROLES_YAML).unwrap();
+        std::fs::write(
+            root.join("quality/review-rules.yaml"),
+            "spec_layout:\n  spec_headings: []\n  plan_headings: []\nscenario_tags: []\nobservable: []\nbanned_phrases: []\nrisk_rules: []\nanti_cheat:\n  code_extensions: [rs, ts]\n  test_paths: []\n  rules: []\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("AGENTS.md"), "base\n").unwrap();
+        run_git(&["init", "--quiet", "--initial-branch=main"]);
+        run_git(&["add", "--all"]);
+        run_git(&["commit", "--quiet", "-m", "chore: base"]);
+
+        run_git(&["checkout", "--quiet", "-b", "impl/002-sign-in"]);
+        std::fs::write(root.join("AGENTS.md"), "edited\n").unwrap();
+        run_git(&["add", "--all"]);
+        run_git(&[
+            "commit",
+            "--quiet",
+            "-m",
+            "feat: touch protected\n\nSpec: 002\nRole: implementer\nSession: s1\nAgent: test\nModel: m1",
+        ]);
+        let impl_sha = run_git(&["rev-parse", "HEAD"]);
+        std::fs::write(
+            root.join("specs/002-sign-in/verification.md"),
+            format!("Last implementer commit verified: `{}`.\n", &impl_sha[..12]),
+        )
+        .unwrap();
+        run_git(&["add", "--all"]);
+        run_git(&[
+            "commit",
+            "--quiet",
+            "-m",
+            "docs: verify\n\nSpec: 002\nRole: verifier\nSession: s2\nAgent: test\nModel: m2",
+        ]);
+
+        let relaxed_roles = ROLES_YAML.replace("AGENTS.md, ", "");
+        std::fs::write(root.join("quality/roles.yaml"), &relaxed_roles).unwrap();
+
+        let default_repo = Repo::new(root.clone(), None);
+        let default_report = check(&default_repo, Some("main")).unwrap();
+        assert!(
+            default_report
+                .findings
+                .iter()
+                .any(|f| f.message.contains("AGENTS.md")),
+            "{:?}",
+            default_report.findings
+        );
+
+        let trusted = dir.path().join("trusted");
+        std::fs::create_dir_all(trusted.join("quality")).unwrap();
+        std::fs::write(trusted.join("quality/roles.yaml"), &relaxed_roles).unwrap();
+        std::fs::write(
+            trusted.join("quality/review-rules.yaml"),
+            "spec_layout:\n  spec_headings: []\n  plan_headings: []\nscenario_tags: []\nobservable: []\nbanned_phrases: []\nrisk_rules: []\nanti_cheat:\n  code_extensions: [rs, ts]\n  test_paths: []\n  rules: []\n",
+        )
+        .unwrap();
+        let explicit_repo = Repo::new(root, Some(trusted));
+        let explicit_report = check(&explicit_repo, Some("main")).unwrap();
+        assert!(
+            explicit_report.findings.is_empty(),
+            "{:?}",
+            explicit_report.findings
+        );
+    }
+
+    #[test]
+    fn export_commit_args_disables_gpg_signing_only_for_synthetic_commit() {
+        let args = export_commit_args("chore: export");
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-c", "commit.gpgsign=false"])
+        );
+        let commit_pos = args.iter().position(|arg| *arg == "commit").unwrap();
+        let sign_pos = args
+            .iter()
+            .position(|arg| *arg == "commit.gpgsign=false")
+            .unwrap();
+        assert!(sign_pos < commit_pos);
+    }
+
+    #[test]
+    fn test_author_export_fails_and_cleans_up_when_spec_is_excluded_from_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("source");
+        std::fs::create_dir_all(root.join("specs/002-sign-in")).unwrap();
+        std::fs::create_dir_all(root.join("quality")).unwrap();
+        std::fs::write(
+            root.join("quality/roles.yaml"),
+            "version: 1\nprotected_paths: []\nroles:\n  test-author:\n    reads: [specs/**, quality/**]\n    writes: ['specs/{spec}/acceptance.lock']\ncommit_trailers:\n  required: [Spec, Role]\n  maintenance_required: [Role]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("specs/002-sign-in/spec.md"), "# 002\n").unwrap();
+        std::fs::write(
+            root.join(".gitattributes"),
+            "specs/002-sign-in/spec.md export-ignore\n",
+        )
+        .unwrap();
+        let run_git = |args: &[&str]| {
+            let mut all = vec![
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            all.extend_from_slice(args);
+            git::run(&root, &all).unwrap().trim().to_owned()
+        };
+        run_git(&["init", "--quiet", "--initial-branch=main"]);
+        run_git(&["add", "--all"]);
+        run_git(&["commit", "--quiet", "-m", "chore: base"]);
+
+        let repo = Repo::new(root, None);
+        let spec = SpecDir::parse("002-sign-in").unwrap();
+        let export_dir = dir.path().join("export");
+        let err = start(
+            &repo,
+            "test-author",
+            &spec,
+            Some("main"),
+            Some(export_dir.clone()),
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("specs/002-sign-in/spec.md"), "{err}");
+        assert!(!export_dir.exists());
     }
 }

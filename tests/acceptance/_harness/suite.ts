@@ -70,6 +70,14 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function readText(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+
 function sha256(path: string): string | null {
   try {
     return createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -351,6 +359,17 @@ function isWithinPrefix(file: string, prefix: string): boolean {
   return normalized === file && normalized.startsWith(`${prefix}/`);
 }
 
+function isDiscoverableSpecFile(file: string, specName: string): boolean {
+  const prefix = `tests/acceptance/${specName}`;
+  if (!isWithinPrefix(file, prefix) || !file.endsWith(".spec.ts")) {
+    return false;
+  }
+  const relativeSegments = file.slice(prefix.length + 1).split("/");
+  return !relativeSegments
+    .slice(0, -1)
+    .some((segment) => segment === "fixtures" || segment === "node_modules");
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -417,27 +436,55 @@ function unwrapExpr(expr: ts.Expression): ts.Expression {
   return current;
 }
 
-function isTestCallee(expr: ts.Expression): boolean {
+type TestRegistrationStatus = "active" | "skip" | "fixme";
+
+function modifierStatus(modifier: string): TestRegistrationStatus {
+  if (modifier === "skip") {
+    return "skip";
+  }
+  if (modifier === "fixme") {
+    return "fixme";
+  }
+  return "active";
+}
+
+function combineStatus(
+  parent: TestRegistrationStatus,
+  own: TestRegistrationStatus,
+): TestRegistrationStatus {
+  return parent === "active" ? own : parent;
+}
+
+function testCalleeStatus(expr: ts.Expression): TestRegistrationStatus | null {
   const target = unwrapExpr(expr);
   if (ts.isIdentifier(target)) {
-    return target.text === "test";
+    return target.text === "test" ? "active" : null;
   }
   if (ts.isPropertyAccessExpression(target)) {
     const base = unwrapExpr(target.expression);
-    return ts.isIdentifier(base) && base.text === "test" && TEST_MODIFIERS.has(target.name.text);
+    if (ts.isIdentifier(base) && base.text === "test" && TEST_MODIFIERS.has(target.name.text)) {
+      return modifierStatus(target.name.text);
+    }
   }
-  return false;
+  return null;
 }
 
-function isDescribeCallee(expr: ts.Expression): boolean {
+function describeCalleeStatus(expr: ts.Expression): TestRegistrationStatus | null {
   const target = unwrapExpr(expr);
   if (ts.isIdentifier(target)) {
-    return target.text === "describe";
+    return target.text === "describe" ? "active" : null;
   }
   if (ts.isPropertyAccessExpression(target)) {
     const base = unwrapExpr(target.expression);
     if (ts.isIdentifier(base) && base.text === "test" && target.name.text === "describe") {
-      return true;
+      return "active";
+    }
+    if (
+      ts.isIdentifier(base) &&
+      base.text === "describe" &&
+      DESCRIBE_MODIFIERS.has(target.name.text)
+    ) {
+      return modifierStatus(target.name.text);
     }
     if (ts.isPropertyAccessExpression(base)) {
       const root = unwrapExpr(base.expression);
@@ -447,11 +494,11 @@ function isDescribeCallee(expr: ts.Expression): boolean {
         base.name.text === "describe" &&
         DESCRIBE_MODIFIERS.has(target.name.text)
       ) {
-        return true;
+        return modifierStatus(target.name.text);
       }
     }
   }
-  return false;
+  return null;
 }
 
 function evalStaticString(
@@ -494,6 +541,13 @@ function evalStaticString(
   return null;
 }
 
+function collectConcatChunks(
+  node: ts.Expression,
+  scope: ReadonlyMap<string, string | null>,
+): string[] {
+  return titleChunks(node, scope) ?? ["", ""];
+}
+
 function titleChunks(
   node: ts.Expression | undefined,
   scope: ReadonlyMap<string, string | null>,
@@ -517,6 +571,19 @@ function titleChunks(
       }
     }
     return chunks;
+  }
+  if (
+    ts.isBinaryExpression(unwrapped) &&
+    unwrapped.operatorToken.kind === ts.SyntaxKind.PlusToken
+  ) {
+    const left = collectConcatChunks(unwrapped.left, scope);
+    const right = collectConcatChunks(unwrapped.right, scope);
+    const combined = [
+      ...left.slice(0, -1),
+      (left[left.length - 1] ?? "") + (right[0] ?? ""),
+      ...right.slice(1),
+    ];
+    return combined.some((chunk) => chunk.length > 0) ? combined : null;
   }
   return null;
 }
@@ -550,6 +617,7 @@ function recordDeclarationList(
 interface FileTestCase {
   readonly titlePathChunks: readonly (readonly string[])[] | null;
   readonly ownTitleChunks: readonly string[] | null;
+  readonly status: TestRegistrationStatus;
 }
 
 function extractFileTests(fileAbs: string): FileTestCase[] {
@@ -566,9 +634,12 @@ function extractFileTests(fileAbs: string): FileTestCase[] {
     node: ts.Node,
     describeStack: readonly (readonly string[] | null)[],
     env: ReadonlyMap<string, string | null>,
+    inheritedStatus: TestRegistrationStatus,
   ): void {
     if (ts.isCallExpression(node)) {
-      if (isDescribeCallee(node.expression)) {
+      const describeStatus = describeCalleeStatus(node.expression);
+      if (describeStatus !== null) {
+        const nextStatus = combineStatus(inheritedStatus, describeStatus);
         if (node.arguments.length >= 2) {
           const chunks = titleChunks(node.arguments[0], env);
           const nextStack =
@@ -578,19 +649,32 @@ function extractFileTests(fileAbs: string): FileTestCase[] {
                 ? [...describeStack, chunks]
                 : describeStack;
           for (const arg of node.arguments.slice(1)) {
-            visit(arg, nextStack, env);
+            visit(arg, nextStack, env, nextStatus);
           }
           return;
         }
-      } else if (isTestCallee(node.expression)) {
-        const ownTitleChunks = titleChunks(node.arguments[0], env);
-        if (ownTitleChunks === null || describeStack.some((entry) => entry === null)) {
-          results.push({ titlePathChunks: null, ownTitleChunks });
-        } else {
-          results.push({
-            titlePathChunks: [...(describeStack as readonly (readonly string[])[]), ownTitleChunks],
-            ownTitleChunks,
-          });
+        const onlyArg = node.arguments[0];
+        if (onlyArg) {
+          visit(onlyArg, describeStack, env, nextStatus);
+          return;
+        }
+      } else {
+        const testStatus = testCalleeStatus(node.expression);
+        if (testStatus !== null) {
+          const ownTitleChunks = titleChunks(node.arguments[0], env);
+          const status = combineStatus(inheritedStatus, testStatus);
+          if (ownTitleChunks === null || describeStack.some((entry) => entry === null)) {
+            results.push({ titlePathChunks: null, ownTitleChunks, status });
+          } else {
+            results.push({
+              titlePathChunks: [
+                ...(describeStack as readonly (readonly string[])[]),
+                ownTitleChunks,
+              ],
+              ownTitleChunks,
+              status,
+            });
+          }
         }
       }
     }
@@ -600,7 +684,7 @@ function extractFileTests(fileAbs: string): FileTestCase[] {
         if (ts.isVariableStatement(stmt)) {
           recordDeclarationList(stmt.declarationList, scope);
         }
-        visit(stmt, describeStack, scope);
+        visit(stmt, describeStack, scope, inheritedStatus);
       }
       return;
     }
@@ -609,7 +693,7 @@ function extractFileTests(fileAbs: string): FileTestCase[] {
       for (const param of node.parameters) {
         bindPatternShadow(param.name, scope);
       }
-      ts.forEachChild(node, (child) => visit(child, describeStack, scope));
+      ts.forEachChild(node, (child) => visit(child, describeStack, scope, inheritedStatus));
       return;
     }
     if (ts.isForStatement(node)) {
@@ -617,7 +701,7 @@ function extractFileTests(fileAbs: string): FileTestCase[] {
       if (node.initializer && ts.isVariableDeclarationList(node.initializer)) {
         recordDeclarationList(node.initializer, scope);
       }
-      ts.forEachChild(node, (child) => visit(child, describeStack, scope));
+      ts.forEachChild(node, (child) => visit(child, describeStack, scope, inheritedStatus));
       return;
     }
     if (ts.isForOfStatement(node) || ts.isForInStatement(node)) {
@@ -627,7 +711,7 @@ function extractFileTests(fileAbs: string): FileTestCase[] {
           bindPatternShadow(decl.name, scope);
         }
       }
-      ts.forEachChild(node, (child) => visit(child, describeStack, scope));
+      ts.forEachChild(node, (child) => visit(child, describeStack, scope, inheritedStatus));
       return;
     }
     if (ts.isCatchClause(node)) {
@@ -635,26 +719,26 @@ function extractFileTests(fileAbs: string): FileTestCase[] {
       if (node.variableDeclaration) {
         bindPatternShadow(node.variableDeclaration.name, scope);
       }
-      ts.forEachChild(node, (child) => visit(child, describeStack, scope));
+      ts.forEachChild(node, (child) => visit(child, describeStack, scope, inheritedStatus));
       return;
     }
     if (ts.isCaseClause(node) || ts.isDefaultClause(node)) {
       if (ts.isCaseClause(node)) {
-        visit(node.expression, describeStack, env);
+        visit(node.expression, describeStack, env, inheritedStatus);
       }
       const scope = new Map(env);
       for (const stmt of node.statements) {
         if (ts.isVariableStatement(stmt)) {
           recordDeclarationList(stmt.declarationList, scope);
         }
-        visit(stmt, describeStack, scope);
+        visit(stmt, describeStack, scope, inheritedStatus);
       }
       return;
     }
-    ts.forEachChild(node, (child) => visit(child, describeStack, env));
+    ts.forEachChild(node, (child) => visit(child, describeStack, env, inheritedStatus));
   }
 
-  visit(source, [], new Map());
+  visit(source, [], new Map(), "active");
   return results;
 }
 
@@ -668,7 +752,7 @@ function extractSafeRetiredCases(fileAbs: string, relFile: string, tag: string):
   const matching: FileTestCase[] = [];
   const siblings: FileTestCase[] = [];
   for (const item of allTests) {
-    if (item.ownTitleChunks?.some((chunk) => tagPattern.test(chunk))) {
+    if (item.ownTitleChunks !== null && tagPattern.test(item.ownTitleChunks.join("x"))) {
       matching.push(item);
     } else {
       siblings.push(item);
@@ -713,7 +797,10 @@ function extractSafeRetiredCases(fileAbs: string, relFile: string, tag: string):
 function hasActiveTestForTag(fileAbs: string, tag: string): boolean {
   const tagPattern = new RegExp(`(?<![A-Za-z0-9_@-])${escapeRegExp(tag)}(?![A-Za-z0-9_-])`);
   return extractFileTests(fileAbs).some(
-    (item) => item.ownTitleChunks?.some((chunk) => tagPattern.test(chunk)) ?? false,
+    (item) =>
+      item.status === "active" &&
+      item.ownTitleChunks !== null &&
+      tagPattern.test(item.ownTitleChunks.join("x")),
   );
 }
 
@@ -771,10 +858,10 @@ function validateRetirementEntry(
     return null;
   }
   const targetSpecPath = join(repository, "specs", target.name, "spec.md");
-  if (!existsSync(targetSpecPath)) {
+  const targetSpecText = readText(targetSpecPath);
+  if (targetSpecText === null) {
     return null;
   }
-  const targetSpecText = readFileSync(targetSpecPath, "utf8");
   if (!hasScenarioTag(targetSpecText, targetTag)) {
     return null;
   }
@@ -800,7 +887,7 @@ function validateRetirementEntry(
   }
   if (
     !hasScenarioTag(specText, declared.replacedBy) ||
-    !isWithinPrefix(replacement, `tests/acceptance/${spec.name}`)
+    !isDiscoverableSpecFile(replacement, spec.name)
   ) {
     return null;
   }
@@ -902,7 +989,8 @@ export function retiredCases(repository: string): RetiredCase[] {
   for (const spec of all.filter((item) => item.state === "delivered")) {
     const lock = loadLock(join(repository, "specs", spec.name, "acceptance.lock"));
     const specPath = join(repository, "specs", spec.name, "spec.md");
-    if (!existsSync(specPath)) {
+    const specText = readText(specPath);
+    if (specText === null) {
       if (lock) {
         for (const entry of lock.retires ?? []) {
           const targetKey = resolveRetiredScenarioKey(all, entry.scenario);
@@ -913,7 +1001,6 @@ export function retiredCases(repository: string): RetiredCase[] {
       }
       continue;
     }
-    const specText = readFileSync(specPath, "utf8");
     const supersedes = parseSupersedes(specText);
     const validTargetsForSpec = new Set<string>();
 
@@ -988,9 +1075,13 @@ function retiredInvert(projectName: string, cases: readonly RetiredCase[]): RegE
     const tagNumber = item.tag.replace(/^@AC-/, "");
     const otherAcGuard = `(?!.*(?<![A-Za-z0-9_@-])@AC-(?!${escapeRegExp(tagNumber)}(?![0-9]))\\d+(?![A-Za-z0-9_-]))`;
     const siblingGuards = item.siblingPatterns.map((pat) => `(?!${pat}(?: @\\S+)*$)`).join("");
-    const casePattern = item.titlePathChunks.map(chunksPattern).join(" ");
+    const describeChunks = item.titlePathChunks.slice(0, -1);
+    const ownChunks = item.titlePathChunks[item.titlePathChunks.length - 1] ?? [];
+    const describePrefix =
+      describeChunks.length > 0 ? `${describeChunks.map(chunksPattern).join(" ")} ` : "";
+    const ownPattern = chunksPattern(ownChunks);
     return new RegExp(
-      `^${escapeRegExp(projectName)} ${filePattern} ${siblingGuards}${otherAcGuard}${casePattern}(?: @\\S+)*$`,
+      `^${escapeRegExp(projectName)} ${filePattern} ${siblingGuards}${describePrefix}${otherAcGuard}${ownPattern}(?: @\\S+)*$`,
     );
   });
 }

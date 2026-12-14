@@ -65,13 +65,23 @@ pub fn junit(path: &Path) -> Result<Vec<JunitCase>> {
 
 struct SuiteCounts {
     tag: String,
+    declared_tests: Option<usize>,
     declared_failures: usize,
     declared_errors: usize,
+    parsed_cases: usize,
     failure_cases: usize,
     error_cases: usize,
 }
 
 fn validate_suite_counts(counts: &SuiteCounts) -> std::result::Result<(), String> {
+    if let Some(declared_tests) = counts.declared_tests
+        && counts.parsed_cases != declared_tests
+    {
+        return Err(format!(
+            "JUnit <{}> declares {} test(s), but {} testcase(s) were parsed",
+            counts.tag, declared_tests, counts.parsed_cases
+        ));
+    }
     if counts.failure_cases < counts.declared_failures {
         return Err(format!(
             "JUnit <{}> declares {} failure(s), but only {} testcase(s) with <failure> were parsed",
@@ -122,6 +132,7 @@ pub fn parse_junit(xml: &str) -> std::result::Result<Vec<JunitCase>, String> {
                     && let Some(case) = current.take()
                 {
                     if let Some(suite) = suite_stack.last_mut() {
+                        suite.parsed_cases += 1;
                         if current_has_failure {
                             suite.failure_cases += 1;
                         }
@@ -137,6 +148,7 @@ pub fn parse_junit(xml: &str) -> std::result::Result<Vec<JunitCase>, String> {
                 {
                     validate_suite_counts(&counts)?;
                     if let Some(parent) = suite_stack.last_mut() {
+                        parent.parsed_cases += counts.parsed_cases;
                         parent.failure_cases += counts.failure_cases;
                         parent.error_cases += counts.error_cases;
                     }
@@ -195,18 +207,21 @@ pub fn parse_junit(xml: &str) -> std::result::Result<Vec<JunitCase>, String> {
         }
         match tag {
             "testsuites" | "testsuite" => {
-                let parse_count = |key: &str| -> std::result::Result<usize, String> {
-                    match attrs.iter().find(|(k, _)| k == key) {
-                        None => Ok(0),
-                        Some((_, raw)) => raw.trim().parse::<usize>().map_err(|_| {
-                            format!("invalid JUnit <{tag}> `{key}` attribute {raw:?}")
-                        }),
-                    }
-                };
+                let parse_optional_count =
+                    |key: &str| -> std::result::Result<Option<usize>, String> {
+                        match attrs.iter().find(|(k, _)| k == key) {
+                            None => Ok(None),
+                            Some((_, raw)) => raw.trim().parse::<usize>().map(Some).map_err(|_| {
+                                format!("invalid JUnit <{tag}> `{key}` attribute {raw:?}")
+                            }),
+                        }
+                    };
                 let counts = SuiteCounts {
                     tag: tag.to_owned(),
-                    declared_failures: parse_count("failures")?,
-                    declared_errors: parse_count("errors")?,
+                    declared_tests: parse_optional_count("tests")?,
+                    declared_failures: parse_optional_count("failures")?.unwrap_or(0),
+                    declared_errors: parse_optional_count("errors")?.unwrap_or(0),
+                    parsed_cases: 0,
                     failure_cases: 0,
                     error_cases: 0,
                 };
@@ -232,6 +247,9 @@ pub fn parse_junit(xml: &str) -> std::result::Result<Vec<JunitCase>, String> {
                     result: CaseResult::Passed,
                 };
                 if empty {
+                    if let Some(suite) = suite_stack.last_mut() {
+                        suite.parsed_cases += 1;
+                    }
                     cases.push(case);
                 } else {
                     current_has_failure = false;
@@ -436,6 +454,36 @@ fn find_unique_rule<'a>(
     Ok(matched)
 }
 
+fn merge_resolved_rule<'a>(
+    current: Option<ResolvedSarifRule<'a>>,
+    candidate: Option<ResolvedSarifRule<'a>>,
+    context: &str,
+) -> std::result::Result<Option<ResolvedSarifRule<'a>>, String> {
+    match (current, candidate) {
+        (Some(a), Some(b)) if (a.component, a.index) != (b.component, b.index) => {
+            Err(format!("{context} has inconsistent SARIF rule selectors"))
+        }
+        (Some(a), _) => Ok(Some(a)),
+        (None, b) => Ok(b),
+    }
+}
+
+fn check_resolved_rule_field(
+    resolved: Option<ResolvedSarifRule<'_>>,
+    field: &str,
+    expected: &str,
+    context: &str,
+) -> std::result::Result<(), String> {
+    if let Some(res) = resolved
+        && res.rule.get(field).and_then(Value::as_str) != Some(expected)
+    {
+        return Err(format!(
+            "{context} has inconsistent SARIF rule selectors: {field} {expected:?} does not match resolved rule"
+        ));
+    }
+    Ok(())
+}
+
 fn resolve_descriptor_ref<'a>(
     rule_ref: &'a serde_json::Map<String, Value>,
     driver: &'a serde_json::Map<String, Value>,
@@ -450,6 +498,7 @@ fn resolve_descriptor_ref<'a>(
         extensions,
         context,
     )?;
+    let mut resolved = None;
     if let Some(idx_val) = rule_ref.get("index") {
         let idx = idx_val
             .as_i64()
@@ -459,35 +508,32 @@ fn resolve_descriptor_ref<'a>(
             let rule = rules
                 .get(index)
                 .ok_or_else(|| format!("{context}.index {index} is out of bounds"))?;
-            return Ok((
+            resolved = Some(ResolvedSarifRule {
                 component,
-                Some(ResolvedSarifRule {
-                    component,
-                    index,
-                    rule,
-                }),
-            ));
+                index,
+                rule,
+            });
         }
     }
     if let Some(guid_val) = rule_ref.get("guid") {
         let guid = guid_val
             .as_str()
             .ok_or_else(|| format!("{context}.guid must be a string"))?;
-        return Ok((
-            component,
-            find_unique_rule(component, rules, "guid", guid, context)?,
-        ));
+        let by_guid = find_unique_rule(component, rules, "guid", guid, context)?;
+        resolved = merge_resolved_rule(resolved, by_guid, context)?;
+        check_resolved_rule_field(resolved, "guid", guid, context)?;
     }
     if let Some(id_val) = rule_ref.get("id") {
         let id = id_val
             .as_str()
             .ok_or_else(|| format!("{context}.id must be a string"))?;
-        return Ok((
-            component,
-            find_unique_rule(component, rules, "id", id, context)?,
-        ));
+        if !id.is_empty() {
+            let by_id = find_unique_rule(component, rules, "id", id, context)?;
+            resolved = merge_resolved_rule(resolved, by_id, context)?;
+            check_resolved_rule_field(resolved, "id", id, context)?;
+        }
     }
-    Ok((component, None))
+    Ok((component, resolved))
 }
 
 fn resolve_sarif_rule<'a>(
@@ -498,25 +544,32 @@ fn resolve_sarif_rule<'a>(
     rule_id: &str,
     context: &str,
 ) -> std::result::Result<(SarifComponent, Option<ResolvedSarifRule<'a>>), String> {
-    let (component, rules) = if let Some(rule_ref_val) = result.get("rule") {
+    let (component, rules, mut resolved) = if let Some(rule_ref_val) = result.get("rule") {
         let rule_ref = rule_ref_val
             .as_object()
             .ok_or_else(|| format!("{context}.rule must be an object"))?;
         let rule_ctx = format!("{context}.rule");
         let (component, resolved) =
             resolve_descriptor_ref(rule_ref, driver, driver_rules, extensions, &rule_ctx)?;
-        if resolved.is_some() {
-            return Ok((component, resolved));
+        if !rule_id.is_empty()
+            && let Some(ref_id) = rule_ref.get("id").and_then(Value::as_str)
+            && !ref_id.is_empty()
+            && ref_id != rule_id
+        {
+            return Err(format!(
+                "{context} has inconsistent SARIF rule selectors: ruleId {rule_id:?} disagrees with rule.id {ref_id:?}"
+            ));
         }
-        resolve_sarif_component(
+        let (_, rules) = resolve_sarif_component(
             rule_ref.get("toolComponent"),
             driver,
             driver_rules,
             extensions,
             &rule_ctx,
-        )?
+        )?;
+        (component, rules, resolved)
     } else {
-        (SarifComponent::Driver, driver_rules)
+        (SarifComponent::Driver, driver_rules, None)
     };
     if let Some(idx_val) = result.get("ruleIndex") {
         let idx = idx_val
@@ -527,23 +580,20 @@ fn resolve_sarif_rule<'a>(
             let rule = rules
                 .get(index)
                 .ok_or_else(|| format!("{context}.ruleIndex {index} is out of bounds"))?;
-            return Ok((
+            let by_index = Some(ResolvedSarifRule {
                 component,
-                Some(ResolvedSarifRule {
-                    component,
-                    index,
-                    rule,
-                }),
-            ));
+                index,
+                rule,
+            });
+            resolved = merge_resolved_rule(resolved, by_index, context)?;
         }
     }
     if !rule_id.is_empty() {
-        return Ok((
-            component,
-            find_unique_rule(component, rules, "id", rule_id, context)?,
-        ));
+        let by_id = find_unique_rule(component, rules, "id", rule_id, context)?;
+        resolved = merge_resolved_rule(resolved, by_id, context)?;
+        check_resolved_rule_field(resolved, "id", rule_id, context)?;
     }
-    Ok((component, None))
+    Ok((component, resolved))
 }
 
 fn parse_invocation_overrides<'a>(
@@ -1170,6 +1220,29 @@ mod tests {
     }
 
     #[test]
+    fn junit_validates_declared_test_counts() {
+        for bad in [
+            r#"<testsuite name="s" tests="2"><testcase name="a"/></testsuite>"#,
+            r#"<testsuite name="s" tests="0"><testcase name="a"/></testsuite>"#,
+            r#"<testsuite name="s" tests="1"/>"#,
+            r#"<testsuites tests="3"><testsuite name="s1" tests="1"><testcase name="a"/></testsuite><testsuite name="s2" tests="1"><testcase name="b"/></testsuite></testsuites>"#,
+            r#"<testsuite name="s" tests="abc"><testcase name="a"/></testsuite>"#,
+            r#"<testsuite name="s" tests="-1"><testcase name="a"/></testsuite>"#,
+        ] {
+            assert!(parse_junit(bad).is_err(), "expected error for {bad}");
+        }
+
+        for good in [
+            r#"<testsuite name="s" tests="0"/>"#,
+            r#"<testsuite name="s" tests="2"><testcase name="a"/><testcase name="b"><skipped/></testcase></testsuite>"#,
+            r#"<testsuites tests="3"><testsuite name="s1" tests="1"><testcase name="a"/></testsuite><testsuite name="s2" tests="2"><testcase name="b"><skipped/></testcase><testcase name="c"><failure message="x"/></testcase></testsuite></testsuites>"#,
+            r#"<testsuites><testsuite name="s"><testcase name="a"/></testsuite></testsuites>"#,
+        ] {
+            assert!(parse_junit(good).is_ok(), "expected ok for {good}");
+        }
+    }
+
+    #[test]
     fn sarif_rejects_failed_invocations_and_resolves_rule_severities() {
         let failed_inv: Value = serde_json::from_str(
             r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"clippy"}},"invocations":[{"executionSuccessful":false}],"results":[]}]}"#,
@@ -1344,6 +1417,55 @@ mod tests {
             parsed.iter().map(|r| r.level.as_str()).collect::<Vec<_>>(),
             ["warning", "warning", "error", "error"]
         );
+    }
+
+    #[test]
+    fn sarif_rejects_inconsistent_rule_selectors() {
+        let rules = r#"[{"id":"no-eval","guid":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","defaultConfiguration":{"level":"error"}},{"id":"style","guid":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","defaultConfiguration":{"level":"warning"}}]"#;
+        for result_json in [
+            r#"{"ruleId":"no-eval","ruleIndex":1,"message":{"text":"m"}}"#,
+            r#"{"ruleId":"unknown","ruleIndex":1,"message":{"text":"m"}}"#,
+            r#"{"rule":{"id":"no-eval","index":1},"message":{"text":"m"}}"#,
+            r#"{"rule":{"guid":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","index":1},"message":{"text":"m"}}"#,
+            r#"{"rule":{"guid":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","id":"style"},"message":{"text":"m"}}"#,
+            r#"{"rule":{"index":0},"ruleIndex":1,"message":{"text":"m"}}"#,
+            r#"{"rule":{"index":1},"ruleId":"no-eval","message":{"text":"m"}}"#,
+        ] {
+            let doc = format!(
+                r#"{{"version":"2.1.0","runs":[{{"tool":{{"driver":{{"name":"eslint","rules":{rules}}}}},"results":[{result_json}]}}]}}"#
+            );
+            let v: Value = serde_json::from_str(&doc).unwrap();
+            assert!(
+                parse_sarif(&v).is_err(),
+                "expected error for inconsistent selector {result_json}"
+            );
+        }
+
+        let no_rules_mismatch: Value = serde_json::from_str(
+            r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"eslint"}},"results":[{"ruleId":"no-eval","rule":{"id":"style"},"message":{"text":"m"}}]}]}"#,
+        )
+        .unwrap();
+        assert!(parse_sarif(&no_rules_mismatch).is_err());
+
+        let override_mismatch: Value = serde_json::from_str(&format!(
+            r#"{{"version":"2.1.0","runs":[{{"tool":{{"driver":{{"name":"eslint","rules":{rules}}}}},"invocations":[{{"executionSuccessful":true,"ruleConfigurationOverrides":[{{"descriptor":{{"id":"no-eval","index":1}},"configuration":{{"level":"error"}}}}]}}],"results":[]}}]}}"#
+        ))
+        .unwrap();
+        assert!(parse_sarif(&override_mismatch).is_err());
+
+        let consistent: Value = serde_json::from_str(&format!(
+            r#"{{"version":"2.1.0","runs":[{{"tool":{{"driver":{{"name":"eslint","rules":{rules}}}}},"results":[
+              {{"ruleId":"no-eval","ruleIndex":0,"message":{{"text":"m1"}}}},
+              {{"ruleId":"no-eval","ruleIndex":0,"rule":{{"id":"no-eval","guid":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","index":0}},"message":{{"text":"m2"}}}}
+            ]}}]}}"#
+        ))
+        .unwrap();
+        let parsed = parse_sarif(&consistent).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].level, "error");
+        assert_eq!(parsed[0].rule, "no-eval");
+        assert_eq!(parsed[1].level, "error");
+        assert_eq!(parsed[1].rule, "no-eval");
     }
 
     #[test]

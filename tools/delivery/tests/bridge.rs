@@ -819,3 +819,201 @@ fn red_reporter_honors_loop_shadowing_of_outer_when_result() {
         .collect();
     assert_eq!(observed, vec![false, false, true]);
 }
+
+#[test]
+fn red_reporter_traces_safe_derived_aliases_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let spec_file = root.join("derived-alias.spec.ts");
+    let report_file = root.join("red-report.json");
+    let source = concat!(
+        "test(\"@AC-1 derived trim alias\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ stdout: \" ok \" }));\n",
+        "  const output = result.stdout.trim();\n",
+        "  expect(output).toBe(\"ok\");\n",
+        "});\n",
+        "test(\"@AC-2 unrelated method alias\", async () => {\n",
+        "  const result = await when(\"run\", async () => ({ unrelated: () => \"ok\" }));\n",
+        "  const output = result.unrelated();\n",
+        "  expect(output).toBe(\"ok\");\n",
+        "});\n",
+    );
+    std::fs::write(&spec_file, source).unwrap();
+
+    let reporter = workspace_root().join("tools/delivery/src/red-reporter.mjs");
+    let script = concat!(
+        "import { pathToFileURL } from 'node:url';\n",
+        "const { default: RedReporter } = await import(pathToFileURL(process.argv[1]).href);\n",
+        "const specFile = process.argv[2];\n",
+        "const outFile = process.argv[3];\n",
+        "const rootDir = process.argv[4];\n",
+        "process.env.APERTURE_RED_REPORT = outFile;\n",
+        "const reporter = new RedReporter();\n",
+        "reporter.onBegin({ rootDir });\n",
+        "const cases = [\n",
+        "  { id: '1', title: '@AC-1 derived trim alias', testLine: 1, expectLine: 4, expectCol: 3 },\n",
+        "  { id: '2', title: '@AC-2 unrelated method alias', testLine: 6, expectLine: 9, expectCol: 3 },\n",
+        "];\n",
+        "for (const c of cases) {\n",
+        "  const test = { id: c.id, title: c.title, location: { file: specFile, line: c.testLine } };\n",
+        "  reporter.onTestBegin(test);\n",
+        "  reporter.onTestEnd(test, {\n",
+        "    status: 'failed',\n",
+        "    errors: [],\n",
+        "    steps: [{\n",
+        "      title: 'Then',\n",
+        "      error: null,\n",
+        "      steps: [{\n",
+        "        category: 'expect',\n",
+        "        title: 'expect(received).toBe(expected)',\n",
+        "        location: { file: specFile, line: c.expectLine, column: c.expectCol },\n",
+        "        error: { message: 'expected ok', stack: '' },\n",
+        "        steps: [],\n",
+        "      }],\n",
+        "    }],\n",
+        "  });\n",
+        "}\n",
+        "reporter.onEnd({ status: 'failed' });\n",
+    );
+    let output = Command::new("node")
+        .current_dir(workspace_root())
+        .arg("--input-type=module")
+        .arg("-e")
+        .arg(script)
+        .arg(&reporter)
+        .arg(&spec_file)
+        .arg(&report_file)
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&report_file).unwrap()).unwrap();
+    let specs = report["suites"][0]["specs"].as_array().unwrap();
+    assert_eq!(specs.len(), 2, "{report}");
+    let observed: Vec<bool> = specs
+        .iter()
+        .map(|spec| {
+            spec["tests"][0]["results"][0]["steps"][0]["expectSteps"][0]["observesNearestWhen"]
+                .as_bool()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(observed, vec![true, false]);
+}
+
+#[test]
+fn red_reporter_prefers_executed_when_location_over_unexecuted_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let spec_file = root.join("executed-when.spec.ts");
+    let report_file = root.join("red-report.json");
+    let source = concat!(
+        "test(\"@AC-1 executed when before unexecuted branch\", async () => {\n",
+        "  const result = await when(\"planned\", async () => ({ output: \"old\" }));\n",
+        "  if (false) {\n",
+        "    await when(\"unused\", async () => ({ output: \"other\" }));\n",
+        "  }\n",
+        "  await then(\"the output contains new\", () => {\n",
+        "    expect(result.output).toContain(\"new\");\n",
+        "  });\n",
+        "});\n",
+        "test(\"@AC-2 earlier when after later executed when\", async () => {\n",
+        "  const first = await when(\"first\", async () => ({ output: \"old\" }));\n",
+        "  await when(\"second\", async () => ({ output: \"other\" }));\n",
+        "  await then(\"the output contains new\", () => {\n",
+        "    expect(first.output).toContain(\"new\");\n",
+        "  });\n",
+        "});\n",
+        "test(\"@AC-3 when inside unrelated helper\", async () => {\n",
+        "  async function helper() {\n",
+        "    return await when(\"helper\", async () => ({ output: \"old\" }));\n",
+        "  }\n",
+        "  const result = await helper();\n",
+        "  await then(\"the output contains new\", () => {\n",
+        "    expect(result.output).toContain(\"new\");\n",
+        "  });\n",
+        "});\n",
+    );
+    std::fs::write(&spec_file, source).unwrap();
+
+    let reporter = workspace_root().join("tools/delivery/src/red-reporter.mjs");
+    let script = concat!(
+        "import { pathToFileURL } from 'node:url';\n",
+        "const { default: RedReporter } = await import(pathToFileURL(process.argv[1]).href);\n",
+        "const specFile = process.argv[2];\n",
+        "const outFile = process.argv[3];\n",
+        "const rootDir = process.argv[4];\n",
+        "process.env.APERTURE_RED_REPORT = outFile;\n",
+        "const reporter = new RedReporter();\n",
+        "reporter.onBegin({ rootDir });\n",
+        "const cases = [\n",
+        "  { id: '1', title: '@AC-1 executed when before unexecuted branch', testLine: 1, whenTitle: 'When planned', whenLine: 2, whenCol: 24, expectLine: 7, expectCol: 5 },\n",
+        "  { id: '2', title: '@AC-2 earlier when after later executed when', testLine: 10, whenTitle: 'When second', whenLine: 12, whenCol: 9, expectLine: 14, expectCol: 5 },\n",
+        "  { id: '3', title: '@AC-3 when inside unrelated helper', testLine: 17, whenTitle: 'When helper', whenLine: 19, whenCol: 18, expectLine: 23, expectCol: 5 },\n",
+        "];\n",
+        "for (const c of cases) {\n",
+        "  const test = { id: c.id, title: c.title, location: { file: specFile, line: c.testLine } };\n",
+        "  reporter.onTestBegin(test);\n",
+        "  reporter.onTestEnd(test, {\n",
+        "    status: 'failed',\n",
+        "    errors: [],\n",
+        "    steps: [\n",
+        "      {\n",
+        "        title: c.whenTitle,\n",
+        "        location: { file: specFile, line: c.whenLine, column: c.whenCol },\n",
+        "        error: null,\n",
+        "        steps: [],\n",
+        "      },\n",
+        "      {\n",
+        "        title: 'Then the output contains new',\n",
+        "        error: null,\n",
+        "        steps: [{\n",
+        "          category: 'expect',\n",
+        "          title: 'expect(received).toContain(expected)',\n",
+        "          location: { file: specFile, line: c.expectLine, column: c.expectCol },\n",
+        "          error: { message: 'expected new', stack: '' },\n",
+        "          steps: [],\n",
+        "        }],\n",
+        "      },\n",
+        "    ],\n",
+        "  });\n",
+        "}\n",
+        "reporter.onEnd({ status: 'failed' });\n",
+    );
+    let output = Command::new("node")
+        .current_dir(workspace_root())
+        .arg("--input-type=module")
+        .arg("-e")
+        .arg(script)
+        .arg(&reporter)
+        .arg(&spec_file)
+        .arg(&report_file)
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&report_file).unwrap()).unwrap();
+    let specs = report["suites"][0]["specs"].as_array().unwrap();
+    assert_eq!(specs.len(), 3, "{report}");
+    let observed: Vec<bool> = specs
+        .iter()
+        .map(|spec| {
+            spec["tests"][0]["results"][0]["steps"][1]["expectSteps"][0]["observesNearestWhen"]
+                .as_bool()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(observed, vec![true, false, false]);
+}

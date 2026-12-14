@@ -101,7 +101,7 @@ pub struct Probe {
     pub name: &'static str,
     pub found: Option<String>,
     pub problem: String,
-    pub fix: &'static str,
+    pub fix: String,
 }
 
 impl Probe {
@@ -229,8 +229,9 @@ fn bazel_on_path(
 fn probe(
     name: &'static str,
     result: std::result::Result<String, String>,
-    fix: &'static str,
+    fix: impl Into<String>,
 ) -> Probe {
+    let fix = fix.into();
     match result {
         Ok(found) => Probe {
             name,
@@ -247,21 +248,27 @@ fn probe(
     }
 }
 
-pub fn run(repo: &Repo) -> Vec<Probe> {
-    let docker = match output("docker", &["--version"]) {
-        Err(problem) => Err(problem),
-        Ok(_) => docker_server(output(
-            "docker",
-            &["version", "--format", "{{.Server.Version}}"],
-        )),
-    };
-    let compose = docker_compose_plugin(output("docker", &["compose", "version"]));
-    let bazel = {
-        let found = output("bazel", &["--version"]);
-        let bazelisk_present = found.is_err() && output("bazelisk", &["--version"]).is_ok();
-        bazel_on_path(found, bazelisk_present)
+fn shell_arg(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b':'))
+    {
+        text.into_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+fn acceptance_probe(repo: &Repo) -> Probe {
+    let display_dir = if repo.tooling == repo.root {
+        PathBuf::from(repo::ACCEPTANCE)
+    } else {
+        repo.tooling.join(repo::ACCEPTANCE)
     };
     let modules = repo.tooling.join(repo::ACCEPTANCE).join("node_modules");
+    let display_modules = display_dir.join("node_modules");
     let acceptance = ["@playwright/test", "@cucumber/gherkin"]
         .iter()
         .map(|package| {
@@ -276,18 +283,44 @@ pub fn run(repo: &Repo) -> Vec<Probe> {
                 })
                 .ok_or_else(|| {
                     format!(
-                        "{package} is not installed in {}/node_modules",
-                        repo::ACCEPTANCE
+                        "{package} is not installed in {}",
+                        display_modules.display()
                     )
                 })
         })
         .collect::<std::result::Result<Vec<_>, _>>()
         .map(|found| found.join(", "));
+    probe(
+        "Acceptance tests",
+        acceptance,
+        format!("run `pnpm install --dir {}`", shell_arg(&display_dir)),
+    )
+}
+
+pub fn run(repo: &Repo) -> Vec<Probe> {
+    let docker = match output("docker", &["--version"]) {
+        Err(problem) => Err(problem),
+        Ok(_) => docker_server(output(
+            "docker",
+            &["version", "--format", "{{.Server.Version}}"],
+        )),
+    };
+    let compose = docker_compose_plugin(output("docker", &["compose", "version"]));
+    let bazel = {
+        let found = output("bazel", &["--version"]);
+        let bazelisk_present = found.is_err() && output("bazelisk", &["--version"]).is_ok();
+        bazel_on_path(found, bazelisk_present)
+    };
     vec![
         probe(
             "Git",
             check_git_version(output("git", &["--version"])),
             "install or upgrade Git to 2.36 or newer (https://git-scm.com, `brew upgrade git`, or your OS package manager); merge-commit role checks require `git show --remerge-diff`",
+        ),
+        probe(
+            "tar",
+            output("tar", &["--version"]),
+            "install `tar` (your OS package manager, e.g. `apt install tar` or `brew install gnu-tar`) so `aperture dev role start` can unpack role exports",
         ),
         probe(
             "Docker",
@@ -314,11 +347,7 @@ pub fn run(repo: &Repo) -> Vec<Probe> {
             pnpm_version(&repo.root),
             "run `corepack enable` to get the pnpm version in package.json",
         ),
-        probe(
-            "Acceptance tests",
-            acceptance,
-            "run `pnpm install --dir tests/acceptance`",
-        ),
+        acceptance_probe(repo),
     ]
 }
 
@@ -464,5 +493,51 @@ mod tests {
                 "{bad}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn doctor_run_includes_tar_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repo::new(dir.path().to_path_buf(), None);
+        let probes = run(&repo);
+        let tar = probes.iter().find(|p| p.name == "tar");
+        assert!(tar.is_some(), "expected a tar probe in {probes:?}");
+        assert!(tar.unwrap().fix.contains("tar"));
+    }
+
+    #[test]
+    fn acceptance_probe_uses_tooling_checkout_in_diagnostic_and_fix() {
+        let root = tempfile::tempdir().unwrap();
+        let tooling = tempfile::tempdir().unwrap();
+
+        let same = Repo::new(root.path().to_path_buf(), None);
+        let same_probe = acceptance_probe(&same);
+        assert!(!same_probe.ok());
+        assert!(
+            same_probe.problem.contains("tests/acceptance/node_modules"),
+            "{}",
+            same_probe.problem
+        );
+        assert_eq!(same_probe.fix, "run `pnpm install --dir tests/acceptance`");
+
+        let separate = Repo::new(
+            root.path().to_path_buf(),
+            Some(tooling.path().to_path_buf()),
+        );
+        let separate_probe = acceptance_probe(&separate);
+        let expected_dir = tooling.path().join(repo::ACCEPTANCE);
+        let expected_modules = expected_dir.join("node_modules");
+        assert!(!separate_probe.ok());
+        assert!(
+            separate_probe
+                .problem
+                .contains(&expected_modules.display().to_string()),
+            "{}",
+            separate_probe.problem
+        );
+        assert_eq!(
+            separate_probe.fix,
+            format!("run `pnpm install --dir {}`", shell_arg(&expected_dir))
+        );
     }
 }
