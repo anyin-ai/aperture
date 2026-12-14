@@ -188,11 +188,23 @@ impl Drop for DirCleanup<'_> {
     }
 }
 
-struct FileCleanup<'a>(&'a Path);
+struct ExportArchive {
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+}
 
-impl Drop for FileCleanup<'_> {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(self.0);
+impl ExportArchive {
+    fn new() -> Result<Self> {
+        let dir = tempfile::Builder::new()
+            .prefix("aperture-export-")
+            .tempdir()
+            .map_err(|error| Error::io(&std::env::temp_dir(), &error))?;
+        let path = dir.path().join("export.tar");
+        Ok(Self { _dir: dir, path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
     }
 }
 
@@ -222,9 +234,8 @@ fn export(
         )));
     }
     std::fs::create_dir_all(directory).map_err(|error| Error::io(directory, &error))?;
-    let archive = std::env::temp_dir().join(format!("aperture-export-{}.tar", std::process::id()));
-    let _archive_cleanup = FileCleanup(&archive);
-    let archive_text = archive.display().to_string();
+    let archive = ExportArchive::new()?;
+    let archive_text = archive.path().display().to_string();
     let mut args = vec![
         "--literal-pathspecs",
         "archive",
@@ -1728,5 +1739,26 @@ commit_trailers:
         assert!(export_dir.join("specs/002-sign-in/café.md").is_file());
         assert!(export_dir.join("docs/note[1].md").is_file());
         assert!(export_dir.join("docs/plain.md").is_file());
+    }
+
+    #[test]
+    fn export_archives_are_isolated_and_cleaned_up() {
+        let first = ExportArchive::new().unwrap();
+        let second = ExportArchive::new().unwrap();
+        assert_ne!(first.path(), second.path());
+        assert_ne!(first.path().parent(), second.path().parent());
+
+        std::fs::write(first.path(), b"first").unwrap();
+        std::fs::write(second.path(), b"second").unwrap();
+        let first_dir = first.path().parent().unwrap().to_path_buf();
+        let second_path = second.path().to_path_buf();
+
+        drop(first);
+        assert!(!first_dir.exists());
+        assert_eq!(std::fs::read(&second_path).unwrap(), b"second");
+
+        let second_dir = second_path.parent().unwrap().to_path_buf();
+        drop(second);
+        assert!(!second_dir.exists());
     }
 }
