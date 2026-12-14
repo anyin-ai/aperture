@@ -365,11 +365,12 @@ fn verify(repo: &Repo, command: Verify) -> Outcome {
             reports,
         } => {
             let dir = repo.resolve(&spec)?;
+            let explicit_reports = reports.is_some();
             let options =
                 verify::Options::new(repo, base, reports.map(|path| absolute(repo, &path)));
             let base = aperture_delivery::git::merge_base(&repo.root, options.base.as_deref())?;
             let existing = match Scorecard::load(repo, &dir)? {
-                Some(existing) if show_packet && !json => {
+                Some(existing) if show_packet && !json && !explicit_reports => {
                     match existing.staleness(repo, &dir, &base)? {
                         None => Some(existing),
                         Some(stale) => {

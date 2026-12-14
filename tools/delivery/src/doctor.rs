@@ -173,6 +173,34 @@ fn docker_server(
     }
 }
 
+fn docker_compose_plugin(
+    version: std::result::Result<String, String>,
+) -> std::result::Result<String, String> {
+    match version {
+        Ok(version) if !version.is_empty() => Ok(version),
+        Ok(_) => {
+            Err("the Docker Compose v2 plugin (`docker compose`) returned no version".to_owned())
+        }
+        Err(problem) => Err(format!(
+            "the Docker Compose v2 plugin (`docker compose`) is missing or failed: {problem}"
+        )),
+    }
+}
+
+fn bazel_on_path(
+    bazel: std::result::Result<String, String>,
+    bazelisk_present: bool,
+) -> std::result::Result<String, String> {
+    match bazel {
+        Ok(version) if !version.is_empty() => Ok(version),
+        Ok(_) => Err("`bazel --version` returned no output".to_owned()),
+        Err(problem) if bazelisk_present => Err(format!(
+            "`bazel` is not on the PATH (`bazelisk` is installed, but `./aperture` invokes `bazel`): {problem}"
+        )),
+        Err(problem) => Err(problem),
+    }
+}
+
 fn probe(
     name: &'static str,
     result: std::result::Result<String, String>,
@@ -202,7 +230,12 @@ pub fn run(repo: &Repo) -> Vec<Probe> {
             &["version", "--format", "{{.Server.Version}}"],
         )),
     };
-    let bazel = output("bazel", &["--version"]).or_else(|_| output("bazelisk", &["--version"]));
+    let compose = docker_compose_plugin(output("docker", &["compose", "version"]));
+    let bazel = {
+        let found = output("bazel", &["--version"]);
+        let bazelisk_present = found.is_err() && output("bazelisk", &["--version"]).is_ok();
+        bazel_on_path(found, bazelisk_present)
+    };
     let modules = repo.tooling.join(repo::ACCEPTANCE).join("node_modules");
     let acceptance = ["@playwright/test", "@cucumber/gherkin"]
         .iter()
@@ -235,6 +268,11 @@ pub fn run(repo: &Repo) -> Vec<Probe> {
             "Docker",
             docker,
             "start Docker (Docker Desktop, Colima, or `sudo systemctl start docker`), check that `docker info` works, then run `aperture dev doctor` again",
+        ),
+        probe(
+            "Docker Compose",
+            compose,
+            "install the Docker Compose v2 plugin so `docker compose version` succeeds",
         ),
         probe(
             "Bazel",
@@ -348,5 +386,30 @@ mod tests {
             let err = check_git_version(Ok(old.into())).unwrap_err();
             assert!(err.contains("2.36"), "{old}: {err}");
         }
+    }
+
+    #[test]
+    fn bazel_requires_bazel_on_path_even_when_bazelisk_exists() {
+        assert_eq!(
+            bazel_on_path(Ok("bazel 9.0.1".into()), false).unwrap(),
+            "bazel 9.0.1"
+        );
+        let err = bazel_on_path(Err("`bazel` is not on the PATH".into()), true).unwrap_err();
+        assert!(err.contains("`bazel` is not on the PATH"), "{err}");
+        assert!(err.contains("bazelisk"), "{err}");
+    }
+
+    #[test]
+    fn docker_compose_plugin_is_checked_separately() {
+        assert_eq!(
+            docker_compose_plugin(Ok("Docker Compose version v5.5.0".into())).unwrap(),
+            "Docker Compose version v5.5.0"
+        );
+        assert!(docker_compose_plugin(Ok(String::new())).is_err());
+        assert!(
+            docker_compose_plugin(Err("unknown command: compose".into()))
+                .unwrap_err()
+                .contains("docker compose")
+        );
     }
 }

@@ -84,7 +84,7 @@ pub fn render(repo: &Repo, spec: &SpecDir, scorecard: &Scorecard, base: &str) ->
                 .unwrap_or_else(|| "None recorded in verification.md.".to_owned()),
             5 => not_verified(scorecard, written(index, title)),
             6 => where_to_read(repo, base, written(index, title))?,
-            _ => scorecard_table(scorecard),
+            _ => scorecard_table(scorecard, written(index, title)),
         };
         out.push_str(body.trim_end());
         out.push('\n');
@@ -174,7 +174,7 @@ fn where_to_read(repo: &Repo, base: &str, written: Option<String>) -> Result<Str
     })
 }
 
-fn scorecard_table(scorecard: &Scorecard) -> String {
+fn scorecard_table(scorecard: &Scorecard, written: Option<String>) -> String {
     let mut out =
         String::from("| Check | Status | Metric | Threshold | Route |\n|---|---|---|---|---|\n");
     for entry in &scorecard.entries {
@@ -193,6 +193,9 @@ fn scorecard_table(scorecard: &Scorecard) -> String {
         "\nCommit `{}`, base `{}`, environment {}.\n",
         scorecard.commit, scorecard.base, scorecard.environment
     );
+    if let Some(written) = written {
+        let _ = write!(out, "\n{written}\n");
+    }
     out
 }
 
@@ -256,5 +259,27 @@ mod tests {
             None
         );
         assert_eq!(written_section(wrong_ordinal, 5, "Not verified"), None);
+    }
+
+    #[test]
+    fn scorecard_table_preserves_verifier_written_provenance() {
+        let scorecard = Scorecard {
+            spec: Some("001-good".into()),
+            state: Some("delivered".into()),
+            tier: Some(1),
+            commit: "a".repeat(40),
+            base: "b".repeat(40),
+            environment: "local".into(),
+            status: Status::Pass,
+            entries: vec![],
+        };
+        let rendered = scorecard_table(
+            &scorecard,
+            Some("Last implementer commit verified: `deadbeef1234`\nCI run: 999".into()),
+        );
+        assert!(rendered.contains("| Check | Status | Metric | Threshold | Route |"));
+        assert!(rendered.contains("Commit `aaaa"));
+        assert!(rendered.contains("Last implementer commit verified: `deadbeef1234`"));
+        assert!(rendered.contains("CI run: 999"));
     }
 }
