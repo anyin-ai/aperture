@@ -954,14 +954,16 @@ pub struct LockResult {
     pub product: Option<String>,
 }
 
-pub const SHARED_RED_INPUTS: [&str; 7] = [
+pub const SHARED_RED_INPUTS: [&str; 9] = [
     "tests/acceptance/_harness/",
     "tests/acceptance/playwright.config.ts",
     "tests/acceptance/package.json",
     "tests/acceptance/tsconfig.json",
     "pnpm-lock.yaml",
-    "quality/review-rules.yaml",
-    "docs/glossary.md",
+    "AGENTS.md",
+    "docs/",
+    "quality/",
+    "specs/",
 ];
 
 pub fn is_commit_sha(value: &str) -> bool {
@@ -982,6 +984,9 @@ fn is_shared_red_path(path: &str) -> bool {
 }
 
 fn is_pre_lock_red_path(spec: &SpecDir, lock: &Lock, path: &str) -> bool {
+    if path == spec.lock() {
+        return false;
+    }
     is_shared_red_path(path)
         || path == spec.spec()
         || path == spec.plan()
@@ -1784,6 +1789,34 @@ fn select_product_base(repo: &Repo, spec: &SpecDir, trusted_base: &str) -> Resul
     Ok(base_lock.base)
 }
 
+struct SpecWriterLock {
+    file: std::fs::File,
+}
+
+impl SpecWriterLock {
+    fn acquire(repo: &Repo, spec: &SpecDir) -> Result<Self> {
+        #[cfg(unix)]
+        let path = repo.path(&spec.dir());
+        #[cfg(not(unix))]
+        let path = repo.path(&spec.spec());
+        let file = std::fs::File::open(&path).map_err(|error| Error::io(&path, &error))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { file }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(Error::new(format!(
+                "another `aperture dev spec lock` is already running for spec {}; wait for it to finish before retrying",
+                spec.name
+            ))),
+            Err(std::fs::TryLockError::Error(error)) => Err(Error::io(&path, &error)),
+        }
+    }
+}
+
+impl Drop for SpecWriterLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
 pub fn lock(
     repo: &Repo,
     spec: &SpecDir,
@@ -1815,6 +1848,11 @@ pub fn lock(
         Some((metadata, staged))
     } else {
         None
+    };
+    let _writer_lock = if check_only {
+        None
+    } else {
+        Some(SpecWriterLock::acquire(repo, spec)?)
     };
     let rules_text = crate::error::read(&repo.tooling.join(crate::rules::REVIEW_RULES))?;
     let glossary_text = crate::error::read(&repo.path("docs/glossary.md"))?;
@@ -3306,5 +3344,86 @@ mod tests {
             drift.iter().any(|item| item.contains("glossary.md")),
             "{drift:?}"
         );
+    }
+
+    #[test]
+    fn spec_writer_lock_blocks_competing_writer_releases_on_drop_and_preserves_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let spec = SpecDir::parse("007-red").unwrap();
+        std::fs::create_dir_all(root.join(spec.dir())).unwrap();
+        std::fs::write(root.join(spec.spec()), "# Spec 007\n").unwrap();
+        let repo = Repo::new(root.to_path_buf(), None);
+
+        let held = SpecWriterLock::acquire(&repo, &spec).unwrap();
+        let busy = SpecWriterLock::acquire(&repo, &spec)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            busy.contains("already running") && busy.contains("007-red"),
+            "{busy}"
+        );
+
+        let lock_busy = lock(&repo, &spec, None, false).unwrap_err().to_string();
+        assert!(
+            lock_busy.contains("already running") && lock_busy.contains("007-red"),
+            "{lock_busy}"
+        );
+
+        let check_err = lock(&repo, &spec, None, true).unwrap_err().to_string();
+        assert!(!check_err.contains("already running"), "{check_err}");
+
+        let entries: Vec<String> = std::fs::read_dir(root.join(spec.dir()))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, ["spec.md"]);
+
+        drop(held);
+        let reacquired = SpecWriterLock::acquire(&repo, &spec);
+        assert!(reacquired.is_ok());
+    }
+
+    #[test]
+    fn red_reuse_paths_cover_staged_trees_exempt_own_pre_lock_and_avoid_false_matches() {
+        let spec = SpecDir::parse("007-red").unwrap();
+        let lock = locked();
+
+        for path in [
+            "AGENTS.md",
+            "docs/adr/0001-tech-stack.md",
+            "quality/roles.yaml",
+            "specs/007-red/spec.md",
+            "specs/008-other/acceptance.lock",
+        ] {
+            assert!(
+                is_pre_lock_red_path(&spec, &lock, path),
+                "pre-lock should include {path}"
+            );
+            assert!(
+                is_post_lock_red_path(&spec, &lock, path),
+                "post-lock should include {path}"
+            );
+        }
+
+        assert!(!is_pre_lock_red_path(&spec, &lock, &spec.lock()));
+        assert!(is_post_lock_red_path(&spec, &lock, &spec.lock()));
+
+        for path in [
+            "AGENTS.md.bak",
+            "docs-extra/guide.md",
+            "quality-extra/roles.yaml",
+            "specs-archive/007-red/spec.md",
+        ] {
+            assert!(
+                !is_pre_lock_red_path(&spec, &lock, path),
+                "pre-lock should ignore {path}"
+            );
+            assert!(
+                !is_post_lock_red_path(&spec, &lock, path),
+                "post-lock should ignore {path}"
+            );
+        }
     }
 }

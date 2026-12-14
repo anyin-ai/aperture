@@ -1933,6 +1933,7 @@ mod tests {
             "{:?}",
             waived.evidence
         );
+        std::fs::remove_file(root.join(delivery.lock())).unwrap();
 
         let normal = SpecDir::parse("001-good").unwrap();
         std::fs::write(root.join("README.md"), "product change\n").unwrap();
