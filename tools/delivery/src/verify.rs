@@ -625,6 +625,70 @@ fn result_text(result: &CaseResult) -> String {
     }
 }
 
+fn replacement_targets_from(spec: &SpecDir, others: &[(SpecDoc, Lock)]) -> Vec<String> {
+    let prefix = format!("{}/", spec.tests());
+    let acceptance_prefix = format!("{}/", repo::ACCEPTANCE);
+    let mut targets = BTreeSet::new();
+    for (other_doc, lock) in others {
+        for item in lock
+            .retires
+            .iter()
+            .filter(|item| item.file.starts_with(&prefix))
+        {
+            let target_tag = item.scenario.rsplit_once(' ').map(|(_, tag)| tag);
+            let declared_tag = target_tag.and_then(|tag| {
+                other_doc
+                    .supersedes
+                    .iter()
+                    .find(|entry| spec.matches(&entry.spec) && entry.tag == tag)
+                    .and_then(|entry| entry.replaced_by.as_deref())
+            });
+            if let (Some(file), Some(tag)) = (item.replacement.as_deref(), declared_tag)
+                && lock
+                    .tests
+                    .iter()
+                    .any(|test| test.file == file && test.scenario == tag)
+                && other_doc.scenario(tag).is_some()
+            {
+                let rel = file.strip_prefix(&acceptance_prefix).unwrap_or(file);
+                targets.insert(rel.to_owned());
+            }
+        }
+    }
+    targets.into_iter().collect()
+}
+
+fn active_replacement_targets(repo: &Repo, spec: &SpecDir) -> Result<Vec<String>> {
+    let mut others = Vec::new();
+    for other in repo.specs()? {
+        if other == *spec || repo.state(&other) != State::Delivered {
+            continue;
+        }
+        let Some(lock) = Lock::load(repo, &other)? else {
+            continue;
+        };
+        let other_doc = SpecDoc::load(repo, &other)?;
+        others.push((other_doc, lock));
+    }
+    Ok(replacement_targets_from(spec, &others))
+}
+
+fn format_acceptance_rerun(spec: &SpecDir, replacements: &[String]) -> String {
+    let mut args = vec![format!("{}/", spec.name)];
+    args.extend(replacements.iter().cloned());
+    format!(
+        "PLAYWRIGHT_JUNIT_OUTPUT_FILE=$PWD/reports/acceptance/{name}.xml pnpm --dir {acceptance} exec playwright test {targets} --reporter=junit",
+        acceptance = repo::ACCEPTANCE,
+        name = spec.name,
+        targets = args.join(" ")
+    )
+}
+
+fn acceptance_rerun(repo: &Repo, spec: &SpecDir) -> Result<String> {
+    let replacements = active_replacement_targets(repo, spec)?;
+    Ok(format_acceptance_rerun(spec, &replacements))
+}
+
 fn acceptance_tests(
     repo: &Repo,
     spec: &SpecDir,
@@ -633,11 +697,7 @@ fn acceptance_tests(
     reports: &Path,
 ) -> Result<Entry> {
     let dir = reports.join("acceptance");
-    let rerun = format!(
-        "PLAYWRIGHT_JUNIT_OUTPUT_FILE=$PWD/reports/acceptance/{name}.xml pnpm --dir {acceptance} exec playwright test {name}/ --reporter=junit",
-        acceptance = repo::ACCEPTANCE,
-        name = spec.name
-    );
+    let rerun = acceptance_rerun(repo, spec)?;
     let entry = Entry::new(ACCEPTANCE_TESTS, Route::Impl, rerun);
     let threshold = "every scenario's test passes";
     if state == State::Approved {
@@ -1308,5 +1368,53 @@ mod tests {
         assert!(delivered_all_skip.metric.contains("1 skipped"));
         let approved_all_skip = unit(dir.path(), State::Approved).unwrap();
         assert_eq!(approved_all_skip.status, Status::Skip);
+    }
+
+    #[test]
+    fn acceptance_rerun_includes_active_cross_spec_replacements() {
+        let good = SpecDir::parse("001-good").unwrap();
+        let sup = SpecDir::parse("011-superseder").unwrap();
+        let sup_doc = SpecDoc::from_parts(
+            sup,
+            "# 011\n\n## Supersedes\n\n- `good @AC-1`. Replaced by `@AC-1`.\n".into(),
+            None,
+            crate::scenarios::Parsed {
+                scenarios: vec![crate::scenarios::Scenario {
+                    title: "Replacement".into(),
+                    line: 10,
+                    tags: vec!["@AC-1".into()],
+                    outline: false,
+                    examples: 0,
+                    steps: vec![],
+                }],
+                errors: vec![],
+            },
+        );
+        let sup_lock = Lock {
+            version: 1,
+            spec: "011-superseder".into(),
+            base: "a".repeat(40),
+            runner: "@playwright/test 1.65.2".into(),
+            harness: BTreeMap::new(),
+            tests: vec![crate::lock::LockedTest {
+                file: "tests/acceptance/011-superseder/ac-1-rep.spec.ts".into(),
+                scenario: "@AC-1".into(),
+                sha256: "b".repeat(64),
+            }],
+            retires: vec![crate::lock::Retired {
+                scenario: "good @AC-1".into(),
+                file: "tests/acceptance/001-good/ac-1.spec.ts".into(),
+                sha256: "c".repeat(64),
+                replacement: Some("tests/acceptance/011-superseder/ac-1-rep.spec.ts".into()),
+            }],
+            support: BTreeMap::new(),
+        };
+        let targets = replacement_targets_from(&good, &[(sup_doc, sup_lock)]);
+        assert_eq!(targets, ["011-superseder/ac-1-rep.spec.ts"]);
+        let rerun = format_acceptance_rerun(&good, &targets);
+        assert!(
+            rerun.contains("001-good/ 011-superseder/ac-1-rep.spec.ts --reporter=junit"),
+            "{rerun}"
+        );
     }
 }

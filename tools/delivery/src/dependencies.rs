@@ -407,6 +407,38 @@ pub fn cargo(metadata: &Value) -> Result<Vec<Package>> {
         .collect())
 }
 
+fn pnpm_split_package(spec: &str) -> Option<(&str, &str)> {
+    let base = pnpm_version(spec)
+        .strip_prefix('/')
+        .unwrap_or_else(|| pnpm_version(spec));
+    if base.len() < 2 {
+        return None;
+    }
+    let split = base[1..].rfind('@')? + 1;
+    let name = &base[..split];
+    let version = &base[split + 1..];
+    (!name.is_empty() && !version.is_empty()).then_some((name, version))
+}
+
+fn pnpm_direct_target<'a>(alias: &'a str, raw_version: &'a str) -> Option<(&'a str, &'a str)> {
+    if raw_version.is_empty()
+        || raw_version.starts_with("link:")
+        || raw_version.starts_with("file:")
+    {
+        return None;
+    }
+    let target = raw_version.strip_prefix("npm:").unwrap_or(raw_version);
+    let base = pnpm_version(target);
+    if base.is_empty() {
+        return None;
+    }
+    if let Some((underlying, version)) = pnpm_split_package(base) {
+        Some((underlying, version))
+    } else {
+        Some((alias, base))
+    }
+}
+
 pub fn pnpm(lock: &Value) -> Result<Vec<Package>> {
     let mut direct: BTreeSet<(String, String)> = BTreeSet::new();
     for importer in lock["importers"]
@@ -414,33 +446,42 @@ pub fn pnpm(lock: &Value) -> Result<Vec<Package>> {
         .into_iter()
         .flat_map(|map| map.values())
     {
-        for section in ["dependencies", "devDependencies", "optionalDependencies"] {
+        for section in [
+            "dependencies",
+            "devDependencies",
+            "optionalDependencies",
+            "peerDependencies",
+        ] {
             for (name, entry) in importer[section].as_object().into_iter().flatten() {
                 let version = entry["version"].as_str().unwrap_or_default();
-                if version.starts_with("link:") || version.starts_with("file:") {
-                    continue;
+                if let Some((pkg_name, pkg_version)) = pnpm_direct_target(name, version) {
+                    direct.insert((pkg_name.to_owned(), pkg_version.to_owned()));
                 }
-                direct.insert((name.clone(), pnpm_version(version).to_owned()));
             }
         }
     }
     let packages = lock["packages"]
         .as_object()
         .ok_or_else(|| Error::new(format!("{PNPM_LOCK} has no packages")))?;
-    Ok(packages
-        .keys()
-        .filter_map(|key| {
-            let split = key[1..].rfind('@')? + 1;
-            let (name, version) = (&key[..split], pnpm_version(&key[split + 1..]));
-            Some(Package {
-                language: Language::Javascript,
-                name: name.to_owned(),
-                version: version.to_owned(),
-                direct: direct.contains(&(name.to_owned(), version.to_owned())),
-                licence: Licence::Unrecorded,
-            })
-        })
-        .collect())
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut out = Vec::new();
+    for key in packages.keys() {
+        let Some((name, version)) = pnpm_split_package(key) else {
+            continue;
+        };
+        let identity = (name.to_owned(), version.to_owned());
+        if !seen.insert(identity.clone()) {
+            continue;
+        }
+        out.push(Package {
+            language: Language::Javascript,
+            name: identity.0.clone(),
+            version: identity.1.clone(),
+            direct: direct.contains(&identity),
+            licence: Licence::Unrecorded,
+        });
+    }
+    Ok(out)
 }
 
 fn pnpm_version(version: &str) -> &str {
@@ -763,6 +804,62 @@ packages:
                 ("@scope/thing", "1.2.3", false, Licence::Undeclared),
                 ("next", "16.4.6", true, Licence::Declared("MIT".into())),
             ]
+        );
+    }
+
+    #[test]
+    fn pnpm_resolves_underlying_aliases_scoped_aliases_and_peers() {
+        let lock: Value = crate::yaml::parse(
+            r#"
+lockfileVersion: '9.0'
+importers:
+  apps/web:
+    dependencies:
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+      legacy-zod:
+        specifier: npm:zod@3.25.0
+        version: zod@3.25.0
+      '@my/cuke-alias':
+        specifier: npm:@cucumber/cucumber@12.0.0
+        version: '@cucumber/cucumber@12.0.0(@types/node@24.0.0)'
+    peerDependencies:
+      react:
+        specifier: ^19.3.1
+        version: 19.3.1(scheduler@0.25.0)
+packages:
+  zod@4.6.7:
+    resolution: {integrity: sha512-a}
+  zod@3.25.0:
+    resolution: {integrity: sha512-b}
+  '@cucumber/cucumber@12.0.0(@types/node@24.0.0)':
+    resolution: {integrity: sha512-c}
+  react@19.3.1:
+    resolution: {integrity: sha512-d}
+"#,
+        )
+        .unwrap();
+        let mut packages = pnpm(&lock).unwrap();
+        for pkg in &mut packages {
+            pkg.licence = Licence::Declared("MIT".into());
+        }
+        assert!(
+            packages.iter().all(|p| p.direct),
+            "all underlying aliased/scoped/peer packages should be marked direct: {packages:?}"
+        );
+        let problems = evaluate(&policy(), &packages).unwrap();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.rule == ONE_VERSION && p.message.contains("zod")),
+            "{problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.rule == BAN && p.message.contains("@cucumber/cucumber")),
+            "{problems:?}"
         );
     }
 

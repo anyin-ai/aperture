@@ -5,7 +5,6 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::acceptance;
 use crate::check::{self, Checker};
@@ -416,23 +415,49 @@ pub const LAUNCHER: &str = "aperture";
 
 pub struct Product {
     root: PathBuf,
+    parent: PathBuf,
     worktree: PathBuf,
 }
 
 impl Product {
     pub fn at(repo: &Repo, base: &str) -> Result<Self> {
-        let digest = lock::hex(&Sha256::digest(repo.root.to_string_lossy().as_bytes()));
-        let worktree = std::env::temp_dir()
-            .join("aperture-red")
-            .join(&digest[..16]);
+        let temp = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let mut parent = None;
+        for attempt in 0u32..1000 {
+            let candidate = temp.join(format!("aperture-red-{pid}-{nanos}-{attempt}"));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        std::fs::set_permissions(
+                            &candidate,
+                            std::fs::Permissions::from_mode(0o700),
+                        )
+                        .map_err(|error| Error::io(&candidate, &error))?;
+                    }
+                    parent = Some(candidate);
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(Error::io(&candidate, &error)),
+            }
+        }
+        let Some(parent) = parent else {
+            return Err(Error::new(
+                "cannot allocate private RED worktree parent directory",
+            ));
+        };
+        let worktree = parent.join("worktree");
         let product = Self {
             root: repo.root.clone(),
+            parent,
             worktree,
         };
-        product.remove();
-        if let Some(parent) = product.worktree.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| Error::io(parent, &error))?;
-        }
         let path = product.worktree.to_string_lossy().into_owned();
         git::run(
             &product.root,
@@ -454,10 +479,11 @@ impl Product {
     }
 
     fn remove(&self) {
-        let path = self.worktree.to_string_lossy().into_owned();
-        let _ = git::run(&self.root, &["worktree", "remove", "--force", &path]);
-        let _ = std::fs::remove_dir_all(&self.worktree);
-        let _ = git::run(&self.root, &["worktree", "prune"]);
+        if self.worktree.exists() {
+            let path = self.worktree.to_string_lossy().into_owned();
+            let _ = git::run(&self.root, &["worktree", "remove", "--force", &path]);
+        }
+        let _ = std::fs::remove_dir_all(&self.parent);
     }
 }
 
@@ -1731,5 +1757,58 @@ mod tests {
         assert_eq!(drift.len(), 2, "{drift:?}");
         assert!(drift[0].contains("runner"));
         assert!(drift[1].contains("ac-1.spec.ts"));
+    }
+
+    #[test]
+    fn concurrent_product_worktrees_are_unique_private_and_clean_up_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("README.md"), "base\n").unwrap();
+        git::run(root, &["init", "--quiet", "--initial-branch=main"]).unwrap();
+        git::run(root, &["add", "--all"]).unwrap();
+        git::run(
+            root,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "init",
+            ],
+        )
+        .unwrap();
+        let head = git::resolve(root, "HEAD").unwrap();
+        let repo = Repo::new(root.to_path_buf(), None);
+
+        let first = Product::at(&repo, &head).unwrap();
+        let second = Product::at(&repo, &head).unwrap();
+        assert_ne!(first.parent, second.parent);
+        assert_ne!(first.worktree, second.worktree);
+        assert!(first.worktree.join("README.md").is_file());
+        assert!(second.worktree.join("README.md").is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&first.parent)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+        let first_parent = first.parent.clone();
+        let second_parent = second.parent.clone();
+        drop(first);
+        assert!(!first_parent.exists());
+        assert!(second.worktree.join("README.md").is_file());
+        drop(second);
+        assert!(!second_parent.exists());
+        let list = git::run(root, &["worktree", "list", "--porcelain"]).unwrap();
+        assert_eq!(list.matches("worktree ").count(), 1, "{list}");
     }
 }
