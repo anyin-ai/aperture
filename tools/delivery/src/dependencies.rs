@@ -12,9 +12,93 @@ use crate::repo::Repo;
 
 pub const DEPENDENCIES: &str = "dependencies";
 pub const POLICY: &str = "quality/dependencies.yaml";
+pub const EVIDENCE: &str = "tools/delivery/licence-evidence.json";
 pub const CARGO_LOCK: &str = "Cargo.lock";
 pub const PNPM_LOCK: &str = "pnpm-lock.yaml";
 pub const MAVEN_LOCK: &str = "maven_install.json";
+
+const CARGO_METADATA_ARGS: [&str; 5] = [
+    "metadata",
+    "--format-version",
+    "1",
+    "--locked",
+    "--all-features",
+];
+
+pub type LicenceEvidence = BTreeMap<String, EvidenceEntry>;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceEntry {
+    pub licence: String,
+    pub source: String,
+    #[serde(default)]
+    pub usage: Option<Usage>,
+    #[serde(default)]
+    pub artifact: Option<String>,
+    #[serde(default)]
+    pub evidence: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum Usage {
+    #[serde(rename = "dynamic")]
+    Dynamic,
+    #[serde(rename = "data-only")]
+    DataOnly,
+}
+
+impl EvidenceEntry {
+    fn has_licence(&self) -> bool {
+        !self.licence.trim().is_empty() && !self.source.trim().is_empty()
+    }
+
+    fn qualifies(&self, expected: Usage) -> bool {
+        self.has_licence()
+            && self.usage == Some(expected)
+            && self
+                .artifact
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+            && self
+                .evidence
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+    }
+}
+
+fn load_evidence(tooling: &Path) -> Result<Option<LicenceEvidence>> {
+    let path = tooling.join(EVIDENCE);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text = crate::error::read(&path)?;
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|error| Error::new(format!("{EVIDENCE}: {error}")))
+}
+
+fn evidence_key(package: &Package) -> String {
+    match package.language {
+        Language::Java => format!("maven:{}:{}", package.name, package.version),
+        Language::Javascript => format!("npm:{}@{}", package.name, package.version),
+        Language::Rust => format!("cargo:{}@{}", package.name, package.version),
+    }
+}
+
+fn attach_evidence(packages: &mut [Package], evidence: &LicenceEvidence) {
+    for package in packages.iter_mut() {
+        if package.licence != Licence::Unrecorded {
+            continue;
+        }
+        let key = evidence_key(package);
+        if let Some(entry) = evidence.get(&key)
+            && entry.has_licence()
+        {
+            package.licence = Licence::Declared(entry.licence.clone());
+        }
+    }
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Policy {
@@ -118,13 +202,6 @@ impl Problem {
         }
     }
 
-    fn warning(rule: &'static str, location: &str, message: impl Into<String>) -> Self {
-        Self {
-            level: Level::Warning,
-            ..Self::error(rule, location, message)
-        }
-    }
-
     pub fn evidence(&self) -> String {
         format!("{}: {}: {}", self.location, self.rule, self.message)
     }
@@ -158,6 +235,7 @@ pub fn check(repo: &Repo) -> Result<Vec<Problem>> {
         return Ok(Vec::new());
     }
     let policy = Policy::load(&repo.tooling)?;
+    let evidence = load_evidence(&repo.tooling)?;
     let mut packages = Vec::new();
     let mut problems = Vec::new();
     if found.contains(&CARGO_LOCK) {
@@ -175,40 +253,50 @@ pub fn check(repo: &Repo) -> Result<Vec<Problem>> {
         let mut locked = pnpm(&lock)?;
         match pnpm_licences(&repo.root) {
             Ok(licences) => {
-                let missing = attach_licences(&mut locked, &licences);
-                if missing > 0 {
-                    problems.push(Problem::warning(
-                        UNCHECKED,
-                        PNPM_LOCK,
-                        format!(
-                            "{missing} locked packages are not installed on this platform, so their licences were not read"
-                        ),
-                    ));
+                let _ = attach_licences(&mut locked, &licences);
+                if let Some(map) = &evidence {
+                    attach_evidence(&mut locked, map);
                 }
             }
-            Err(error) => problems.push(Problem::error(
-                UNCHECKED,
-                PNPM_LOCK,
-                format!("the JavaScript licences were not read: {error}; run `pnpm install --frozen-lockfile` first"),
-            )),
+            Err(error) => {
+                if let Some(map) = &evidence {
+                    attach_evidence(&mut locked, map);
+                }
+                problems.push(Problem::error(
+                    UNCHECKED,
+                    PNPM_LOCK,
+                    format!("the JavaScript licences were not read: {error}; run `pnpm install --frozen-lockfile` first"),
+                ));
+            }
         }
         packages.extend(locked);
     }
     if found.contains(&MAVEN_LOCK) {
         let lock: Value = serde_json::from_str(&crate::error::read(&repo.root.join(MAVEN_LOCK))?)
             .map_err(|error| Error::new(format!("{MAVEN_LOCK}: {error}")))?;
-        packages.extend(maven(&lock));
-        problems.push(Problem::warning(
-            UNCHECKED,
-            MAVEN_LOCK,
-            "maven_install.json records no licences, so the Java licences were not checked",
-        ));
+        let mut maven_packages = maven(&lock);
+        if let Some(map) = &evidence {
+            attach_evidence(&mut maven_packages, map);
+        }
+        packages.extend(maven_packages);
     }
-    problems.extend(evaluate(&policy, &packages)?);
+    problems.extend(evaluate_with_evidence(
+        &policy,
+        &packages,
+        evidence.as_ref(),
+    )?);
     Ok(problems)
 }
 
 pub fn evaluate(policy: &Policy, packages: &[Package]) -> Result<Vec<Problem>> {
+    evaluate_with_evidence(policy, packages, None)
+}
+
+fn evaluate_with_evidence(
+    policy: &Policy,
+    packages: &[Package],
+    evidence: Option<&LicenceEvidence>,
+) -> Result<Vec<Problem>> {
     let mut problems = Vec::new();
     for ban in &policy.bans {
         let patterns = ban
@@ -264,7 +352,11 @@ pub fn evaluate(policy: &Policy, packages: &[Package]) -> Result<Vec<Problem>> {
         let location = package.language.lockfile();
         let named = format!("{} {}", package.name, package.version);
         match &package.licence {
-            Licence::Unrecorded => {}
+            Licence::Unrecorded => problems.push(Problem::error(
+                UNCHECKED,
+                location,
+                format!("{named} has no recorded licence evidence in {EVIDENCE}"),
+            )),
             Licence::Undeclared => problems.push(Problem::error(
                 LICENCE,
                 location,
@@ -272,16 +364,30 @@ pub fn evaluate(policy: &Policy, packages: &[Package]) -> Result<Vec<Problem>> {
             )),
             Licence::Declared(text) => match allow.classify(text) {
                 Ok(Class::Allowed) => {}
-                Ok(Class::DataOnly) => problems.push(Problem::warning(
-                    LICENCE,
-                    location,
-                    format!("{named} is {text}, which {POLICY} allows only for data; ship it as data, not code"),
-                )),
-                Ok(Class::DynamicallyLinked) => problems.push(Problem::warning(
-                    LICENCE,
-                    location,
-                    format!("{named} is {text}, which {POLICY} allows only when dynamically linked"),
-                )),
+                Ok(Class::DataOnly) => {
+                    let qualified = evidence
+                        .and_then(|map| map.get(&evidence_key(package)))
+                        .is_some_and(|entry| entry.qualifies(Usage::DataOnly));
+                    if !qualified {
+                        problems.push(Problem::error(
+                            LICENCE,
+                            location,
+                            format!("{named} is {text}, which {POLICY} allows only for data; record data-only usage, artifact, and evidence in {EVIDENCE}"),
+                        ));
+                    }
+                }
+                Ok(Class::DynamicallyLinked) => {
+                    let qualified = evidence
+                        .and_then(|map| map.get(&evidence_key(package)))
+                        .is_some_and(|entry| entry.qualifies(Usage::Dynamic));
+                    if !qualified {
+                        problems.push(Problem::error(
+                            LICENCE,
+                            location,
+                            format!("{named} is {text}, which {POLICY} allows only when dynamically linked; record dynamic usage, artifact, and evidence in {EVIDENCE}"),
+                        ));
+                    }
+                }
                 Ok(Class::Refused) => problems.push(Problem::error(
                     LICENCE,
                     location,
@@ -357,13 +463,13 @@ impl Allow {
 
 fn cargo_metadata(root: &Path) -> std::result::Result<Value, String> {
     let output = Command::new("cargo")
-        .args(["metadata", "--format-version", "1", "--locked"])
+        .args(CARGO_METADATA_ARGS)
         .current_dir(root)
         .output()
         .map_err(|error| format!("cannot run cargo: {error}"))?;
     if !output.status.success() {
         return Err(format!(
-            "`cargo metadata --locked` failed: {}",
+            "`cargo metadata --locked --all-features` failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
@@ -681,7 +787,7 @@ bans:
     }
 
     #[test]
-    fn a_refused_or_missing_licence_is_an_error_and_a_restricted_one_a_warning() {
+    fn a_refused_missing_or_unqualified_restricted_licence_is_an_error() {
         let mut undeclared = package(Language::Rust, "mystery", "0.1.0", "");
         undeclared.licence = Licence::Undeclared;
         let problems = evaluate(
@@ -689,6 +795,12 @@ bans:
             &[
                 package(Language::Rust, "copyleft", "1.0.0", "GPL-3.0-only"),
                 package(Language::Javascript, "caniuse-lite", "1.0.1", "CC-BY-4.0"),
+                package(
+                    Language::Javascript,
+                    "@img/sharp-wasm32",
+                    "0.35.6",
+                    "Apache-2.0 AND LGPL-3.0-or-later AND MIT",
+                ),
                 undeclared,
             ],
         )
@@ -696,22 +808,136 @@ bans:
         assert_eq!(
             problems
                 .iter()
-                .map(|problem| (problem.level, problem.message.as_str()))
+                .map(|problem| (problem.level, problem.rule))
                 .collect::<Vec<_>>(),
             [
-                (
-                    Level::Error,
-                    "copyleft 1.0.0 is GPL-3.0-only, which is not on the licence allow-list in quality/dependencies.yaml"
-                ),
-                (
-                    Level::Warning,
-                    "caniuse-lite 1.0.1 is CC-BY-4.0, which quality/dependencies.yaml allows only for data; ship it as data, not code"
-                ),
-                (
-                    Level::Error,
-                    "mystery 0.1.0 declares no SPDX licence, so the allow-list in quality/dependencies.yaml cannot be checked"
-                ),
+                (Level::Error, LICENCE),
+                (Level::Error, LICENCE),
+                (Level::Error, LICENCE),
+                (Level::Error, LICENCE),
             ]
+        );
+        assert!(
+            problems[0]
+                .message
+                .contains("not on the licence allow-list")
+        );
+        assert!(problems[1].message.contains("allows only for data"));
+        assert!(
+            problems[2]
+                .message
+                .contains("allows only when dynamically linked")
+        );
+        assert!(problems[3].message.contains("declares no SPDX licence"));
+    }
+
+    #[test]
+    fn cargo_metadata_includes_all_features_and_locked() {
+        assert_eq!(
+            CARGO_METADATA_ARGS,
+            [
+                "metadata",
+                "--format-version",
+                "1",
+                "--locked",
+                "--all-features"
+            ]
+        );
+    }
+
+    #[test]
+    fn licence_evidence_satisfies_maven_uninstalled_npm_and_qualified_restricted_licences() {
+        let evidence: LicenceEvidence = serde_json::from_value(json!({
+            "maven:org.example:good:1.0.0": {
+                "licence": "Apache-2.0",
+                "source": "https://repo.maven.apache.org/maven2/org/example/good/1.0.0/good-1.0.0.pom"
+            },
+            "maven:org.example:bad:1.0.0": {
+                "licence": "GPL-2.0-only WITH Classpath-exception-2.0",
+                "source": "https://repo.maven.apache.org/maven2/org/example/bad/1.0.0/bad-1.0.0.pom"
+            },
+            "npm:@img/sharp-libvips-linux-x64@1.3.5": {
+                "licence": "LGPL-3.0-or-later",
+                "source": "https://registry.npmjs.org/@img/sharp-libvips-linux-x64/1.3.5",
+                "usage": "dynamic",
+                "artifact": "@img/sharp-linux-x64@0.35.6 package/lib/sharp.node",
+                "evidence": "objdump -p reports NEEDED libvips-cpp.so"
+            },
+            "npm:caniuse-lite@1.0.0": {
+                "licence": "CC-BY-4.0",
+                "source": "https://registry.npmjs.org/caniuse-lite/1.0.0",
+                "usage": "data-only",
+                "artifact": "caniuse-lite@1.0.0 data/features",
+                "evidence": "JSON data tables only"
+            },
+            "npm:caniuse-lite@2.0.0": {
+                "licence": "CC-BY-4.0",
+                "source": "https://registry.npmjs.org/caniuse-lite/2.0.0"
+            }
+        }))
+        .unwrap();
+        let mut packages = vec![
+            Package {
+                language: Language::Java,
+                name: "org.example:good".into(),
+                version: "1.0.0".into(),
+                direct: false,
+                licence: Licence::Unrecorded,
+            },
+            Package {
+                language: Language::Java,
+                name: "org.example:bad".into(),
+                version: "1.0.0".into(),
+                direct: false,
+                licence: Licence::Unrecorded,
+            },
+            Package {
+                language: Language::Java,
+                name: "org.example:missing".into(),
+                version: "1.0.0".into(),
+                direct: false,
+                licence: Licence::Unrecorded,
+            },
+            Package {
+                language: Language::Javascript,
+                name: "@img/sharp-libvips-linux-x64".into(),
+                version: "1.3.5".into(),
+                direct: false,
+                licence: Licence::Unrecorded,
+            },
+            Package {
+                language: Language::Javascript,
+                name: "caniuse-lite".into(),
+                version: "1.0.0".into(),
+                direct: false,
+                licence: Licence::Declared("CC-BY-4.0".into()),
+            },
+            Package {
+                language: Language::Javascript,
+                name: "caniuse-lite".into(),
+                version: "2.0.0".into(),
+                direct: false,
+                licence: Licence::Declared("CC-BY-4.0".into()),
+            },
+        ];
+        attach_evidence(&mut packages, &evidence);
+        let problems = evaluate_with_evidence(&policy(), &packages, Some(&evidence)).unwrap();
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert!(problems.iter().all(|p| p.level == Level::Error));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.message.contains("org.example:bad"))
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.rule == UNCHECKED && p.message.contains("org.example:missing"))
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.rule == LICENCE && p.message.contains("caniuse-lite 2.0.0"))
         );
     }
 
