@@ -28,11 +28,9 @@ fn check_node_version(
     };
     let major: u32 = captures[1].parse().unwrap_or(0);
     let minor: u32 = captures[2].parse().unwrap_or(0);
-    let patch: u32 = captures[3].parse().unwrap_or(0);
     let prerelease = captures.get(4).is_some();
-    let supported = (major == 20 && (minor > 19 || (minor == 19 && (patch > 0 || !prerelease))))
-        || (major == 22 && (minor > 13 || (minor == 13 && (patch > 0 || !prerelease))))
-        || (major > 24 || (major == 24 && (minor > 0 || patch > 0 || !prerelease)));
+    let supported = !prerelease
+        && ((major == 20 && minor >= 19) || (major == 22 && minor >= 13) || major >= 24);
     if !supported {
         return Err(format!(
             "{trimmed} is unsupported; Node.js ^20.19.0, ^22.13.0, or >=24 is required"
@@ -448,10 +446,16 @@ mod tests {
         for bad in [
             "v18.20.4",
             "v20.18.9",
+            "v20.19.1-rc.1",
+            "v20.20.0-rc.1",
             "v21.7.3",
             "v22.12.9",
+            "v22.13.1-rc.1",
+            "v22.14.0-rc.1",
             "v23.11.0",
             "v24.0.0-rc.1",
+            "v24.1.0-rc.1",
+            "v25.0.0-rc.1",
             "unknown",
         ] {
             let err = check_node_version(Ok(bad.into())).unwrap_err();

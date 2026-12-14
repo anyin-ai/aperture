@@ -362,37 +362,39 @@ fn evaluate_with_evidence(
                 location,
                 format!("{named} declares no SPDX licence, so the allow-list in {POLICY} cannot be checked"),
             )),
-            Licence::Declared(text) => match allow.classify(text) {
-                Ok(Class::Allowed) => {}
-                Ok(Class::DataOnly) => {
-                    let qualified = evidence
-                        .and_then(|map| map.get(&evidence_key(package)))
-                        .is_some_and(|entry| entry.qualifies(Usage::DataOnly));
-                    if !qualified {
-                        problems.push(Problem::error(
-                            LICENCE,
-                            location,
-                            format!("{named} is {text}, which {POLICY} allows only for data; record data-only usage, artifact, and evidence in {EVIDENCE}"),
-                        ));
+            Licence::Declared(text) => match Expression::parse_mode(text, ParseMode::LAX) {
+                Ok(expression) => {
+                    let entry = evidence.and_then(|map| map.get(&evidence_key(package)));
+                    let qualified_usage = if entry.is_some_and(|e| e.qualifies(Usage::DataOnly)) {
+                        Some(Usage::DataOnly)
+                    } else if entry.is_some_and(|e| e.qualifies(Usage::Dynamic)) {
+                        Some(Usage::Dynamic)
+                    } else {
+                        None
+                    };
+                    if !allow.satisfies(&expression, qualified_usage) {
+                        let data_only = allow.satisfies(&expression, Some(Usage::DataOnly));
+                        let dynamic = allow.satisfies(&expression, Some(Usage::Dynamic));
+                        let message = if data_only && dynamic {
+                            format!(
+                                "{named} is {text}, which {POLICY} allows only for data or when dynamically linked; record data-only or dynamic usage, artifact, and evidence in {EVIDENCE}"
+                            )
+                        } else if data_only {
+                            format!(
+                                "{named} is {text}, which {POLICY} allows only for data; record data-only usage, artifact, and evidence in {EVIDENCE}"
+                            )
+                        } else if dynamic {
+                            format!(
+                                "{named} is {text}, which {POLICY} allows only when dynamically linked; record dynamic usage, artifact, and evidence in {EVIDENCE}"
+                            )
+                        } else {
+                            format!(
+                                "{named} is {text}, which is not on the licence allow-list in {POLICY}"
+                            )
+                        };
+                        problems.push(Problem::error(LICENCE, location, message));
                     }
                 }
-                Ok(Class::DynamicallyLinked) => {
-                    let qualified = evidence
-                        .and_then(|map| map.get(&evidence_key(package)))
-                        .is_some_and(|entry| entry.qualifies(Usage::Dynamic));
-                    if !qualified {
-                        problems.push(Problem::error(
-                            LICENCE,
-                            location,
-                            format!("{named} is {text}, which {POLICY} allows only when dynamically linked; record dynamic usage, artifact, and evidence in {EVIDENCE}"),
-                        ));
-                    }
-                }
-                Ok(Class::Refused) => problems.push(Problem::error(
-                    LICENCE,
-                    location,
-                    format!("{named} is {text}, which is not on the licence allow-list in {POLICY}"),
-                )),
                 Err(error) => problems.push(Problem::error(
                     LICENCE,
                     location,
@@ -439,21 +441,26 @@ impl Allow {
         })
     }
 
+    fn satisfies(&self, expression: &Expression, usage: Option<Usage>) -> bool {
+        let restricted = match usage {
+            Some(Usage::DataOnly) => self.data_only.as_slice(),
+            Some(Usage::Dynamic) => self.dynamically_linked.as_slice(),
+            None => &[],
+        };
+        expression.evaluate(|req: &LicenseReq| {
+            self.allowed.iter().any(|licensee| licensee.satisfies(req))
+                || restricted.iter().any(|licensee| licensee.satisfies(req))
+        })
+    }
+
     pub fn classify(&self, text: &str) -> std::result::Result<Class, String> {
         let expression =
             Expression::parse_mode(text, ParseMode::LAX).map_err(|error| error.to_string())?;
-        let satisfied = |lists: &[&[Licensee]]| {
-            expression.evaluate(|req: &LicenseReq| {
-                lists
-                    .iter()
-                    .any(|list| list.iter().any(|licensee| licensee.satisfies(req)))
-            })
-        };
-        Ok(if satisfied(&[&self.allowed]) {
+        Ok(if self.satisfies(&expression, None) {
             Class::Allowed
-        } else if satisfied(&[&self.allowed, &self.data_only]) {
+        } else if self.satisfies(&expression, Some(Usage::DataOnly)) {
             Class::DataOnly
-        } else if satisfied(&[&self.allowed, &self.data_only, &self.dynamically_linked]) {
+        } else if self.satisfies(&expression, Some(Usage::Dynamic)) {
             Class::DynamicallyLinked
         } else {
             Class::Refused
@@ -780,10 +787,95 @@ bans:
             ("GPL-3.0-only", Class::Refused),
             ("CC-BY-4.0", Class::DataOnly),
             ("LGPL-3.0-or-later", Class::DynamicallyLinked),
+            ("CC-BY-4.0 AND LGPL-3.0-or-later", Class::Refused),
         ] {
             assert_eq!(allow.classify(text), Ok(class), "{text}");
         }
         assert!(allow.classify("not a licence at all").is_err());
+    }
+
+    #[test]
+    fn compound_restricted_licences_require_qualified_sets_for_and_and_or() {
+        let evidence: LicenceEvidence = serde_json::from_value(json!({
+            "npm:both-dyn@1.0.0": {
+                "licence": "CC-BY-4.0 AND LGPL-3.0-or-later",
+                "source": "https://registry.npmjs.org/both-dyn/1.0.0",
+                "usage": "dynamic",
+                "artifact": "both-dyn@1.0.0 lib/both.node",
+                "evidence": "objdump -p reports NEEDED libfoo.so"
+            },
+            "npm:both-data@1.0.0": {
+                "licence": "CC-BY-4.0 AND LGPL-3.0-or-later",
+                "source": "https://registry.npmjs.org/both-data/1.0.0",
+                "usage": "data-only",
+                "artifact": "both-data@1.0.0 data/table.json",
+                "evidence": "JSON data tables only"
+            },
+            "npm:either-dyn@1.0.0": {
+                "licence": "CC-BY-4.0 OR LGPL-3.0-or-later",
+                "source": "https://registry.npmjs.org/either-dyn/1.0.0",
+                "usage": "dynamic",
+                "artifact": "either-dyn@1.0.0 lib/either.node",
+                "evidence": "objdump -p reports NEEDED libfoo.so"
+            },
+            "npm:either-data@1.0.0": {
+                "licence": "CC-BY-4.0 OR LGPL-3.0-or-later",
+                "source": "https://registry.npmjs.org/either-data/1.0.0",
+                "usage": "data-only",
+                "artifact": "either-data@1.0.0 data/table.json",
+                "evidence": "JSON data tables only"
+            }
+        }))
+        .unwrap();
+        let packages = vec![
+            package(
+                Language::Javascript,
+                "both-dyn",
+                "1.0.0",
+                "CC-BY-4.0 AND LGPL-3.0-or-later",
+            ),
+            package(
+                Language::Javascript,
+                "both-data",
+                "1.0.0",
+                "CC-BY-4.0 AND LGPL-3.0-or-later",
+            ),
+            package(
+                Language::Javascript,
+                "either-dyn",
+                "1.0.0",
+                "CC-BY-4.0 OR LGPL-3.0-or-later",
+            ),
+            package(
+                Language::Javascript,
+                "either-data",
+                "1.0.0",
+                "CC-BY-4.0 OR LGPL-3.0-or-later",
+            ),
+            package(
+                Language::Javascript,
+                "either-unqualified",
+                "1.0.0",
+                "CC-BY-4.0 OR LGPL-3.0-or-later",
+            ),
+        ];
+        let problems = evaluate_with_evidence(&policy(), &packages, Some(&evidence)).unwrap();
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.rule == LICENCE && p.message.contains("both-dyn 1.0.0"))
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.rule == LICENCE && p.message.contains("both-data 1.0.0"))
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.rule == LICENCE && p.message.contains("either-unqualified 1.0.0"))
+        );
     }
 
     #[test]
