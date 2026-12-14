@@ -285,8 +285,25 @@ enum StepPhase {
     Then,
 }
 
-const WHEN_OUTCOME_PHRASES: [&str; 9] = [
-    "output", "stdout", "stderr", "exit", "exits", "command", "response", "status", "prints",
+const WHEN_OUTCOME_SUBJECTS: [&[&str]; 18] = [
+    &["the", "output"],
+    &["the", "stdout"],
+    &["stdout"],
+    &["the", "stderr"],
+    &["stderr"],
+    &["the", "command"],
+    &["the", "response"],
+    &["the", "exit", "code"],
+    &["the", "exit", "status"],
+    &["the", "status"],
+    &["it", "prints"],
+    &["it", "exits"],
+    &["it", "outputs"],
+    &["it", "returns"],
+    &["it", "succeeds"],
+    &["it", "fails"],
+    &["it", "responds"],
+    &["it", "writes"],
 ];
 
 fn step_mentions_enters(step: &Value, what_enters: &[String]) -> bool {
@@ -315,9 +332,25 @@ fn step_phases(steps: &[&Value]) -> Vec<Option<StepPhase>> {
 
 fn asserts_when_outcome(title: &str) -> bool {
     let unquoted = markdown::without_quotes(title);
-    WHEN_OUTCOME_PHRASES
-        .iter()
-        .any(|phrase| markdown::contains_phrase(&unquoted, phrase))
+    let words: Vec<String> = unquoted
+        .split_whitespace()
+        .map(|word| {
+            word.trim_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_' && ch != '-')
+                .to_ascii_lowercase()
+        })
+        .filter(|word| !word.is_empty())
+        .collect();
+    let rest = match words.first().map(String::as_str) {
+        Some("then" | "and" | "but") => &words[1..],
+        _ => &words[..],
+    };
+    WHEN_OUTCOME_SUBJECTS.iter().any(|subject| {
+        rest.len() >= subject.len()
+            && rest
+                .iter()
+                .zip(subject.iter())
+                .all(|(word, expected)| word == expected)
+    })
 }
 
 fn step_needs_planned(steps: &[&Value], failing_index: usize, what_enters: &[String]) -> bool {
@@ -2622,6 +2655,50 @@ mod tests {
             Verdict::NeedsNothing { .. }
         ));
 
+        for unrelated_title in [
+            "Then the fixture status is ready",
+            "Then the fixture output is empty",
+            "Then the fixture response is ok",
+            "Then \"the output\" is ready",
+        ] {
+            let fallback = json!([
+                {"title": "Given a checkout"},
+                {"title": "When the developer runs \"frob launch\""},
+                {"title": unrelated_title, "error": {"message": EXPECT}}
+            ]);
+            assert!(
+                matches!(
+                    evaluate(&report(fallback, "failed"), &enters())[0].verdict,
+                    Verdict::NeedsNothing { .. }
+                ),
+                "fallback path should reject unrelated step: {unrelated_title}"
+            );
+
+            let structured = json!({"suites": [{"specs": [{
+                "title": "@AC-1 x", "file": "007-red/ac-1.spec.ts",
+                "tests": [{"results": [{
+                    "status": "failed",
+                    "errors": [{"message": EXPECT, "stack": "s1"}],
+                    "steps": [
+                        {"title": "Given a checkout", "expectSteps": []},
+                        {"title": "When the developer runs \"frob launch\"", "expectSteps": []},
+                        {
+                            "title": unrelated_title,
+                            "error": {"message": EXPECT, "stack": "s1"},
+                            "expectSteps": [{"title": "Expect \"toBe\"", "message": EXPECT, "stack": "s1"}]
+                        }
+                    ]
+                }]}]
+            }]}]});
+            assert!(
+                matches!(
+                    evaluate(&structured, &enters())[0].verdict,
+                    Verdict::NeedsNothing { .. }
+                ),
+                "structured path should reject unrelated step: {unrelated_title}"
+            );
+        }
+
         let given_match_later_when_fails = json!([
             {"title": "Given \"frob launch\" is prepared"},
             {"title": "When the developer runs \"git status\"", "error": {"message": EXPECT}}
@@ -2631,15 +2708,23 @@ mod tests {
             Verdict::NeedsNothing { .. }
         ));
 
-        let output_then = json!([
-            {"title": "Given a checkout"},
-            {"title": "When the developer runs \"frob launch\""},
-            {"title": "Then the output says \"frobnicated\"", "error": {"message": EXPECT}}
-        ]);
-        assert_eq!(
-            evaluate(&report(output_then, "failed"), &enters())[0].verdict,
-            Verdict::Red
-        );
+        for outcome_title in [
+            "Then the output says \"frobnicated\"",
+            "Then the command exits with 0",
+            "Then it prints \"frobnicated\"",
+            "Then the response is 200",
+        ] {
+            let output_then = json!([
+                {"title": "Given a checkout"},
+                {"title": "When the developer runs \"frob launch\""},
+                {"title": outcome_title, "error": {"message": EXPECT}}
+            ]);
+            assert_eq!(
+                evaluate(&report(output_then, "failed"), &enters())[0].verdict,
+                Verdict::Red,
+                "outcome step should be accepted: {outcome_title}"
+            );
+        }
     }
 
     #[test]
