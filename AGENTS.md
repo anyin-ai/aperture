@@ -66,7 +66,9 @@ Verification is a scorecard, not an opinion. Every check at every layer (lint an
 
 ## Comments Explain, Never Excuse
 
-Prefer clear names. Use one sentence for a module’s purpose, non-obvious logic or an invariant. Never restate the code, excuse shortcuts or substitute prose for a check.
+Prefer clear names. Explain only a module’s purpose, non-obvious logic or an invariant. Never restate the code, excuse shortcuts or substitute prose for a check.
+
+Use one sentence until the `comment-sentence-limit` lint lands.
 
 When behavior changes, update or remove stale comments in the same commit. Until a comment-accuracy check lands, verifiers check affected comments, including unchanged lines, against the code.
 
