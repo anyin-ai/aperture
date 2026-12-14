@@ -355,6 +355,29 @@ fn print_scorecard(scorecard: &Scorecard) {
     }
 }
 
+fn load_cached_scorecard(
+    repo: &Repo,
+    dir: &aperture_delivery::repo::SpecDir,
+    base: &str,
+    show_packet: bool,
+    json: bool,
+    explicit_reports: bool,
+) -> aperture_delivery::Result<Option<Scorecard>> {
+    if !show_packet || json || explicit_reports {
+        return Ok(None);
+    }
+    match Scorecard::load(repo, dir)? {
+        Some(existing) => match existing.staleness(repo, dir, base)? {
+            None => Ok(Some(existing)),
+            Some(stale) => {
+                eprintln!("{stale}");
+                Ok(None)
+            }
+        },
+        None => Ok(None),
+    }
+}
+
 fn verify(repo: &Repo, command: Verify) -> Outcome {
     match command {
         Verify::Spec {
@@ -369,18 +392,8 @@ fn verify(repo: &Repo, command: Verify) -> Outcome {
             let options =
                 verify::Options::new(repo, base, reports.map(|path| absolute(repo, &path)));
             let base = aperture_delivery::git::merge_base(&repo.root, options.base.as_deref())?;
-            let existing = match Scorecard::load(repo, &dir)? {
-                Some(existing) if show_packet && !json && !explicit_reports => {
-                    match existing.staleness(repo, &dir, &base)? {
-                        None => Some(existing),
-                        Some(stale) => {
-                            eprintln!("{stale}");
-                            None
-                        }
-                    }
-                }
-                _ => None,
-            };
+            let existing =
+                load_cached_scorecard(repo, &dir, &base, show_packet, json, explicit_reports)?;
             let scorecard = match existing {
                 Some(existing) => existing,
                 None => {
@@ -456,5 +469,46 @@ fn doctor(repo: &Repo) -> bool {
     } else {
         println!("\nMissing or not working: {}", missing.join(", "));
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aperture_delivery::repo::SpecDir;
+
+    #[test]
+    fn explicit_reports_skips_reading_malformed_cached_scorecard() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("specs/013-approved-only")).unwrap();
+        std::fs::write(
+            root.join("specs/013-approved-only/verification.json"),
+            "{not valid json",
+        )
+        .unwrap();
+        let repo = Repo::new(root.to_path_buf(), None);
+        let spec = SpecDir::parse("013-approved-only").unwrap();
+
+        // Explicit --reports skips cache read entirely (even when cache is malformed)
+        assert!(
+            load_cached_scorecard(&repo, &spec, "base", true, false, true)
+                .unwrap()
+                .is_none()
+        );
+        // Non-packet or --json rebuilds also skip cache read
+        assert!(
+            load_cached_scorecard(&repo, &spec, "base", false, false, false)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            load_cached_scorecard(&repo, &spec, "base", true, true, false)
+                .unwrap()
+                .is_none()
+        );
+        // Ordinary no-override --packet path still surfaces malformed cache errors
+        let err = load_cached_scorecard(&repo, &spec, "base", true, false, false).unwrap_err();
+        assert!(err.to_string().contains("verification.json"), "{err}");
     }
 }
