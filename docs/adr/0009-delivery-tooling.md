@@ -35,7 +35,13 @@ ADR 0003 and ADR 0004 describe a delivery pipeline: scenarios, locked acceptance
 
 A scenario that asserts an absence (no control, a 404, a non-zero exit) also asserts a positive control, so it cannot pass on a product that has nothing. Acceptance tests mark their Given, When and Then steps so the report shows which step failed.
 
-**The lock.** `acceptance.lock` records, per test file, its hash, and once per spec: the base commit RED was proven against, the hash of the shared harness and the test runner version. RED is proven once, in the test pull request. It is proven again only if the delivery starts from a base where the harness or a file the tests read has changed.
+**Who can prove RED.** Only a protected execution of the submitted assertion against the independently provisioned base product can establish those three facts. The merge base controls the executable form of the test, its dependencies, the runner and the grader. Admit the entire submitted file before discovery, allowing only data approved by the scenario and plan to vary. Run that very file as an ordinary Playwright test. Require evidence from this execution of the earlier steps, the failing comparison and the completed case. Unsupported tests and incomplete evidence fail the check.
+
+Seal every input, including staged support files, beyond the authority of both the checkout writer and the test process from discovery until all processes exit. A file can be changed, read and restored between two equal hashes. A read-only view of a writable backing file has the same problem.
+
+Playwright runs arbitrary test code. Docker isolates a process but cannot establish what it asserted. Signing a worker report identifies its producer; repeating a command observes the product. Neither proves that the submitted matcher ran. We therefore build only the admission and evidence rules described in [Spec 001](../../specs/001-delivery-tooling/plan.md#trusted-red-execution), using existing parsers, Playwright and an independently controlled runtime. This limits the tests we can grade. Qualify the CLI first; require coverage of the whole sign-in spec before activating its gate. An unsupported case blocks the test pull request, even during rollout.
+
+**The lock.** `acceptance.lock` records, per test file, its hash, and once per spec: the candidate base commit, the hash of the shared harness and the test runner version. Local generation produces a candidate, never merge authority. CI checks the lock independently and proves RED in the test pull request. It is proven again only if the delivery starts from a base where the harness or a file the tests read has changed.
 
 **Other gates.**
 
