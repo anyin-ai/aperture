@@ -12,7 +12,7 @@ The verifier needs something better than its own opinion to grade against, and a
 - `aperture dev verify --json` merges them into one `verification.json` per spec. Each entry has a status, metric, threshold, evidence, rerun command and route.
 - Thresholds live in `quality/thresholds.yaml` per risk tier. Only humans change them, through an ADR. Mutation score on changed lines is the test-quality gate (70% Tier 1, 85% Tier 2 to start, then ratchet). Coverage is reported, never gated.
 - Twenty verification layers, from lint and types through database, events, workflows, authorization, contracts, acceptance, observability, performance, AI evals and deploy configuration, to test quality. Each milestone switches on the layers its code needs.
-- Design principles are executable checks: tenant columns and schema grants (pgTAP), dependency direction (Spring Modulith, ArchUnit, import-linter, go-arch-lint, dependency-cruiser, Bazel `visibility`), no auth-mode switch in services and no narrative comments (Semgrep), contract compatibility (oasdiff, buf breaking), workflow determinism (Temporal replay).
+- Design principles are executable checks: tenant columns and schema grants (pgTAP), dependency direction (Spring Modulith, ArchUnit, import-linter, go-arch-lint, dependency-cruiser, Bazel `visibility`), no auth-mode switch in services (Semgrep), contract compatibility (oasdiff, buf breaking), workflow determinism (Temporal replay). Comment policy follows `AGENTS.md`, ‘Comments Explain, Never Excuse’.
 
 ## Consequences
 

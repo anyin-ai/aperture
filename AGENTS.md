@@ -64,11 +64,15 @@ Verification is a scorecard, not an opinion. Every check at every layer (lint an
   - **Third-party policy:** every library must be on the licence allow-list and not in `quality/dependencies.yaml` (bans with replacements). There is one version of each direct dependency per language. A new direct dependency must pass the adoption bar, and the verifier records the evidence.
 - Flaky tests are quarantined with an issue, never retried silently. A check whose result only a human can interpret does not count as verification.
 
-## No Narrative Comments
+## Comments Explain, Never Excuse
 
-Code carries no comment that explains, warns or justifies. Comments go stale, and a written justification becomes the pattern the next agent copies (Lauren Tan, *All Code Is Slop (Except Mine)*). Guidance goes where the next agent hits it when it breaks the rule: a lint diagnostic, a type, or a test.
+Prefer clear names. Explain only a module’s purpose, non-obvious logic or an invariant. Never restate the code, excuse shortcuts or substitute prose for a check.
 
-- Allowed: license headers; comments a tool consumes (command help text, API and schema descriptions, build directives); generated and vendored code; and suppression comments (`nolint`, `noqa`, `eslint-disable`, `@SuppressWarnings`, `#[allow]`) that cite the rule id and a reason. A new suppression is counted by the verifier's anti-cheat scan.
+Use one sentence until the `comment-sentence-limit` lint lands.
+
+When behavior changes, update or remove stale comments in the same commit. Until a comment-accuracy check lands, verifiers check affected comments, including unchanged lines, against the code.
+
+Keep license headers, tool-consumed comments, generated and vendored code. Suppressions must cite the rule ID and reason. The verifier counts new suppressions in the anti-cheat scan.
 
 ## Code Is Memory
 
