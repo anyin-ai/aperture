@@ -8,7 +8,7 @@ Don't reinvent the wheel. Any concern that is not Aperture's product differentia
 
 - **Build:** visibility analysis (mentions, citations, scoring), the action layer and domain model, ingestion and classification rules, agent and content workflows, CLI command tree, MCP tool mapping, product screens.
 - **Adopt:** everything else — UI components (e.g. shadcn/ui, assistant-ui, Ory Elements), CLI parsing and terminal output (e.g. clap and its ecosystem in Rust), auth, crypto, transport, storage, retries, schedulers, outboxes, codegen, migrations, release tooling.
-- **Adoption bar:** maintained (a release in the last twelve months and fixes or commits in the last six), more than one maintainer or a backing organisation, a licence that fits ADR 0008, works in our language and build, usable by coding agents.
+- **Adoption bar:** advisory-first and risk-tiered (ADR 0000) — a licence that fits ADR 0008; zero open applicable RustSec/OSV CVEs or unmaintained advisories on the code path we use; activity signal (commits or maintainer issue activity in the last 12 months, a release in the last 24 months, or — for a finished utility — no unmaintained advisory and a responsive tracker); single-maintainer libraries are accepted and recorded as such, while more than one maintainer or a backing organisation is required for security-sensitive surfaces (auth, crypto, transport, deserialization, sandboxing); works in our language and under Bazel; usable by coding agents.
 - **Exceptions:** hand-writing something on the "adopt" side needs an ADR in `docs/adr/` naming the candidates considered and why each failed the bar.
 
 ## Core Principle: Behavior by Example (BDD)
@@ -61,7 +61,7 @@ Verification is a scorecard, not an opinion. Every check at every layer (lint an
 - Dependency rules are tests too:
   - **Direction:** domain code never depends on adapters (web, persistence, Kafka, Temporal, vendor SDKs), and no service depends on another service. Services depend only on `libs/*/platform`, `proto/` and generated clients.
   - **No cycles** at any level.
-  - **Third-party policy:** every library must be on the licence allow-list and not in `quality/dependencies.yaml` (bans with replacements). There is one version of each direct dependency per language. A new direct dependency must pass the adoption bar, and the verifier records the evidence.
+  - **Third-party policy:** Shipped dependencies must satisfy ADR 0008 (including a recorded Tier B entry where required), and no dependency may match a banned-package entry in `quality/dependencies.yaml`. There is one version of each direct dependency per language. A new direct dependency must pass the adoption bar, and the verifier records the evidence.
 - Flaky tests are quarantined with an issue, never retried silently. A check whose result only a human can interpret does not count as verification.
 
 ## No Narrative Comments
