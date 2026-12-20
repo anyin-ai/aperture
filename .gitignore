@@ -44,6 +44,8 @@ test-results/
 playwright-report/
 reports/
 verification.json
+!tests/acceptance/*/fixtures/*/reports/
+!tests/acceptance/*/fixtures/*/specs/*/verification.json
 
 # Editors and OS
 .idea/

@@ -79,6 +79,12 @@ importers:
 
   tests/acceptance:
     devDependencies:
+      '@cucumber/gherkin':
+        specifier: 43.1.0
+        version: 43.1.0
+      '@cucumber/messages':
+        specifier: 35.0.0
+        version: 35.0.0
       '@playwright/test':
         specifier: 1.65.2
         version: 1.65.2
@@ -99,6 +105,12 @@ packages:
 
   '@cacheable/utils@2.5.0':
     resolution: {integrity: sha512-buipgOVDkkPXNR5+xBpDw7Zk2n1EvU7qBJCNUcL7rhQ//kfpOXPAvQ511Os0vpLYJ1pZnvudNytkQt2hst3wqA==}
+
+  '@cucumber/gherkin@43.1.0':
+    resolution: {integrity: sha512-mBbVafYVhr9+i8SGQZ8J4gNPRIbhOZKA23OcADPWsRZZ97/pu8/uhzcgTiTIduU9iWksEm2ro/QXZ9TcNffGQg==}
+
+  '@cucumber/messages@35.0.0':
+    resolution: {integrity: sha512-lubB5srgXxXwz9uVIJXdk4dm+CdKj7qfrGNHqFvlBtt4wrUb9413KBOJUpdUWTasJmQe9pYAa2rYNIl3yfW4Ag==}
 
   '@emnapi/runtime@1.11.3':
     resolution: {integrity: sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==}
@@ -885,6 +897,12 @@ snapshots:
     dependencies:
       hashery: 1.5.1
       keyv: 5.6.0
+
+  '@cucumber/gherkin@43.1.0':
+    dependencies:
+      '@cucumber/messages': 35.0.0
+
+  '@cucumber/messages@35.0.0': {}
 
   '@emnapi/runtime@1.11.3':
     dependencies:

@@ -1,0 +1,26 @@
+version: 1
+
+tiers:
+  "1":
+    mutation:
+      score: 70
+      minimum_mutants: 10
+    new_flaky_acceptance_tests: 0
+    verifiers: 1
+    verifier_model_family: any
+    human_code_read: one in five, chosen by a hash of the pull request number
+  "2":
+    mutation:
+      score: 85
+      minimum_mutants: 10
+    new_flaky_acceptance_tests: 0
+    verifiers: 1
+    verifier_model_family: another family than the implementer's
+    human_code_read: always
+
+mutation_scope:
+  - "**/domain/**"
+  - "**/application/**"
+
+static_analysis:
+  max_errors: 0

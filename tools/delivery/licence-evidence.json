@@ -1,0 +1,1257 @@
+{
+  "maven:ch.qos.logback:logback-classic:1.6.6": {
+    "licence": "EPL-2.0 OR LGPL-2.1-only",
+    "source": "https://repo.maven.apache.org/maven2/ch/qos/logback/logback-parent/1.6.6/logback-parent-1.6.6.pom"
+  },
+  "maven:ch.qos.logback:logback-core:1.6.6": {
+    "licence": "EPL-2.0 OR LGPL-2.1-only",
+    "source": "https://repo.maven.apache.org/maven2/ch/qos/logback/logback-parent/1.6.6/logback-parent-1.6.6.pom"
+  },
+  "maven:com.fasterxml.jackson.core:jackson-annotations:2.21": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/fasterxml/jackson/core/jackson-annotations/2.21/jackson-annotations-2.21.pom"
+  },
+  "maven:com.github.docker-java:docker-java-api:3.7.1": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/github/docker-java/docker-java-parent/3.7.1/docker-java-parent-3.7.1.pom"
+  },
+  "maven:com.github.docker-java:docker-java-transport-zerodep:3.7.1": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/github/docker-java/docker-java-parent/3.7.1/docker-java-parent-3.7.1.pom"
+  },
+  "maven:com.github.docker-java:docker-java-transport:3.7.1": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/github/docker-java/docker-java-parent/3.7.1/docker-java-parent-3.7.1.pom"
+  },
+  "maven:com.google.code.findbugs:jsr305:3.0.2": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.pom"
+  },
+  "maven:com.google.code.gson:gson:2.8.9": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.8.9/gson-2.8.9.pom"
+  },
+  "maven:com.google.errorprone:error_prone_annotations:2.50.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.pom"
+  },
+  "maven:com.google.googlejavaformat:google-java-format:2.0.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/google/googlejavaformat/google-java-format-parent/2.0.0/google-java-format-parent-2.0.0.pom"
+  },
+  "maven:com.google.guava:failureaccess:1.0.3": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/google/guava/guava-parent/33.4.0-android/guava-parent-33.4.0-android.pom"
+  },
+  "maven:com.google.guava:guava:33.7.2-jre": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/google/guava/guava-parent/33.7.2-jre/guava-parent-33.7.2-jre.pom"
+  },
+  "maven:com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/google/guava/guava-parent/26.0-android/guava-parent-26.0-android.pom"
+  },
+  "maven:com.google.j2objc:j2objc-annotations:3.1": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/google/j2objc/j2objc-annotations/3.1/j2objc-annotations-3.1.pom"
+  },
+  "maven:com.jayway.jsonpath:json-path:3.0.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/jayway/jsonpath/json-path/3.0.0/json-path-3.0.0.pom"
+  },
+  "maven:com.structurizr:structurizr-core:5.0.3": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/structurizr/structurizr-core/5.0.3/structurizr-core-5.0.3.pom"
+  },
+  "maven:com.structurizr:structurizr-export:5.0.3": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/structurizr/structurizr-export/5.0.3/structurizr-export-5.0.3.pom"
+  },
+  "maven:com.tngtech.archunit:archunit-junit5-api:1.5.1": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/tngtech/archunit/archunit-junit5-api/1.5.1/archunit-junit5-api-1.5.1.pom"
+  },
+  "maven:com.tngtech.archunit:archunit-junit5-engine-api:1.5.1": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/tngtech/archunit/archunit-junit5-engine-api/1.5.1/archunit-junit5-engine-api-1.5.1.pom"
+  },
+  "maven:com.tngtech.archunit:archunit-junit5-engine:1.5.1": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/tngtech/archunit/archunit-junit5-engine/1.5.1/archunit-junit5-engine-1.5.1.pom"
+  },
+  "maven:com.tngtech.archunit:archunit-junit5:1.5.1": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/tngtech/archunit/archunit-junit5/1.5.1/archunit-junit5-1.5.1.pom"
+  },
+  "maven:com.tngtech.archunit:archunit:1.5.1": {
+    "licence": "Apache-2.0 AND BSD-3-Clause",
+    "source": "https://repo.maven.apache.org/maven2/com/tngtech/archunit/archunit/1.5.1/archunit-1.5.1.pom"
+  },
+  "maven:com.uber.nullaway:nullaway:0.14.4": {
+    "licence": "MIT",
+    "source": "https://repo.maven.apache.org/maven2/com/uber/nullaway/nullaway/0.14.4/nullaway-0.14.4.pom"
+  },
+  "maven:com.vaadin.external.google:android-json:0.0.20131108.vaadin1": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/vaadin/external/google/android-json/0.0.20131108.vaadin1/android-json-0.0.20131108.vaadin1.pom"
+  },
+  "maven:com.zaxxer:HikariCP:7.1.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/com/zaxxer/HikariCP/7.1.0/HikariCP-7.1.0.pom"
+  },
+  "maven:commons-codec:commons-codec:1.22.1": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/apache/apache/39/apache-39.pom"
+  },
+  "maven:commons-io:commons-io:2.20.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/apache/apache/35/apache-35.pom"
+  },
+  "maven:commons-logging:commons-logging:1.4.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/apache/apache/38/apache-38.pom"
+  },
+  "maven:io.micrometer:micrometer-commons:1.18.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/io/micrometer/micrometer-commons/1.18.0/micrometer-commons-1.18.0.pom"
+  },
+  "maven:io.micrometer:micrometer-core:1.18.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/io/micrometer/micrometer-core/1.18.0/micrometer-core-1.18.0.pom"
+  },
+  "maven:io.micrometer:micrometer-jakarta9:1.18.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/io/micrometer/micrometer-jakarta9/1.18.0/micrometer-jakarta9-1.18.0.pom"
+  },
+  "maven:io.micrometer:micrometer-observation:1.18.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/io/micrometer/micrometer-observation/1.18.0/micrometer-observation-1.18.0.pom"
+  },
+  "maven:jakarta.activation:jakarta.activation-api:2.1.4": {
+    "licence": "BSD-3-Clause",
+    "source": "https://repo.maven.apache.org/maven2/jakarta/activation/jakarta.activation-api/2.1.4/jakarta.activation-api-2.1.4.jar#META-INF/NOTICE.md"
+  },
+  "maven:jakarta.annotation:jakarta.annotation-api:3.0.0": {
+    "licence": "EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0",
+    "source": "https://repo.maven.apache.org/maven2/jakarta/annotation/jakarta.annotation-api/3.0.0/jakarta.annotation-api-3.0.0.jar#META-INF/NOTICE.md"
+  },
+  "maven:jakarta.xml.bind:jakarta.xml.bind-api:4.0.5": {
+    "licence": "BSD-3-Clause",
+    "source": "https://repo.maven.apache.org/maven2/jakarta/xml/bind/jakarta.xml.bind-api/4.0.5/jakarta.xml.bind-api-4.0.5.jar#META-INF/NOTICE.md"
+  },
+  "maven:net.bytebuddy:byte-buddy-agent:1.18.17": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/net/bytebuddy/byte-buddy-parent/1.18.17/byte-buddy-parent-1.18.17.pom"
+  },
+  "maven:net.bytebuddy:byte-buddy:1.18.17": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/net/bytebuddy/byte-buddy-parent/1.18.17/byte-buddy-parent-1.18.17.pom"
+  },
+  "maven:net.java.dev.jna:jna:5.18.1": {
+    "licence": "LGPL-2.1-or-later OR Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/net/java/dev/jna/jna/5.18.1/jna-5.18.1.pom"
+  },
+  "maven:net.minidev:accessors-smart:2.6.1": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/net/minidev/accessors-smart/2.6.1/accessors-smart-2.6.1.pom"
+  },
+  "maven:net.minidev:json-smart:2.6.1": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/net/minidev/json-smart/2.6.1/json-smart-2.6.1.pom"
+  },
+  "maven:org.apache.commons:commons-compress:1.28.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/apache/apache/35/apache-35.pom"
+  },
+  "maven:org.apache.commons:commons-lang3:3.21.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/apache/apache/39/apache-39.pom"
+  },
+  "maven:org.apache.logging.log4j:log4j-api:2.26.1": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/apache/logging/log4j/log4j-api/2.26.1/log4j-api-2.26.1.pom"
+  },
+  "maven:org.apache.logging.log4j:log4j-to-slf4j:2.26.1": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/apache/logging/log4j/log4j-to-slf4j/2.26.1/log4j-to-slf4j-2.26.1.pom"
+  },
+  "maven:org.apache.tomcat.embed:tomcat-embed-core:11.0.27": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.pom"
+  },
+  "maven:org.apache.tomcat.embed:tomcat-embed-el:11.0.27": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/apache/tomcat/embed/tomcat-embed-el/11.0.27/tomcat-embed-el-11.0.27.pom"
+  },
+  "maven:org.apache.tomcat.embed:tomcat-embed-websocket:11.0.27": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/apache/tomcat/embed/tomcat-embed-websocket/11.0.27/tomcat-embed-websocket-11.0.27.pom"
+  },
+  "maven:org.apiguardian:apiguardian-api:1.1.2": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/apiguardian/apiguardian-api/1.1.2/apiguardian-api-1.1.2.pom"
+  },
+  "maven:org.assertj:assertj-core:3.27.7": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/assertj/assertj-core/3.27.7/assertj-core-3.27.7.pom"
+  },
+  "maven:org.awaitility:awaitility:4.3.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/awaitility/awaitility-parent/4.3.0/awaitility-parent-4.3.0.pom"
+  },
+  "maven:org.checkerframework:checker-qual:4.3.1": {
+    "licence": "MIT",
+    "source": "https://repo.maven.apache.org/maven2/org/checkerframework/checker-qual/4.3.1/checker-qual-4.3.1.pom"
+  },
+  "maven:org.checkerframework:dataflow-nullaway:4.3.1": {
+    "licence": "GPL-2.0-only WITH Classpath-exception-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/checkerframework/dataflow-nullaway/4.3.1/dataflow-nullaway-4.3.1.pom"
+  },
+  "maven:org.commonmark:commonmark-ext-gfm-tables:0.29.0": {
+    "licence": "BSD-2-Clause",
+    "source": "https://repo.maven.apache.org/maven2/org/commonmark/commonmark-parent/0.29.0/commonmark-parent-0.29.0.pom"
+  },
+  "maven:org.commonmark:commonmark:0.29.0": {
+    "licence": "BSD-2-Clause",
+    "source": "https://repo.maven.apache.org/maven2/org/commonmark/commonmark/0.29.0/commonmark-0.29.0.pom"
+  },
+  "maven:org.flywaydb:flyway-core:12.11.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/flywaydb/flyway-parent/12.11.0/flyway-parent-12.11.0.pom"
+  },
+  "maven:org.flywaydb:flyway-database-postgresql:12.11.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/flywaydb/flyway-parent/12.11.0/flyway-parent-12.11.0.pom"
+  },
+  "maven:org.hamcrest:hamcrest:3.0": {
+    "licence": "BSD-3-Clause",
+    "source": "https://repo.maven.apache.org/maven2/org/hamcrest/hamcrest/3.0/hamcrest-3.0.pom"
+  },
+  "maven:org.hdrhistogram:HdrHistogram:2.2.2": {
+    "licence": "CC0-1.0 OR BSD-2-Clause",
+    "source": "https://repo.maven.apache.org/maven2/org/hdrhistogram/HdrHistogram/2.2.2/HdrHistogram-2.2.2.pom"
+  },
+  "maven:org.jetbrains:annotations:17.0.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/jetbrains/annotations/17.0.0/annotations-17.0.0.pom"
+  },
+  "maven:org.jmolecules:jmolecules-events:2.0.1": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/jmolecules/jmolecules-events/2.0.1/jmolecules-events-2.0.1.pom"
+  },
+  "maven:org.jmolecules:jstereotype:2.0.1": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/jmolecules/jstereotype/2.0.1/jstereotype-2.0.1.pom"
+  },
+  "maven:org.jspecify:jspecify:1.0.1": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/jspecify/jspecify/1.0.1/jspecify-1.0.1.pom"
+  },
+  "maven:org.junit.jupiter:junit-jupiter-api:6.1.3": {
+    "licence": "EPL-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/junit/jupiter/junit-jupiter-api/6.1.3/junit-jupiter-api-6.1.3.pom"
+  },
+  "maven:org.junit.jupiter:junit-jupiter-engine:6.1.3": {
+    "licence": "EPL-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/junit/jupiter/junit-jupiter-engine/6.1.3/junit-jupiter-engine-6.1.3.pom"
+  },
+  "maven:org.junit.jupiter:junit-jupiter-params:6.1.3": {
+    "licence": "EPL-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/junit/jupiter/junit-jupiter-params/6.1.3/junit-jupiter-params-6.1.3.pom"
+  },
+  "maven:org.junit.jupiter:junit-jupiter:6.1.3": {
+    "licence": "EPL-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/junit/jupiter/junit-jupiter/6.1.3/junit-jupiter-6.1.3.pom"
+  },
+  "maven:org.junit.platform:junit-platform-commons:6.1.3": {
+    "licence": "EPL-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/junit/platform/junit-platform-commons/6.1.3/junit-platform-commons-6.1.3.pom"
+  },
+  "maven:org.junit.platform:junit-platform-engine:6.1.3": {
+    "licence": "EPL-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/junit/platform/junit-platform-engine/6.1.3/junit-platform-engine-6.1.3.pom"
+  },
+  "maven:org.junit.platform:junit-platform-launcher:6.1.3": {
+    "licence": "EPL-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/junit/platform/junit-platform-launcher/6.1.3/junit-platform-launcher-6.1.3.pom"
+  },
+  "maven:org.junit.platform:junit-platform-reporting:6.1.3": {
+    "licence": "EPL-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/junit/platform/junit-platform-reporting/6.1.3/junit-platform-reporting-6.1.3.pom"
+  },
+  "maven:org.mockito:mockito-core:5.24.0": {
+    "licence": "MIT",
+    "source": "https://repo.maven.apache.org/maven2/org/mockito/mockito-core/5.24.0/mockito-core-5.24.0.pom"
+  },
+  "maven:org.mockito:mockito-junit-jupiter:5.24.0": {
+    "licence": "MIT",
+    "source": "https://repo.maven.apache.org/maven2/org/mockito/mockito-junit-jupiter/5.24.0/mockito-junit-jupiter-5.24.0.pom"
+  },
+  "maven:org.objenesis:objenesis:3.3": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/objenesis/objenesis-parent/3.3/objenesis-parent-3.3.pom"
+  },
+  "maven:org.opentest4j.reporting:open-test-reporting-tooling-spi:0.2.5": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/opentest4j/reporting/open-test-reporting-tooling-spi/0.2.5/open-test-reporting-tooling-spi-0.2.5.pom"
+  },
+  "maven:org.opentest4j:opentest4j:1.3.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/opentest4j/opentest4j/1.3.0/opentest4j-1.3.0.pom"
+  },
+  "maven:org.ow2.asm:asm:9.11.1": {
+    "licence": "BSD-3-Clause",
+    "source": "https://repo.maven.apache.org/maven2/org/ow2/asm/asm/9.11.1/asm-9.11.1.pom"
+  },
+  "maven:org.postgresql:postgresql:42.7.14": {
+    "licence": "BSD-2-Clause",
+    "source": "https://repo.maven.apache.org/maven2/org/postgresql/postgresql/42.7.14/postgresql-42.7.14.pom"
+  },
+  "maven:org.rnorth.duct-tape:duct-tape:1.0.8": {
+    "licence": "MIT",
+    "source": "https://repo.maven.apache.org/maven2/org/rnorth/duct-tape/duct-tape/1.0.8/duct-tape-1.0.8.pom"
+  },
+  "maven:org.skyscreamer:jsonassert:1.5.3": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/skyscreamer/jsonassert/1.5.3/jsonassert-1.5.3.pom"
+  },
+  "maven:org.slf4j:jul-to-slf4j:2.0.20": {
+    "licence": "MIT",
+    "source": "https://repo.maven.apache.org/maven2/org/slf4j/slf4j-bom/2.0.20/slf4j-bom-2.0.20.pom"
+  },
+  "maven:org.slf4j:slf4j-api:2.0.20": {
+    "licence": "MIT",
+    "source": "https://repo.maven.apache.org/maven2/org/slf4j/slf4j-bom/2.0.20/slf4j-bom-2.0.20.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-actuator-autoconfigure:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-actuator-autoconfigure/4.2.0/spring-boot-actuator-autoconfigure-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-actuator:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-actuator/4.2.0/spring-boot-actuator-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-autoconfigure:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-autoconfigure/4.2.0/spring-boot-autoconfigure-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-flyway:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-flyway/4.2.0/spring-boot-flyway-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-health:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-health/4.2.0/spring-boot-health-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-http-converter:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-http-converter/4.2.0/spring-boot-http-converter-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-jackson:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-jackson/4.2.0/spring-boot-jackson-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-jdbc:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-jdbc/4.2.0/spring-boot-jdbc-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-loader-tools:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-loader-tools/4.2.0/spring-boot-loader-tools-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-micrometer-metrics:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-micrometer-metrics/4.2.0/spring-boot-micrometer-metrics-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-micrometer-observation:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-micrometer-observation/4.2.0/spring-boot-micrometer-observation-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-persistence:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-persistence/4.2.0/spring-boot-persistence-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-servlet:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-servlet/4.2.0/spring-boot-servlet-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-sql:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-sql/4.2.0/spring-boot-sql-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-starter-actuator:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-starter-actuator/4.2.0/spring-boot-starter-actuator-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-starter-flyway:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-starter-flyway/4.2.0/spring-boot-starter-flyway-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-starter-jackson:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-starter-jackson/4.2.0/spring-boot-starter-jackson-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-starter-jdbc:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-starter-jdbc/4.2.0/spring-boot-starter-jdbc-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-starter-logging:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-starter-logging/4.2.0/spring-boot-starter-logging-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-starter-micrometer-metrics:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-starter-micrometer-metrics/4.2.0/spring-boot-starter-micrometer-metrics-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-starter-test:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-starter-test/4.2.0/spring-boot-starter-test-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-starter-tomcat-runtime:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-starter-tomcat-runtime/4.2.0/spring-boot-starter-tomcat-runtime-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-starter-tomcat:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-starter-tomcat/4.2.0/spring-boot-starter-tomcat-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-starter-webmvc:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-starter-webmvc/4.2.0/spring-boot-starter-webmvc-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-starter:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-starter/4.2.0/spring-boot-starter-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-test-autoconfigure:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-test-autoconfigure/4.2.0/spring-boot-test-autoconfigure-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-test:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-test/4.2.0/spring-boot-test-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-testcontainers:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-testcontainers/4.2.0/spring-boot-testcontainers-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-tomcat:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-tomcat/4.2.0/spring-boot-tomcat-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-transaction:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-transaction/4.2.0/spring-boot-transaction-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-web-server:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-web-server/4.2.0/spring-boot-web-server-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot-webmvc:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-webmvc/4.2.0/spring-boot-webmvc-4.2.0.pom"
+  },
+  "maven:org.springframework.boot:spring-boot:4.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot/4.2.0/spring-boot-4.2.0.pom"
+  },
+  "maven:org.springframework.modulith:spring-modulith-api:2.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/modulith/spring-modulith-api/2.2.0/spring-modulith-api-2.2.0.pom"
+  },
+  "maven:org.springframework.modulith:spring-modulith-apt:2.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/modulith/spring-modulith-apt/2.2.0/spring-modulith-apt-2.2.0.pom"
+  },
+  "maven:org.springframework.modulith:spring-modulith-core:2.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/modulith/spring-modulith-core/2.2.0/spring-modulith-core-2.2.0.pom"
+  },
+  "maven:org.springframework.modulith:spring-modulith-docs:2.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/modulith/spring-modulith-docs/2.2.0/spring-modulith-docs-2.2.0.pom"
+  },
+  "maven:org.springframework.modulith:spring-modulith-moments:2.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/modulith/spring-modulith-moments/2.2.0/spring-modulith-moments-2.2.0.pom"
+  },
+  "maven:org.springframework.modulith:spring-modulith-starter-core:2.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/modulith/spring-modulith-starter-core/2.2.0/spring-modulith-starter-core-2.2.0.pom"
+  },
+  "maven:org.springframework.modulith:spring-modulith-starter-test:2.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/modulith/spring-modulith-starter-test/2.2.0/spring-modulith-starter-test-2.2.0.pom"
+  },
+  "maven:org.springframework.modulith:spring-modulith-test:2.2.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/modulith/spring-modulith-test/2.2.0/spring-modulith-test-2.2.0.pom"
+  },
+  "maven:org.springframework:spring-aop:7.1.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/spring-aop/7.1.0/spring-aop-7.1.0.pom"
+  },
+  "maven:org.springframework:spring-beans:7.1.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/spring-beans/7.1.0/spring-beans-7.1.0.pom"
+  },
+  "maven:org.springframework:spring-context:7.1.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/spring-context/7.1.0/spring-context-7.1.0.pom"
+  },
+  "maven:org.springframework:spring-core:7.1.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/spring-core/7.1.0/spring-core-7.1.0.pom"
+  },
+  "maven:org.springframework:spring-expression:7.1.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/spring-expression/7.1.0/spring-expression-7.1.0.pom"
+  },
+  "maven:org.springframework:spring-jdbc:7.1.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/spring-jdbc/7.1.0/spring-jdbc-7.1.0.pom"
+  },
+  "maven:org.springframework:spring-test:7.1.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/spring-test/7.1.0/spring-test-7.1.0.pom"
+  },
+  "maven:org.springframework:spring-tx:7.1.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/spring-tx/7.1.0/spring-tx-7.1.0.pom"
+  },
+  "maven:org.springframework:spring-web:7.1.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/spring-web/7.1.0/spring-web-7.1.0.pom"
+  },
+  "maven:org.springframework:spring-webmvc:7.1.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/springframework/spring-webmvc/7.1.0/spring-webmvc-7.1.0.pom"
+  },
+  "maven:org.testcontainers:testcontainers-database-commons:2.0.5": {
+    "licence": "MIT",
+    "source": "https://repo.maven.apache.org/maven2/org/testcontainers/testcontainers-database-commons/2.0.5/testcontainers-database-commons-2.0.5.pom"
+  },
+  "maven:org.testcontainers:testcontainers-jdbc:2.0.5": {
+    "licence": "MIT",
+    "source": "https://repo.maven.apache.org/maven2/org/testcontainers/testcontainers-jdbc/2.0.5/testcontainers-jdbc-2.0.5.pom"
+  },
+  "maven:org.testcontainers:testcontainers-junit-jupiter:2.0.5": {
+    "licence": "MIT",
+    "source": "https://repo.maven.apache.org/maven2/org/testcontainers/testcontainers-junit-jupiter/2.0.5/testcontainers-junit-jupiter-2.0.5.pom"
+  },
+  "maven:org.testcontainers:testcontainers-postgresql:2.0.5": {
+    "licence": "MIT",
+    "source": "https://repo.maven.apache.org/maven2/org/testcontainers/testcontainers-postgresql/2.0.5/testcontainers-postgresql-2.0.5.pom"
+  },
+  "maven:org.testcontainers:testcontainers:2.0.5": {
+    "licence": "MIT",
+    "source": "https://repo.maven.apache.org/maven2/org/testcontainers/testcontainers/2.0.5/testcontainers-2.0.5.pom"
+  },
+  "maven:org.xmlunit:xmlunit-core:2.14.0": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/xmlunit/xmlunit-parent/2.14.0/xmlunit-parent-2.14.0.pom"
+  },
+  "maven:org.yaml:snakeyaml:2.7": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/org/yaml/snakeyaml/2.7/snakeyaml-2.7.pom"
+  },
+  "maven:tools.jackson.core:jackson-core:3.1.8": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/tools/jackson/core/jackson-core/3.1.8/jackson-core-3.1.8.pom"
+  },
+  "maven:tools.jackson.core:jackson-databind:3.1.8": {
+    "licence": "Apache-2.0",
+    "source": "https://repo.maven.apache.org/maven2/tools/jackson/core/jackson-databind/3.1.8/jackson-databind-3.1.8.pom"
+  },
+  "npm:@cacheable/memory@2.2.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@cacheable/memory/2.2.0"
+  },
+  "npm:@cacheable/utils@2.5.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@cacheable/utils/2.5.0"
+  },
+  "npm:@cucumber/gherkin@43.1.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@cucumber/gherkin/43.1.0"
+  },
+  "npm:@cucumber/messages@35.0.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@cucumber/messages/35.0.0"
+  },
+  "npm:@emnapi/runtime@1.11.3": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@emnapi/runtime/1.11.3"
+  },
+  "npm:@eslint-community/eslint-utils@4.10.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@eslint-community/eslint-utils/4.10.1"
+  },
+  "npm:@eslint-community/regexpp@4.12.4": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@eslint-community/regexpp/4.12.4"
+  },
+  "npm:@eslint/config-array@0.23.7": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@eslint/config-array/0.23.7"
+  },
+  "npm:@eslint/config-helpers@0.7.0": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@eslint/config-helpers/0.7.0"
+  },
+  "npm:@eslint/core@1.2.1": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@eslint/core/1.2.1"
+  },
+  "npm:@eslint/js@10.0.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@eslint/js/10.0.1"
+  },
+  "npm:@eslint/object-schema@3.0.5": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@eslint/object-schema/3.0.5"
+  },
+  "npm:@eslint/plugin-kit@0.7.3": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@eslint/plugin-kit/0.7.3"
+  },
+  "npm:@humanfs/core@0.19.2": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@humanfs/core/0.19.2"
+  },
+  "npm:@humanfs/node@0.16.8": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@humanfs/node/0.16.8"
+  },
+  "npm:@humanfs/types@0.15.0": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@humanfs/types/0.15.0"
+  },
+  "npm:@humanwhocodes/module-importer@1.0.1": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@humanwhocodes/module-importer/1.0.1"
+  },
+  "npm:@humanwhocodes/retry@0.4.3": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@humanwhocodes/retry/0.4.3"
+  },
+  "npm:@img/colour@1.1.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@img/colour/1.1.0"
+  },
+  "npm:@img/sharp-darwin-arm64@0.35.6": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@img/sharp-darwin-arm64/0.35.6"
+  },
+  "npm:@img/sharp-darwin-x64@0.35.6": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@img/sharp-darwin-x64/0.35.6"
+  },
+  "npm:@img/sharp-freebsd-wasm32@0.35.6": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@img/sharp-freebsd-wasm32/0.35.6"
+  },
+  "npm:@img/sharp-libvips-darwin-arm64@1.3.5": {
+    "artifact": "@img/sharp-darwin-arm64@0.35.6 package/lib/sharp-darwin-arm64-0.35.6.node",
+    "evidence": "otool -L on package/lib/sharp-darwin-arm64-0.35.6.node from the pnpm-lock.yaml integrity-verified tarball reports @rpath/libvips-cpp.8.18.8.dylib (compatibility version 8.18.8, current version 8.18.8)",
+    "licence": "LGPL-3.0-or-later",
+    "source": "https://registry.npmjs.org/@img/sharp-libvips-darwin-arm64/1.3.5",
+    "usage": "dynamic"
+  },
+  "npm:@img/sharp-libvips-darwin-x64@1.3.5": {
+    "artifact": "@img/sharp-darwin-x64@0.35.6 package/lib/sharp-darwin-x64-0.35.6.node",
+    "evidence": "otool -L on package/lib/sharp-darwin-x64-0.35.6.node from the pnpm-lock.yaml integrity-verified tarball reports @rpath/libvips-cpp.8.18.8.dylib (compatibility version 8.18.8, current version 8.18.8)",
+    "licence": "LGPL-3.0-or-later",
+    "source": "https://registry.npmjs.org/@img/sharp-libvips-darwin-x64/1.3.5",
+    "usage": "dynamic"
+  },
+  "npm:@img/sharp-libvips-linux-arm64@1.3.5": {
+    "artifact": "@img/sharp-linux-arm64@0.35.6 package/lib/sharp-linux-arm64-0.35.6.node",
+    "evidence": "objdump -p on package/lib/sharp-linux-arm64-0.35.6.node from the pnpm-lock.yaml integrity-verified tarball reports NEEDED libvips-cpp.so.8.18.8",
+    "licence": "LGPL-3.0-or-later",
+    "source": "https://registry.npmjs.org/@img/sharp-libvips-linux-arm64/1.3.5",
+    "usage": "dynamic"
+  },
+  "npm:@img/sharp-libvips-linux-arm@1.3.5": {
+    "artifact": "@img/sharp-linux-arm@0.35.6 package/lib/sharp-linux-arm-0.35.6.node",
+    "evidence": "objdump -p on package/lib/sharp-linux-arm-0.35.6.node from the pnpm-lock.yaml integrity-verified tarball reports NEEDED libvips-cpp.so.8.18.8",
+    "licence": "LGPL-3.0-or-later",
+    "source": "https://registry.npmjs.org/@img/sharp-libvips-linux-arm/1.3.5",
+    "usage": "dynamic"
+  },
+  "npm:@img/sharp-libvips-linux-ppc64@1.3.5": {
+    "artifact": "@img/sharp-linux-ppc64@0.35.6 package/lib/sharp-linux-ppc64-0.35.6.node",
+    "evidence": "objdump -p on package/lib/sharp-linux-ppc64-0.35.6.node from the pnpm-lock.yaml integrity-verified tarball reports NEEDED libvips-cpp.so.8.18.8",
+    "licence": "LGPL-3.0-or-later",
+    "source": "https://registry.npmjs.org/@img/sharp-libvips-linux-ppc64/1.3.5",
+    "usage": "dynamic"
+  },
+  "npm:@img/sharp-libvips-linux-riscv64@1.3.5": {
+    "artifact": "@img/sharp-linux-riscv64@0.35.6 package/lib/sharp-linux-riscv64-0.35.6.node",
+    "evidence": "objdump -p on package/lib/sharp-linux-riscv64-0.35.6.node from the pnpm-lock.yaml integrity-verified tarball reports NEEDED libvips-cpp.so.8.18.8",
+    "licence": "LGPL-3.0-or-later",
+    "source": "https://registry.npmjs.org/@img/sharp-libvips-linux-riscv64/1.3.5",
+    "usage": "dynamic"
+  },
+  "npm:@img/sharp-libvips-linux-s390x@1.3.5": {
+    "artifact": "@img/sharp-linux-s390x@0.35.6 package/lib/sharp-linux-s390x-0.35.6.node",
+    "evidence": "objdump -p on package/lib/sharp-linux-s390x-0.35.6.node from the pnpm-lock.yaml integrity-verified tarball reports NEEDED libvips-cpp.so.8.18.8",
+    "licence": "LGPL-3.0-or-later",
+    "source": "https://registry.npmjs.org/@img/sharp-libvips-linux-s390x/1.3.5",
+    "usage": "dynamic"
+  },
+  "npm:@img/sharp-libvips-linux-x64@1.3.5": {
+    "artifact": "@img/sharp-linux-x64@0.35.6 package/lib/sharp-linux-x64-0.35.6.node",
+    "evidence": "objdump -p on package/lib/sharp-linux-x64-0.35.6.node from the pnpm-lock.yaml integrity-verified tarball reports NEEDED libvips-cpp.so.8.18.8",
+    "licence": "LGPL-3.0-or-later",
+    "source": "https://registry.npmjs.org/@img/sharp-libvips-linux-x64/1.3.5",
+    "usage": "dynamic"
+  },
+  "npm:@img/sharp-libvips-linuxmusl-arm64@1.3.5": {
+    "artifact": "@img/sharp-linuxmusl-arm64@0.35.6 package/lib/sharp-linuxmusl-arm64-0.35.6.node",
+    "evidence": "objdump -p on package/lib/sharp-linuxmusl-arm64-0.35.6.node from the pnpm-lock.yaml integrity-verified tarball reports NEEDED libvips-cpp.so.8.18.8",
+    "licence": "LGPL-3.0-or-later",
+    "source": "https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-arm64/1.3.5",
+    "usage": "dynamic"
+  },
+  "npm:@img/sharp-libvips-linuxmusl-x64@1.3.5": {
+    "artifact": "@img/sharp-linuxmusl-x64@0.35.6 package/lib/sharp-linuxmusl-x64-0.35.6.node",
+    "evidence": "objdump -p on package/lib/sharp-linuxmusl-x64-0.35.6.node from the pnpm-lock.yaml integrity-verified tarball reports NEEDED libvips-cpp.so.8.18.8",
+    "licence": "LGPL-3.0-or-later",
+    "source": "https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-x64/1.3.5",
+    "usage": "dynamic"
+  },
+  "npm:@img/sharp-linux-arm64@0.35.6": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@img/sharp-linux-arm64/0.35.6"
+  },
+  "npm:@img/sharp-linux-arm@0.35.6": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@img/sharp-linux-arm/0.35.6"
+  },
+  "npm:@img/sharp-linux-ppc64@0.35.6": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@img/sharp-linux-ppc64/0.35.6"
+  },
+  "npm:@img/sharp-linux-riscv64@0.35.6": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@img/sharp-linux-riscv64/0.35.6"
+  },
+  "npm:@img/sharp-linux-s390x@0.35.6": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@img/sharp-linux-s390x/0.35.6"
+  },
+  "npm:@img/sharp-linux-x64@0.35.6": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@img/sharp-linux-x64/0.35.6"
+  },
+  "npm:@img/sharp-linuxmusl-arm64@0.35.6": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@img/sharp-linuxmusl-arm64/0.35.6"
+  },
+  "npm:@img/sharp-linuxmusl-x64@0.35.6": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@img/sharp-linuxmusl-x64/0.35.6"
+  },
+  "npm:@img/sharp-wasm32@0.35.6": {
+    "licence": "Apache-2.0 AND LGPL-3.0-or-later AND MIT",
+    "source": "https://registry.npmjs.org/@img/sharp-wasm32/0.35.6"
+  },
+  "npm:@img/sharp-webcontainers-wasm32@0.35.6": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@img/sharp-webcontainers-wasm32/0.35.6"
+  },
+  "npm:@img/sharp-win32-arm64@0.35.6": {
+    "artifact": "@img/sharp-win32-arm64@0.35.6 package/lib/sharp-win32-arm64-0.35.6.node",
+    "evidence": "objdump -p on package/lib/sharp-win32-arm64-0.35.6.node from the pnpm-lock.yaml integrity-verified tarball reports DLL Name: libvips-42.dll",
+    "licence": "Apache-2.0 AND LGPL-3.0-or-later",
+    "source": "https://registry.npmjs.org/@img/sharp-win32-arm64/0.35.6",
+    "usage": "dynamic"
+  },
+  "npm:@img/sharp-win32-ia32@0.35.6": {
+    "artifact": "@img/sharp-win32-ia32@0.35.6 package/lib/sharp-win32-ia32-0.35.6.node",
+    "evidence": "objdump -p on package/lib/sharp-win32-ia32-0.35.6.node from the pnpm-lock.yaml integrity-verified tarball reports DLL Name: libvips-42.dll",
+    "licence": "Apache-2.0 AND LGPL-3.0-or-later",
+    "source": "https://registry.npmjs.org/@img/sharp-win32-ia32/0.35.6",
+    "usage": "dynamic"
+  },
+  "npm:@img/sharp-win32-x64@0.35.6": {
+    "artifact": "@img/sharp-win32-x64@0.35.6 package/lib/sharp-win32-x64-0.35.6.node",
+    "evidence": "objdump -p on package/lib/sharp-win32-x64-0.35.6.node from the pnpm-lock.yaml integrity-verified tarball reports DLL Name: libvips-42.dll",
+    "licence": "Apache-2.0 AND LGPL-3.0-or-later",
+    "source": "https://registry.npmjs.org/@img/sharp-win32-x64/0.35.6",
+    "usage": "dynamic"
+  },
+  "npm:@isaacs/nonrecursive-glob-match@1.1.0": {
+    "licence": "BlueOak-1.0.0",
+    "source": "https://registry.npmjs.org/@isaacs/nonrecursive-glob-match/1.1.0"
+  },
+  "npm:@keyv/bigmap@1.3.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@keyv/bigmap/1.3.1"
+  },
+  "npm:@keyv/serialize@1.1.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@keyv/serialize/1.1.1"
+  },
+  "npm:@next/env@16.4.6": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@next/env/16.4.6"
+  },
+  "npm:@next/swc-darwin-arm64@16.4.6": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@next/swc-darwin-arm64/16.4.6"
+  },
+  "npm:@next/swc-darwin-x64@16.4.6": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@next/swc-darwin-x64/16.4.6"
+  },
+  "npm:@next/swc-linux-arm64-gnu@16.4.6": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@next/swc-linux-arm64-gnu/16.4.6"
+  },
+  "npm:@next/swc-linux-arm64-musl@16.4.6": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@next/swc-linux-arm64-musl/16.4.6"
+  },
+  "npm:@next/swc-linux-x64-gnu@16.4.6": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@next/swc-linux-x64-gnu/16.4.6"
+  },
+  "npm:@next/swc-linux-x64-musl@16.4.6": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@next/swc-linux-x64-musl/16.4.6"
+  },
+  "npm:@next/swc-win32-arm64-msvc@16.4.6": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@next/swc-win32-arm64-msvc/16.4.6"
+  },
+  "npm:@next/swc-win32-x64-msvc@16.4.6": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@next/swc-win32-x64-msvc/16.4.6"
+  },
+  "npm:@playwright/test@1.65.2": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@playwright/test/1.65.2"
+  },
+  "npm:@swc/helpers@0.5.23": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/@swc/helpers/0.5.23"
+  },
+  "npm:@types/esrecurse@4.3.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@types/esrecurse/4.3.1"
+  },
+  "npm:@types/estree@1.0.11": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@types/estree/1.0.11"
+  },
+  "npm:@types/json-schema@7.0.15": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@types/json-schema/7.0.15"
+  },
+  "npm:@types/node@24.19.4": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@types/node/24.19.4"
+  },
+  "npm:@types/react-dom@19.3.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@types/react-dom/19.3.0"
+  },
+  "npm:@types/react@19.3.3": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@types/react/19.3.3"
+  },
+  "npm:@typescript-eslint/eslint-plugin@8.74.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@typescript-eslint/eslint-plugin/8.74.0"
+  },
+  "npm:@typescript-eslint/parser@8.74.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@typescript-eslint/parser/8.74.0"
+  },
+  "npm:@typescript-eslint/project-service@8.74.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@typescript-eslint/project-service/8.74.0"
+  },
+  "npm:@typescript-eslint/scope-manager@8.74.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@typescript-eslint/scope-manager/8.74.0"
+  },
+  "npm:@typescript-eslint/tsconfig-utils@8.74.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@typescript-eslint/tsconfig-utils/8.74.0"
+  },
+  "npm:@typescript-eslint/type-utils@8.74.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@typescript-eslint/type-utils/8.74.0"
+  },
+  "npm:@typescript-eslint/types@8.74.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@typescript-eslint/types/8.74.0"
+  },
+  "npm:@typescript-eslint/typescript-estree@8.74.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@typescript-eslint/typescript-estree/8.74.0"
+  },
+  "npm:@typescript-eslint/utils@8.74.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@typescript-eslint/utils/8.74.0"
+  },
+  "npm:@typescript-eslint/visitor-keys@8.74.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/@typescript-eslint/visitor-keys/8.74.0"
+  },
+  "npm:acorn-jsx@5.3.2": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/acorn-jsx/5.3.2"
+  },
+  "npm:acorn@8.19.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/acorn/8.19.0"
+  },
+  "npm:ajv@6.15.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/ajv/6.15.0"
+  },
+  "npm:balanced-match@4.0.4": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/balanced-match/4.0.4"
+  },
+  "npm:baseline-browser-mapping@2.11.41": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/baseline-browser-mapping/2.11.41"
+  },
+  "npm:brace-expansion@5.1.2": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/brace-expansion/5.1.2"
+  },
+  "npm:cacheable@2.5.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/cacheable/2.5.0"
+  },
+  "npm:caniuse-lite@1.0.30001829": {
+    "licence": "CC-BY-4.0",
+    "source": "https://registry.npmjs.org/caniuse-lite/1.0.30001829"
+  },
+  "npm:client-only@0.0.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/client-only/0.0.1"
+  },
+  "npm:cross-spawn@7.1.2": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/cross-spawn/7.1.2"
+  },
+  "npm:csstype@3.2.4": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/csstype/3.2.4"
+  },
+  "npm:debug@4.4.3": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/debug/4.4.3"
+  },
+  "npm:deep-is@0.1.4": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/deep-is/0.1.4"
+  },
+  "npm:detect-libc@2.1.2": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/detect-libc/2.1.2"
+  },
+  "npm:escape-string-regexp@4.0.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/escape-string-regexp/4.0.0"
+  },
+  "npm:eslint-scope@9.1.2": {
+    "licence": "BSD-2-Clause",
+    "source": "https://registry.npmjs.org/eslint-scope/9.1.2"
+  },
+  "npm:eslint-visitor-keys@3.4.3": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/eslint-visitor-keys/3.4.3"
+  },
+  "npm:eslint-visitor-keys@5.0.1": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/eslint-visitor-keys/5.0.1"
+  },
+  "npm:eslint@10.16.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/eslint/10.16.0"
+  },
+  "npm:espree@11.2.0": {
+    "licence": "BSD-2-Clause",
+    "source": "https://registry.npmjs.org/espree/11.2.0"
+  },
+  "npm:esquery@1.7.0": {
+    "licence": "BSD-3-Clause",
+    "source": "https://registry.npmjs.org/esquery/1.7.0"
+  },
+  "npm:esrecurse@4.3.0": {
+    "licence": "BSD-2-Clause",
+    "source": "https://registry.npmjs.org/esrecurse/4.3.0"
+  },
+  "npm:estraverse@5.3.0": {
+    "licence": "BSD-2-Clause",
+    "source": "https://registry.npmjs.org/estraverse/5.3.0"
+  },
+  "npm:esutils@2.0.3": {
+    "licence": "BSD-2-Clause",
+    "source": "https://registry.npmjs.org/esutils/2.0.3"
+  },
+  "npm:fast-deep-equal@3.1.3": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/fast-deep-equal/3.1.3"
+  },
+  "npm:fast-json-stable-stringify@2.1.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/fast-json-stable-stringify/2.1.0"
+  },
+  "npm:fast-levenshtein@2.0.6": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/fast-levenshtein/2.0.6"
+  },
+  "npm:fdir@6.5.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/fdir/6.5.0"
+  },
+  "npm:file-entry-cache@11.1.5": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/file-entry-cache/11.1.5"
+  },
+  "npm:find-up@5.0.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/find-up/5.0.0"
+  },
+  "npm:flat-cache@6.1.23": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/flat-cache/6.1.23"
+  },
+  "npm:flatted@3.5.1": {
+    "licence": "ISC",
+    "source": "https://registry.npmjs.org/flatted/3.5.1"
+  },
+  "npm:glob-parent@6.0.2": {
+    "licence": "ISC",
+    "source": "https://registry.npmjs.org/glob-parent/6.0.2"
+  },
+  "npm:hashery@1.5.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/hashery/1.5.1"
+  },
+  "npm:hookified@1.15.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/hookified/1.15.1"
+  },
+  "npm:hookified@2.2.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/hookified/2.2.0"
+  },
+  "npm:ignore@5.3.2": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/ignore/5.3.2"
+  },
+  "npm:ignore@7.0.17": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/ignore/7.0.17"
+  },
+  "npm:imurmurhash@0.1.4": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/imurmurhash/0.1.4"
+  },
+  "npm:is-extglob@2.1.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/is-extglob/2.1.1"
+  },
+  "npm:is-glob@4.0.3": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/is-glob/4.0.3"
+  },
+  "npm:isexe@2.0.0": {
+    "licence": "ISC",
+    "source": "https://registry.npmjs.org/isexe/2.0.0"
+  },
+  "npm:json-schema-traverse@0.4.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/json-schema-traverse/0.4.1"
+  },
+  "npm:json-stable-stringify-without-jsonify@1.0.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/json-stable-stringify-without-jsonify/1.0.1"
+  },
+  "npm:keyv@5.6.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/keyv/5.6.0"
+  },
+  "npm:levn@0.4.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/levn/0.4.1"
+  },
+  "npm:locate-path@6.0.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/locate-path/6.0.0"
+  },
+  "npm:minimatch@11.0.10": {
+    "licence": "BlueOak-1.0.0",
+    "source": "https://registry.npmjs.org/minimatch/11.0.10"
+  },
+  "npm:ms@2.1.3": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/ms/2.1.3"
+  },
+  "npm:nanoid@3.3.20": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/nanoid/3.3.20"
+  },
+  "npm:natural-compare@1.4.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/natural-compare/1.4.0"
+  },
+  "npm:next@16.4.6": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/next/16.4.6"
+  },
+  "npm:optionator@0.9.4": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/optionator/0.9.4"
+  },
+  "npm:p-limit@3.1.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/p-limit/3.1.0"
+  },
+  "npm:p-locate@5.0.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/p-locate/5.0.0"
+  },
+  "npm:path-exists@4.0.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/path-exists/4.0.0"
+  },
+  "npm:path-key@3.1.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/path-key/3.1.1"
+  },
+  "npm:picocolors@1.1.1": {
+    "licence": "ISC",
+    "source": "https://registry.npmjs.org/picocolors/1.1.1"
+  },
+  "npm:picomatch@4.0.7": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/picomatch/4.0.7"
+  },
+  "npm:playwright-core@1.65.2": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/playwright-core/1.65.2"
+  },
+  "npm:playwright@1.65.2": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/playwright/1.65.2"
+  },
+  "npm:postcss@8.5.23": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/postcss/8.5.23"
+  },
+  "npm:prelude-ls@1.2.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/prelude-ls/1.2.1"
+  },
+  "npm:prettier@3.10.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/prettier/3.10.1"
+  },
+  "npm:punycode@2.3.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/punycode/2.3.1"
+  },
+  "npm:qified@0.10.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/qified/0.10.1"
+  },
+  "npm:react-dom@19.3.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/react-dom/19.3.1"
+  },
+  "npm:react@19.3.1": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/react/19.3.1"
+  },
+  "npm:scheduler@0.28.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/scheduler/0.28.0"
+  },
+  "npm:semver@7.8.6": {
+    "licence": "ISC",
+    "source": "https://registry.npmjs.org/semver/7.8.6"
+  },
+  "npm:sharp@0.35.6": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/sharp/0.35.6"
+  },
+  "npm:shebang-command@2.0.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/shebang-command/2.0.0"
+  },
+  "npm:shebang-regex@3.0.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/shebang-regex/3.0.0"
+  },
+  "npm:source-map-js@1.3.0": {
+    "licence": "BSD-3-Clause",
+    "source": "https://registry.npmjs.org/source-map-js/1.3.0"
+  },
+  "npm:styled-jsx@5.1.6": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/styled-jsx/5.1.6"
+  },
+  "npm:tinyglobby@0.2.17": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/tinyglobby/0.2.17"
+  },
+  "npm:ts-api-utils@2.5.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/ts-api-utils/2.5.0"
+  },
+  "npm:tslib@2.9.1": {
+    "licence": "0BSD",
+    "source": "https://registry.npmjs.org/tslib/2.9.1"
+  },
+  "npm:type-check@0.4.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/type-check/0.4.0"
+  },
+  "npm:typescript-eslint@8.74.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/typescript-eslint/8.74.0"
+  },
+  "npm:typescript@6.0.3": {
+    "licence": "Apache-2.0",
+    "source": "https://registry.npmjs.org/typescript/6.0.3"
+  },
+  "npm:undici-types@7.24.6": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/undici-types/7.24.6"
+  },
+  "npm:uri-js@4.4.1": {
+    "licence": "BSD-2-Clause",
+    "source": "https://registry.npmjs.org/uri-js/4.4.1"
+  },
+  "npm:which@2.0.2": {
+    "licence": "ISC",
+    "source": "https://registry.npmjs.org/which/2.0.2"
+  },
+  "npm:word-wrap@1.2.5": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/word-wrap/1.2.5"
+  },
+  "npm:yaml@2.9.1": {
+    "licence": "ISC",
+    "source": "https://registry.npmjs.org/yaml/2.9.1"
+  },
+  "npm:yocto-queue@0.1.0": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/yocto-queue/0.1.0"
+  },
+  "npm:zod@4.6.7": {
+    "licence": "MIT",
+    "source": "https://registry.npmjs.org/zod/4.6.7"
+  }
+}

@@ -1,0 +1,50 @@
+version: 1
+
+licences:
+  allowed:
+    - MIT
+    - Apache-2.0
+    - Apache-2.0 WITH LLVM-exception
+    - BSD-2-Clause
+    - BSD-3-Clause
+    - ISC
+    - 0BSD
+    - Zlib
+    - Unlicense
+    - Unicode-3.0
+    - BlueOak-1.0.0
+    - CC0-1.0
+    - EPL-2.0
+    - MPL-2.0
+  allowed_for_data_only:
+    - CC-BY-4.0
+  allowed_dynamically_linked:
+    - LGPL-2.1-or-later
+    - LGPL-3.0-or-later
+  rule: an expression with OR passes when one of its terms is allowed; one with AND passes when every term is
+
+one_version_per_library: true
+
+bans:
+  - names:
+      [
+        "@cucumber/cucumber",
+        "playwright-bdd",
+        "cucumber",
+        "cucumber-rs",
+        "behave",
+        "pytest-bdd",
+        "gauge",
+        "io.cucumber:*",
+        "Reqnroll",
+        "SpecFlow",
+      ]
+    because: a step-definition layer is where a scenario passes while asserting nothing (ADR 0003)
+    use: an ordinary Playwright, API or CLI test whose title cites the scenario's @AC-n
+  - names: ["serde_yaml", "serde_yml"]
+    because: serde_yaml is archived and unmaintained, and serde_yml is a fork that fails the adoption bar
+    use: yaml-rust2, or the config loader in libs/rust/platform
+  - names: ["gherkin"]
+    language: rust
+    because: the Rust crate's last release is older than the six months the adoption bar asks for
+    use: "@cucumber/gherkin in tests/acceptance, which aperture dev spec check calls"
