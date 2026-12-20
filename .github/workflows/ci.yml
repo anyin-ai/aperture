@@ -87,6 +87,9 @@ jobs:
           disk-cache: ${{ github.event_name != 'workflow_dispatch' && github.workflow || 'false' }}
           repository-cache: ${{ github.event_name != 'workflow_dispatch' }}
           cache-save: ${{ github.event_name == 'push' }}
+      - &clear-bazelisk-token
+        name: Clear Bazelisk setup token
+        run: echo 'BAZELISK_GITHUB_TOKEN=' >> "$GITHUB_ENV"
       - name: Find affected targets
         run: |
           curl -fsSL -o "$RUNNER_TEMP/target-determinator" \
@@ -105,10 +108,12 @@ jobs:
       - name: Build, lint and test affected targets
         run: |
           if [ -s "$RUNNER_TEMP/affected.txt" ]; then
+            cp "$RUNNER_TEMP/affected.txt" "$RUNNER_TEMP/targets.txt"
+            printf '\n%s\n%s\n' //tests/acceptance:lint //tests/acceptance:typecheck >> "$RUNNER_TEMP/targets.txt"
             bazel test --config=ci --config=lint --build_tests_only=false \
               --build_event_json_file="$RUNNER_TEMP/bazel.jsonl" \
               --downloader_config="$RUNNER_TEMP/maven-downloader.cfg" \
-              --target_pattern_file="$RUNNER_TEMP/affected.txt"
+              --target_pattern_file="$RUNNER_TEMP/targets.txt"
           else
             echo "No affected targets."
           fi
@@ -192,6 +197,7 @@ jobs:
           disk-cache: ${{ github.event_name != 'workflow_dispatch' && 'ci-acceptance' || 'false' }}
           repository-cache: ${{ github.event_name != 'workflow_dispatch' }}
           cache-save: ${{ github.event_name == 'push' }}
+      - *clear-bazelisk-token
       - &node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -306,6 +312,7 @@ jobs:
           disk-cache: ${{ github.event_name != 'workflow_dispatch' && 'ci-dev-setup-macos' || 'false' }}
           repository-cache: ${{ github.event_name != 'workflow_dispatch' }}
           cache-save: ${{ github.event_name == 'push' }}
+      - *clear-bazelisk-token
       - name: Build, lint and test the CLI
         run: bazel test --config=ci --config=lint --build_event_json_file="$RUNNER_TEMP/bazel.jsonl" //apps/cli/... //tests/verifier/000-boot:cli_boundaries_test
       - name: Run aperture dev up against a stand-in Docker
