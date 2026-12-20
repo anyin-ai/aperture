@@ -8,6 +8,8 @@ A developer can preview one probe, authorize it once and see two independent ans
 
 Tier 2. A provider credential authorizes a potentially billable request. The answer and the local evidence are untrusted data.
 
+Preview and replay never load credentials, so they cannot detect a secret pasted into free text. Keep secrets out of the input and replay files.
+
 ## Scope
 
 `aperture dev probe` runs on the developer's host with the stack stopped. One input, one brand, one prompt in `en-US`, one surface (OpenAI Responses with web search), one private local file on success. A replay reads that file. No sign-in or workspace is involved.
@@ -25,7 +27,8 @@ Only the question and a fixed locale instruction go to the surface. Reject a que
 
 ### Reading the evidence
 
-- Require a completed response with one completed web search, reported consulted URLs and a nonempty answer. An answer with no citation can still pass this check. A missing search, incomplete response or provider failure yields no measurement.
+- Require a completed response with one completed web search tool call, reported consulted URLs and a nonempty answer. An answer with no citation can still pass this check. A missing search, incomplete response or provider failure yields no measurement.
+- Keep the provider request ID from `x-request-id` when safe, otherwise record `null`. This identifies the HTTP request separately from the response and search tool call.
 - `mentioned` is true if the answer contains at least one mention. Match literal terms at word boundaries, ignoring ASCII case and taking the leftmost longest match once. Ignore citation spans and URLs. Keep the matched term, position and excerpt in the original text.
 - `brand_domain_cited` is true if at least one `url_citation` has an HTTP(S) host equal to the brand domain or ending in a dot followed by it. A title, URL in prose, path or consulted URL alone cannot establish this. Keep other citations too.
 - Replay computes both answers from the saved inputs and provider observations, using the recorded analysis version. It never trusts a saved verdict or requests another answer.
@@ -44,7 +47,7 @@ None.
 
 All examples use synthetic data, an isolated home and a journaled WireMock on `127.0.0.1` with external traffic blocked. Each row starts fresh. “The authorized command” means `aperture dev probe --input @one.json --save first --fixture-port PORT --confirm gpt-5.4-mini --max-estimate-microusd 22000 --json` with the fake's port and `APERTURE_OPENAI_KEY` set to the public dummy value `aperture-fixture-only` unless stated otherwise. No example authorizes a live request.
 
-The standard reply is completed, model `gpt-5.4-mini-2026-03-17`, usage 120 input and 12 output tokens, one completed `web_search_call` named `ws_1` with action `search` and consulted URLs `https://guide.example/a` and `https://shiftfox.example/b`. Its text is `Try sFx. [1]` with one `url_citation` titled `Guide` on `[1]` to `https://guide.example/a`. Offsets below start at zero and exclude the end.
+The standard reply has the synthetic header `x-request-id: req_demo_006`. Its body has response ID `resp_1`, status `completed`, model `gpt-5.4-mini-2026-03-17`, usage 120 input and 12 output tokens, one completed `web_search_call` named `ws_1` with action `search` and consulted URLs `https://guide.example/a` and `https://shiftfox.example/b`. Its text is `Try sFx. [1]` with one `url_citation` titled `Guide` on `[1]` to `https://guide.example/a`. Offsets below start at zero and exclude the end.
 
 ```gherkin
 @AC-1 @persona-developer
@@ -53,7 +56,8 @@ Scenario: Previewing a probe needs no credential
   When the developer runs "aperture dev probe --input @one.json --save first --dry-run --json"
   Then the command exits 0 with one schema_version 1 preview on stdout and empty stderr
   And it shows one planned POST to "https://api.openai.com/v1/responses", the question, locale instruction and model "gpt-5.4-mini"
-  And it shows 1000 output tokens, one web search, 30 seconds, zero retries and an estimate of 22000 micro-USD marked as an estimate only
+  And it shows a limit of one web search tool call and says the number of underlying searches can vary
+  And it shows 1000 output tokens, 30 seconds, zero retries and an estimate of 22000 micro-USD marked as an estimate only
   And it shows the planned file "first.json" and both required spending flags
   And the journal has zero requests, the network guard recorded no external attempt and no evidence file was created
 ```
@@ -86,6 +90,7 @@ Scenario: One authorized probe preserves what the surface reported
   And the journal shows exactly one POST to "/v1/responses" with the synthetic bearer and the exact neutral request in the plan
   And the result identifies a simulated search-grounded API response and file "first.json"
   And that owner-only file contains the input, requested model "gpt-5.4-mini", returned model "gpt-5.4-mini-2026-03-17", UTC time and usage 120 in, 12 out
+  And the file's observation and stdout both show provider_request_id "req_demo_006"
   And it records completed search "ws_1", both consulted URLs and only the Guide citation at [9,12)
   And the result and file agree on analysis version 1, mentioned true, brand_domain_cited false and one alias "SFX" at [4,7) with excerpt "Try sFx. [1]"
   And neither stream nor the file contains the credential or authorization header
@@ -136,7 +141,7 @@ Scenario: Replay recomputes the original analysis without spending
   And no credential and a working journal reset after a control request
   When the developer runs "aperture dev probe --replay first --json"
   Then the command exits 0 with a version 1 replay on stdout and empty stderr
-  And the result retains the original time, simulated origin, returned model and usage
+  And the result retains provider_request_id "req_demo_006", original time, simulated origin, returned model and usage
   And analysis version 1 reports mentioned true, brand_domain_cited false, "SFX" at [4,7) and only the Guide citation at [9,12)
   And the journal has zero requests, the network guard recorded no external attempt and the file is byte-identical to its input
 ```
