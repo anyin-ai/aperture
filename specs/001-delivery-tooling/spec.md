@@ -20,6 +20,10 @@ No `aperture` changes, scaffolder, agent launcher, source heuristics, hash lock,
 
 ## Supersedes
 
+None. This amendment replaces undelivered criteria only.
+
+## Historical dispositions
+
 All 40 earlier criteria are accounted for below. The [approved text at f2aa318](https://github.com/anyin-ai/aperture/blob/f2aa318624e2c038cc0912b279944d032e80dcfe/specs/001-delivery-tooling/spec.md) includes #41. No 001 test reached `main`; this amendment retires no running test. Reserve 1–47, including unused 34–40. Only the fenced scenarios below enter trace. #25 at `8f620c3` stays frozen; its fixture migration grants no permission here.
 
 | Earlier criterion | Disposition and reason |

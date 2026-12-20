@@ -8,7 +8,7 @@ Boot shipped with Git, Bazel and Playwright. Spec 001 has approved scenarios, in
 
 ## Decision
 
-Keep the four independent sessions and three feature PRs. Use reviewed Git trees for pending and required tests, native runner reports for observations and protected CI for run identity. Add just four comparisons: scenario trace, role and path integrity, RED proof and verification freshness. Their [contract and rollout](../../specs/001-delivery-tooling/plan.md) are part of this decision. Aim for 300–500 executable lines total, including reporter and workflow glue. If the boundary grows, return to the owner with a measured breakdown before expanding it. Never trade a gate for the line target.
+Keep the four independent sessions and three feature PRs. Use reviewed Git trees for pending and required tests, native runner reports for observations and protected CI for run identity. Add just four comparisons: scenario trace, role and path integrity, RED proof and verification freshness. Their [contract and rollout](../../specs/001-delivery-tooling/plan.md) are part of this decision. Aim for 300–500 lines of custom executable glue across all four checks, including reporter code and scripts embedded in workflows. Exclude tests and declarative CI configuration. If the boundary grows, return to the owner with a measured breakdown before expanding it. Never trade a gate for the line target.
 
 The owner reviews the scenarios, the meaning of assertions and RED, session isolation, possible special cases and the verifier's packet. A green check proves none of those judgments. Keep existing risk thresholds, human reads, native scans and the rule that unverified work is disclosed. No source heuristics for test intent.
 
