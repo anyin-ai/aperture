@@ -1,6 +1,6 @@
 # 0010. Role separation is mechanical
 
-Status: accepted
+Status: accepted. On approval [0014](0014-delivery-checks.md) supersedes the role commands, lock-based state, path exceptions and publishing rules below. The [001 plan](../../specs/001-delivery-tooling/plan.md) governs exports, Git baselines, App and owner authority and verification after base updates. Keep the four roles, three feature PRs, trailers and independent Tier 2 family.
 
 ## Context
 
@@ -92,4 +92,4 @@ One App serves every role, so the implementer and the verifier still share an id
 - A test changes only by superseding or by repair (ADR 0009), each through a test pull request, never through a commit on a delivery branch.
 - The human can change agent and model per step without touching the repository.
 - A verification is void as soon as the delivery changes, so the base branch is merged in before the verifier starts, not after.
-- The first delivery (spec 000) showed why the rule names every commit and not only the implementer's: after its verification, two implementer fixes, a maintainer commit to the CI workflow and a merge of the base branch all landed. Spec 001's `@AC-30` asserts the narrower rule, "the last implementer commit". Until a later spec supersedes that scenario, the maintainer checks the wider rule by hand with the list in `docs/agents/README.md`.
+- The first delivery (spec 000) showed why the rule names every commit and not only the implementer's: after its verification, two implementer fixes, a maintainer commit to the CI workflow and a merge of the base branch all landed. The original 001 `@AC-30` covered only implementer commits. Until the wider check is required, the maintainer checks the full history by hand.
