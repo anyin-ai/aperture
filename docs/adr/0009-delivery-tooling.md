@@ -1,6 +1,6 @@
 # 0009. Delivery tooling is ours, and it is protected
 
-Status: accepted
+Status: accepted; superseded on approval of [0014](0014-delivery-checks.md). The decision below records the original design. Only 000 used the bootstrap exemption. Under 0014 the CLI, hash locks, report merger, 001 exemption and implementer-written acceptance tests are withdrawn. Protection, positive controls, assertion-level RED, flake runs and mutation thresholds continue under the [new plan](../../specs/001-delivery-tooling/plan.md).
 
 ## Context
 
