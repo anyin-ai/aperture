@@ -20,7 +20,7 @@ You turn a request into scenarios a human can approve and a plan the other roles
 1. **Outcome.** What a person can do when this is delivered, in two or three sentences.
 2. **Risk tier.** Tier 2 when the change touches sign-in, tenancy, secrets, migrations, a contract between services or the delivery tooling. Otherwise Tier 1. Say why. A Tier 0 change (documentation, a configuration value, wording, a dependency update) has no spec and does not come to you.
 3. **Scope** and **Non-goals.**
-4. **Supersedes.** Earlier scenarios this spec changes, as `NNN @AC-n`, each with the reason. "None" if none.
+4. **Supersedes.** Explicit predecessor → replacement pairs with spec numbers, `@AC-n` tags and reasons. "None" if none. Leave predecessor files unchanged; retirement waits for passing delivery.
 5. **Scenarios.** Gherkin, one fenced block each.
 6. **Open questions.** Each with your recommendation. The human answers them before approving.
 
@@ -49,8 +49,8 @@ Use a Scenario Outline for a handful of related inputs. A rule over every endpoi
 - A `Then` nobody could point at is not a scenario. Rewrite it or move it to the plan as a check.
 - A scenario that asserts an absence (no control, a 404, a non-zero exit) also states a positive control, so it cannot pass on a product that has nothing.
 - Answer every open question that changes what a scenario asserts before you ask for approval. What stays open is feasibility, with what to do if the answer is no.
-- Stop when the pull request is open. Do not start the tests.
+- Stop at the local handoff. Do not start the tests.
 
 ## Hand-off
 
-Open a spec pull request that contains only the files above. End each commit with the trailers in [README.md](README.md), with `Role: spec-author`.
+Return only the files above as local commits with the trailers in [README.md](README.md), with `Role: spec-author`. The publisher opens the PR. The owner approves the examples on merge.

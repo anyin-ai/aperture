@@ -4,30 +4,89 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Open PR number against main
+        type: string
+        required: true
+      proof:
+        description: Additional 001 evidence for owner inspection
+        type: choice
+        required: true
+        options: [none, red, delivery]
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || '' }}
   cancel-in-progress: true
 
 env:
-  BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+  BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
 
 jobs:
+  target:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      merge: ${{ steps.pin.outputs.merge || steps.event.outputs.merge }}
+      head: ${{ steps.pin.outputs.head }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - id: event
+        if: github.event_name != 'workflow_dispatch'
+        run: echo "merge=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - &pin
+        name: Resolve live PR and workflow at main
+        id: pin
+        if: always() && github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          PROOF: ${{ inputs.proof }}
+        shell: bash
+        run: |
+          [[ "$PR" =~ ^[1-9][0-9]*$ && "$PROOF" =~ ^(none|red|delivery)$ ]]
+          [[ "$GITHUB_ACTOR" == astrowq && "$GITHUB_TRIGGERING_ACTOR" == astrowq ]]
+          [[ "$GITHUB_REPOSITORY" == anyin-ai/aperture && "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/ci.yml@$GITHUB_REF" ]]
+          [[ "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/pulls/$PR" > "$RUNNER_TEMP/pr.json"
+          head=$(jq -er --arg repo "$GITHUB_REPOSITORY" --arg base "$GITHUB_SHA" --argjson pr "$PR" '
+            select(.number == $pr and .state == "open" and .base.repo.full_name == $repo
+              and .base.ref == "main" and .base.sha == $base) | .head.sha' "$RUNNER_TEMP/pr.json")
+          main=$(gh api "$repo/git/ref/heads/main" --jq .object.sha)
+          tip=$(gh api "$repo/git/ref/pull/$PR/head" --jq .object.sha)
+          merge=$(gh api "$repo/git/ref/pull/$PR/merge" --jq .object.sha)
+          [[ "$main" == "$GITHUB_SHA" && "$tip" == "$head" && "$merge" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$head" =~ ^[0-9a-f]{40}$ && "$merge" == "$(jq -r .merge_commit_sha "$RUNNER_TEMP/pr.json")" ]]
+          gh api "$repo/git/commits/$merge" | jq -e --arg d "$main" --arg b "$head" '[.parents[].sha] == [$d, $b]'
+          gh api "$repo/compare/$main...$head" | jq -e --arg d "$main" '.merge_base_commit.sha == $d'
+          echo "PR $PR base=$main head=$head merge=$merge workflow=$GITHUB_WORKFLOW_REF revision=$GITHUB_WORKFLOW_SHA run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT proof=$PROOF"
+          printf 'merge=%s\nhead=%s\n' "$merge" "$head" >> "$GITHUB_OUTPUT"
+
   build-and-test:
+    needs: target
     name: "Bazel: build, lint, test & format (affected)"
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.target.outputs.merge }}
+          persist-credentials: false
           fetch-depth: 0
       - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
-          bazelisk-cache: true
-          disk-cache: ${{ github.workflow }}
-          repository-cache: true
+          bazelisk-cache: ${{ github.event_name != 'workflow_dispatch' }}
+          disk-cache: ${{ github.event_name != 'workflow_dispatch' && github.workflow || 'false' }}
+          repository-cache: ${{ github.event_name != 'workflow_dispatch' }}
+          cache-save: ${{ github.event_name == 'push' }}
       - name: Find affected targets
         run: |
           curl -fsSL -o "$RUNNER_TEMP/target-determinator" \
@@ -47,6 +106,7 @@ jobs:
         run: |
           if [ -s "$RUNNER_TEMP/affected.txt" ]; then
             bazel test --config=ci --config=lint --build_tests_only=false \
+              --build_event_json_file="$RUNNER_TEMP/bazel.jsonl" \
               --downloader_config="$RUNNER_TEMP/maven-downloader.cfg" \
               --target_pattern_file="$RUNNER_TEMP/affected.txt"
           else
@@ -54,14 +114,24 @@ jobs:
           fi
       - name: Check formatting
         run: bazel run --config=ci //:format.check
+      - &bazel-results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/bazel.jsonl
+            bazel-testlogs/**/test.xml
+            ${{ runner.temp }}/affected.txt
+          if-no-files-found: error
+          retention-days: 14
 
   secret-scan:
+    needs: target
     name: Secret scan (TruffleHog)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
+      - *checkout
       - name: Scan commits for secrets
         run: |
           since=()
@@ -74,10 +144,11 @@ jobs:
             --results=verified,unknown --fail --no-update
 
   vulnerability-scan:
+    needs: target
     name: Dependency vulnerability scan (OSV)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *checkout
       - name: Scan lockfiles for known vulnerabilities
         run: |
           curl -fsSL -o "$RUNNER_TEMP/osv-scanner" \
@@ -91,10 +162,11 @@ jobs:
             -L Cargo.lock -L pnpm-lock.yaml -L "$RUNNER_TEMP/maven/gradle.lockfile"
 
   compose:
+    needs: target
     name: Docker Compose config validation
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *checkout
       - name: Validate the Compose file
         run: |
           docker compose -f deploy/compose/compose.yaml --env-file deploy/config/example.env \
@@ -108,51 +180,134 @@ jobs:
           fi
 
   acceptance:
+    needs: target
     name: Acceptance tests (Playwright)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *checkout
       - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
-          bazelisk-cache: true
-          disk-cache: ${{ github.workflow }}-acceptance
-          repository-cache: true
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+          bazelisk-cache: ${{ github.event_name != 'workflow_dispatch' }}
+          disk-cache: ${{ github.event_name != 'workflow_dispatch' && 'ci-acceptance' || 'false' }}
+          repository-cache: ${{ github.event_name != 'workflow_dispatch' }}
+          cache-save: ${{ github.event_name == 'push' }}
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.22.1
-      - name: Install the acceptance test runner
+          package-manager-cache: false
+      - &runner
+        name: Prepare isolated Playwright project
+        shell: bash
+        env:
+          MERGE: ${{ needs.target.outputs.merge }}
         run: |
+          test "$(git rev-parse HEAD)" = "$MERGE"
+          grade="$RUNNER_TEMP/grade"
+          mkdir "$grade" "$RUNNER_TEMP/evidence"
+          git archive "$GITHUB_SHA" package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json \
+            tests/acceptance/{package.json,tsconfig.json,playwright.config.ts} tools/delivery/package.json |
+            tar -x -C "$grade"
+          echo "GRADE=$grade" >> "$GITHUB_ENV"
+          cd "$grade"
           corepack enable
-          pnpm install --frozen-lockfile --filter @aperture/acceptance
-          pnpm --dir tests/acceptance exec playwright install --with-deps chromium
-      - name: Run the acceptance tests
-        run: pnpm --dir tests/acceptance exec playwright test
+          pnpm install --ignore-scripts --frozen-lockfile --filter @aperture/acceptance --filter @aperture/delivery
+      - name: Select only the eight required boot cases
+        shell: bash
+        run: |
+          root=$(mktemp -d "$GITHUB_WORKSPACE/boot.XXXXXXXX")
+          git archive "$GITHUB_SHA" tests/acceptance/{000-boot,package.json,playwright.config.ts} |
+            tar -x -C "$root" --strip-components=1
+          ln -s "$GRADE/tests/acceptance/node_modules" "$root/acceptance/node_modules"
+          echo "PROJECT=$root/acceptance" >> "$GITHUB_ENV"
+          cd "$GRADE/tests/acceptance"
+          pnpm exec playwright install --with-deps chromium
+      - &capture
+        name: Capture discovery and execution
+        shell: bash
+        env:
+          PRODUCT_SHA: ${{ inputs.proof == 'red' && github.job == 'bootstrap' && github.sha || needs.target.outputs.merge }}
+        run: |
+          check_product() {
+            git rev-parse HEAD
+            test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+            git diff --exit-code HEAD --quiet
+          }
+          check_product
+          S="$RUNNER_TEMP/evidence"
+          pw=(pnpm --dir "$GRADE/tests/acceptance" exec playwright test --config "$PROJECT/playwright.config.ts")
+          "${pw[@]}" --list --reporter=json > "$S/list.json"
+          status=0
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$S/results.json" PLAYWRIGHT_BLOB_OUTPUT_DIR="$S/blob" \
+            PLAYWRIGHT_JUNIT_OUTPUT_FILE="$S/junit.xml" \
+            "${pw[@]}" --retries=0 --forbid-only --reporter=list,json,blob,junit --trace=on \
+            --output "$RUNNER_TEMP/results" || status=$?
+          echo "$status" > "$S/exit.txt"
+          check_product
+          if (( status != 0 )); then exit "$status"; fi
+          jq -e '.stats | .expected > 0 and .skipped == 0 and .unexpected == 0 and .flaky == 0' "$S/results.json"
+          test -s "$S/junit.xml"
+          test -s "$S"/blob/*.zip
+      - name: Require eight boot passes
+        run: |
+          jq -e '.stats.expected == 8 and
+            ([.suites[].specs[].tests[].results[].status] == [range(8) | "passed"])' "$RUNNER_TEMP/evidence/results.json"
       - name: Stop the stack
         if: always()
         run: ./aperture dev down || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure()
+      - &evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
-          name: acceptance-evidence
+          name: ${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            reports/acceptance/
-            test-results/acceptance/
+            ${{ runner.temp }}/evidence/
+            ${{ runner.temp }}/results/
+          if-no-files-found: error
           retention-days: 14
 
+  bootstrap:
+    name: 001 native observations (owner review required)
+    if: github.event_name == 'workflow_dispatch' && inputs.proof != 'none'
+    needs: target
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *node
+      - *runner
+      - name: Select only 001 against its pre-feature base or candidate
+        shell: bash
+        env:
+          PROOF: ${{ inputs.proof }}
+        run: |
+          if [[ "$PROOF" == red ]]; then
+            git archive HEAD tests/acceptance/001-delivery-tooling | tar -x -C "$GRADE"
+            git checkout --detach "$GITHUB_SHA"
+          else
+            git archive "$GITHUB_SHA" tests/acceptance/001-delivery-tooling | tar -x -C "$GRADE"
+          fi
+          git archive HEAD tools/delivery | tar -x -C "$GRADE"
+          echo "PROJECT=$GRADE/tests/acceptance" >> "$GITHUB_ENV"
+      - *capture
+      - *evidence
+
   dev-setup-macos:
+    needs: target
     name: CLI & dev up smoke test (macOS)
     runs-on: macos-15
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *checkout
       - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
-          bazelisk-cache: true
-          disk-cache: ${{ github.workflow }}-dev-setup-macos
-          repository-cache: true
+          bazelisk-cache: ${{ github.event_name != 'workflow_dispatch' }}
+          disk-cache: ${{ github.event_name != 'workflow_dispatch' && 'ci-dev-setup-macos' || 'false' }}
+          repository-cache: ${{ github.event_name != 'workflow_dispatch' }}
+          cache-save: ${{ github.event_name == 'push' }}
       - name: Build, lint and test the CLI
-        run: bazel test --config=ci --config=lint //apps/cli/... //tests/verifier/000-boot:cli_boundaries_test
+        run: bazel test --config=ci --config=lint --build_event_json_file="$RUNNER_TEMP/bazel.jsonl" //apps/cli/... //tests/verifier/000-boot:cli_boundaries_test
       - name: Run aperture dev up against a stand-in Docker
         env:
           STAND_IN_LOG: ${{ runner.temp }}/docker.log
@@ -162,3 +317,41 @@ jobs:
           grep -qx 'load aperture/core-api:dev' "$STAND_IN_LOG"
           grep -qx 'load aperture/web:dev' "$STAND_IN_LOG"
           grep -q '^compose .* up --detach --wait' "$STAND_IN_LOG"
+      - *bazel-results
+
+  freshness:
+    name: Recheck dispatch refs (manual evidence review still required)
+    if: always() && github.event_name == 'workflow_dispatch'
+    needs:
+      - target
+      - build-and-test
+      - secret-scan
+      - vulnerability-scan
+      - compose
+      - acceptance
+      - dev-setup-macos
+      - bootstrap
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - *pin
+      - name: Reject drift and partial reruns
+        if: always()
+        env:
+          CURRENT_HEAD: ${{ steps.pin.outputs.head }}
+          CURRENT_MERGE: ${{ steps.pin.outputs.merge }}
+          HEAD_SHA: ${{ needs.target.outputs.head }}
+          MERGE_SHA: ${{ needs.target.outputs.merge }}
+          ATTEMPT: ${{ needs.target.outputs.attempt }}
+        run: |
+          [[ "$HEAD_SHA" == "$CURRENT_HEAD" && "$MERGE_SHA" == "$CURRENT_MERGE" ]]
+          [[ "$ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+      - name: Require completed jobs for the requested scope
+        if: |
+          always() && (needs.target.result != 'success' || needs.build-and-test.result != 'success' ||
+          needs.secret-scan.result != 'success' || needs.vulnerability-scan.result != 'success' ||
+          needs.compose.result != 'success' || needs.acceptance.result != 'success' ||
+          needs.dev-setup-macos.result != 'success' || (inputs.proof != 'none' && needs.bootstrap.result != 'success'))
+        run: exit 1
