@@ -15,12 +15,25 @@ bazel_dep(name = "tar.bzl", version = "0.10.9")
 bazel_dep(name = "aspect_rules_lint", version = "2.9.1")
 
 maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.artifact(
+    artifact = "tomcat-embed-core",
+    exclusions = ["org.apache.tomcat:tomcat-annotations-api"],
+    group = "org.apache.tomcat.embed",
+    version = "11.0.29",
+)
+maven.artifact(
+    artifact = "tomcat-embed-websocket",
+    exclusions = ["org.apache.tomcat:tomcat-annotations-api"],
+    group = "org.apache.tomcat.embed",
+    version = "11.0.29",
+)
 maven.install(
     artifacts = [
         "com.google.googlejavaformat:google-java-format:2.0.0",
         "com.google.guava:guava:33.7.2-jre",
         "com.tngtech.archunit:archunit-junit5:1.5.1",
         "com.uber.nullaway:nullaway:0.14.4",
+        "org.apache.tomcat.embed:tomcat-embed-el:11.0.29",
         "org.flywaydb:flyway-database-postgresql",
         "org.jspecify:jspecify:1.0.1",
         "org.junit.jupiter:junit-jupiter-api",
