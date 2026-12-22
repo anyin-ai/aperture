@@ -7,12 +7,12 @@ Every change, from people or agents, follows the rules in [AGENTS.md](AGENTS.md)
 | Pull request | Contains | Merges when |
 |---|---|---|
 | Spec | `specs/NNN-slug/spec.md` and `plan.md`, contract changes, new glossary words | The maintainer approves the scenarios |
-| Test | One acceptance test per scenario and the lock | Every new test fails for the right reason |
-| Delivery | The code, then the verifier's `verification.md` and review packet | The maintainer has read the review packet |
+| Test | One black-box test per scenario and private fixtures in the new suite | Owner repeats discovery and RED on the current base and approves the exact pending Git tree |
+| Delivery | Code, then a separate verifier's verdict, held-out tests and packet | Required and new cases pass, evidence is current and the owner approves |
 
-Each is written in its own session and in one role. [docs/agents](docs/agents/README.md) says how to start one and which commit trailers to add. The reasons are in [ADR 0010](docs/adr/0010-role-separation.md).
+Use four independent sessions. Follow the [role instructions](docs/agents/README.md) for exports, review, trailers and handoff. Agents return local commits or a test patch. The separate `anyin-dev` publisher handles branch and PR writes. The owner reviews, approves and merges, preserving history.
 
-Specs 000 and 001 create the tooling that enforces this, so they are exempt from one gate, the proof that tests fail first, and are read in full. They still get a separate verifier.
+Only 000 was exempt from RED. [ADR 0014](docs/adr/0014-delivery-checks.md) requires independent RED for 001 after owner-reviewed alignment. Run `pnpm --dir "$GRADE/tools/delivery" run review` with the [documented inputs](specs/001-delivery-tooling/plan.md#review-command). During alignment this enumerates commits and paths. Review decisions remain manual until the owner activates the delivered checks separately.
 
 ## Small changes: Tier 0
 
@@ -20,7 +20,7 @@ A change that alters nothing a scenario asserts is Tier 0: documentation, a conf
 
 ## Protected paths
 
-The files that define the rules need the maintainer's approval: `AGENTS.md`, `quality/`, `.github/`, `docs/agents/`, `docs/adr/`, `docs/glossary.md`, `tools/delivery/`, `tests/acceptance/` and the locks. They are listed in `.github/CODEOWNERS`.
+Read [the base policy](quality/roles.yaml) before changing files. [CODEOWNERS](.github/CODEOWNERS) routes protected changes for full owner review. Keep policy, CI, shared runner setup and dispute approvals in separate maintenance PRs. Pending and required suites include all support files. Supersede by adding replacements; a repair requires prior owner consent for the exact old blob and fresh proof.
 
 ## Pull requests from outside
 

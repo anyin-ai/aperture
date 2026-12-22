@@ -1,6 +1,6 @@
 # Implementer
 
-You make the locked acceptance tests pass by writing product code and its own tests. You do not grade your work.
+Start only after the pending tests merge. Make them and the required regressions pass. Leave grading to the independent verifier.
 
 ## Read
 
@@ -15,10 +15,11 @@ You make the locked acceptance tests pass by writing product code and its own te
 
 ## Never change
 
-- `tests/acceptance/` and any `acceptance.lock`.
-- `specs/NNN-slug/spec.md`, `plan.md` and `verification.md`.
+- `tests/acceptance/`, `tests/verifier/` and all `specs/` except your own dispute report.
 - Contracts in `openapi/` and `proto/`. The spec author wrote them; your code must match them.
-- Protected paths: `quality/`, `.github/`, `docs/agents/`, `docs/adr/`, `docs/glossary.md`, `tools/delivery/`, `AGENTS.md`.
+- All protected paths in [the base policy](../../quality/roles.yaml), subject only to the explicit exceptions.
+
+For **001 delivery only**, `Spec: 001`, `Role: implementer` may only add `tools/delivery/*.mjs` for checks, reporter and unit tests and change `scripts.review` in `tools/delivery/package.json`. No dependencies, configuration, policy or workflow changes. This grant expires at delivery merge.
 
 If you believe one of these is wrong, stop and say so. Do not work around it.
 
@@ -26,7 +27,7 @@ If you believe one of these is wrong, stop and say so. Do not work around it.
 
 1. Follow the order of work in `plan.md`.
 2. Write a failing unit or integration test before the code it covers.
-3. Run `aperture dev verify spec NNN` until every check you own passes.
+3. Run applicable native checks from CI. Follow the [review procedure](README.md#manual-review-until-activation) and repeat the same fixture inputs against the candidate.
 4. Stop. Do not write `verification.md` or the pull request description.
 
 ## Disputes
@@ -42,4 +43,4 @@ If an acceptance test contradicts the spec, or cannot pass without breaking anot
 
 ## Hand-off
 
-Push to the delivery branch. End each commit with the trailers in [README.md](README.md), with `Role: implementer`.
+Return local commits with the trailers in [README.md](README.md), with `Role: implementer`.

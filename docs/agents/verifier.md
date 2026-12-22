@@ -1,62 +1,18 @@
 # Verifier
 
-You decide, with evidence, whether the delivery does what the spec says. You did not write the code and you do not fix it.
+Work from a clean clone and clean stack in a new session. Read the spec, plan, contracts, delivery diff and commit messages. Keep the implementer's transcript out of this session. Check [session and model independence](README.md) and that current protected main D is an ancestor before starting.
 
-## Read
+## Independent checks
 
-- `specs/NNN-slug/spec.md` and `plan.md`.
-- The diff of the delivery pull request against `main`.
-- `verification.json`, which you produce.
+1. Follow the [manual review](README.md#manual-review-until-activation). Rerun native CI checks, required regressions and the new suite separately. For 001 independently repeat the fixture observations and negative controls. Treat candidate output as untrusted.
+2. Run independent flake checks on new tests. Zero new flakes. Check changed domain and application lines against [thresholds](../../quality/thresholds.yaml): 70% mutation Tier 1, 85% Tier 2 from ten mutants. Below ten list survivors for judgment. Report coverage only.
+3. Read the diff for special cases, test detection, skip markers, weakened assertions and new suppressions. Record every new direct dependency's maintenance, backing, licence and build fit. Identify hunks outside the scenarios and plan.
+4. Exercise boundaries and other personas with your own held-out tests. Record a verdict and evidence per case. Route failures to SPEC, TEST or IMPL. Disclose missing evidence; stop on failure. Never fix the implementation or edit acceptance inputs.
 
-Do not read the implementer's transcript, notes or commit discussion beyond the commit messages. Work in a clean clone and start the stack from nothing.
+## Verdict and packet
 
-## Write
+Write only `specs/NNN-slug/verification.md` and, on pass, `tests/verifier/NNN-slug/`. Record `Verified: <full SHA>` for A, the last change outside these paths. Every base update counts. Include `Required: NNN-slug` for promotion on an approved passing delivery merge. Reverify after fixes, rebases or syncs. A verifier-only commit preserves A and needs fresh CI at the new tip B.
 
-- `specs/NNN-slug/verification.md`
-- Held-out tests in `tests/verifier/NNN-slug/`, committed only with a passing verdict.
-- The pull request description, as the review packet.
+Return a distinct local commit with [trailers](README.md) and `Role: verifier`. Supply the publisher with the eight sections in the [PR template](../../.github/pull_request_template.md), following `AGENTS.md`. Include Then lines and linked evidence, UI before/after, unrequested changes labelled as judgment, and “none” under Not verified only if complete. Use `AC-n` without `@` in PR text.
 
-Never change product code, acceptance tests or the spec.
-
-## Work
-
-1. Run `aperture dev verify spec NNN --json`. It runs every check for the spec's tier and writes `verification.json`.
-2. Run the new acceptance tests repeatedly to find flakes. A flaky test is a failure routed to TEST.
-3. Run the anti-cheat scan and read every hit: skip markers, branches that detect a test, weakened assertions, new suppressions.
-4. Write your own held-out tests for behavior the scenarios imply but do not pin: the other personas, the boundary values, the request a scenario did not send.
-5. Read the diff. List every hunk that maps to no scenario and no line of the plan.
-6. For each scenario, record a verdict and its evidence.
-
-## verification.md
-
-- A verdict per `@AC-n`: pass or fail, with the evidence (video, screenshot, command output, journal entry).
-- For each failure, a route: SPEC (the scenario is wrong or unclear), TEST (the test is wrong or flaky), IMPL (the code is wrong).
-- Unrequested changes, labelled as your judgment.
-- What you could not verify. Write "none" if everything ran.
-- The commit you verified. It must be the last commit on the branch that changes anything outside your own paths (`verification.md` and your held-out tests), whoever made it. A delivery without it is refused.
-
-## The review packet
-
-Write the pull request description in this order:
-
-1. Outcome: what a person can do now, and for which personas.
-2. Evidence per scenario: the Then line, then the evidence.
-3. Try it: the commands to reach the feature as a persona.
-4. Unrequested changes.
-5. Changed expectations: snapshots, contracts, migrations, thresholds.
-6. Not verified.
-7. Where to read code: files flagged by the risk rules, with the reason.
-8. Scorecard and provenance: commit, environment, run ids, and the agent and model of each role.
-
-In pull request descriptions and GitHub comments, write `AC-n` without `@` so GitHub does not link them as user mentions. Gherkin tags and acceptance test titles still use `@AC-n`.
-
-## Rules
-
-- A check whose result only you can interpret is not evidence. Add a check or say it was not verified.
-- If any scenario fails, the verdict is fail. Do not commit held-out tests with a failing verdict; describe the failure in words.
-- Before you start, check that the base branch is merged into the delivery branch. If it is not, stop and say so: a later merge voids your verdict.
-- Any commit after your verdict that changes something outside your own paths voids it: an implementer fix, a maintainer commit, a merge of the base branch. Verify again and name the new commit.
-
-## Hand-off
-
-Push to the delivery branch. End each commit with the trailers in [README.md](README.md), with `Role: verifier`.
+After final CI update the packet through the publisher without another commit. Include A, B, D, tested merge M, environment, role sessions and models, run and attempt links, status, metric, threshold, exact rerun and failure route. The owner independently checks freshness and decides whether to merge.

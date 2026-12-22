@@ -1,111 +1,60 @@
 # Delivery roles
 
-A feature is delivered by four roles in separate agent sessions. The reasons are in [ADR 0003](../adr/0003-agent-delivery.md), [ADR 0009](../adr/0009-delivery-tooling.md) and [ADR 0010](../adr/0010-role-separation.md). This page is how to run one.
+Follow [ADR 0014](../adr/0014-delivery-checks.md), [the 001 plan](../../specs/001-delivery-tooling/plan.md) and [role permissions](../../quality/roles.yaml) from current protected `main` (D). Use one PR kind and one spec per feature PR. Preserve merge history.
 
-Any coding agent and any model can take any role. Nothing here depends on one agent's features.
+1. [Spec author](spec-author.md): start in a fresh worktree at D. The owner's merge approves the examples.
+2. [Test author](test-author.md): work offline in an export. The owner independently checks discovery, assertions and RED on D before merging the exact tests and fixtures as pending.
+3. [Implementer](implementer.md): start a separate worktree from D with that pending suite. Stop after local commits.
+4. [Verifier](verifier.md): use a clean clone of the delivery branch and a clean stack. Return the verdict, held-out tests and packet for the same delivery PR. The owner reads the packet and decides whether to merge.
 
-## The sequence
-
-| Step | Role | Pull request | Starts when | Ends when |
-|---|---|---|---|---|
-| 1 | [Spec author](spec-author.md) | Spec | A request exists | The human merges the spec |
-| 2 | [Test author](test-author.md) | Test | The spec is on `main` | Every new test is proven RED, locked and merged |
-| 3 | [Implementer](implementer.md) | Delivery | The tests are on `main` | Its checks pass and it stops |
-| 4 | [Verifier](verifier.md) | Delivery | The implementer has stopped | `verification.md` and the review packet are written |
-
-The human then reads the review packet and merges or sends it back.
-
-## Starting a session
-
-Once spec 001 is delivered:
-
-```
-aperture dev role start <role> <NNN>
-```
-
-It prepares the session's directory and prints the start line. Until then, do the same by hand.
-
-**Spec author, implementer:** a normal worktree from `main`.
-
-```
-git fetch origin
-git worktree add ../aperture-<role>-<NNN> -b <spec|impl>/<NNN-slug> origin/main
-```
-
-**Test author:** a directory that holds only what the role may read, with no history of anything else. The human prepares it, starts the stack from `main` in a normal checkout, and puts a binary built from `main` on the path.
-
-```
-git fetch origin
-mkdir ../aperture-test-<NNN>
-git archive origin/main AGENTS.md README.md docs specs openapi quality tests/acceptance | tar -x -C ../aperture-test-<NNN>
-```
-
-Add `proto` and `seeds` to the list once they exist. When the session ends, the human copies `tests/acceptance/<NNN-slug>/` and `specs/<NNN-slug>/acceptance.lock` from that directory into a `test/<NNN-slug>` branch and commits them with the session's trailers. Nothing else is copied.
-
-**Verifier:** a clean clone of the delivery branch, in a directory no other session has used, with a stack started from nothing.
-
-```
-git clone --branch impl/<NNN-slug> <repository-url> ../aperture-verify-<NNN>
-```
-
-Then open the agent of your choice in that directory and give it this one line:
-
-> You are the `<role>` for spec `<NNN>`. Read `AGENTS.md` and `docs/agents/<role>.md`, then do that role's work and nothing else.
-
-Start every role in a new session. Do not paste one session's transcript into another: the hand-off is the files in the repository.
-
-## Commit trailers
-
-Every commit made in a role ends with:
+Start each role in a new session. Give it `AGENTS.md`, its role prompt and the spec number. Hand off files only. Each feature commit ends with exactly one nonempty value for each trailer:
 
 ```
 Spec: <NNN>
 Role: <spec-author|test-author|implementer|verifier>
-Session: <an id unique to this agent session>
-Agent: <the coding agent>
-Model: <the model id>
+Session: <unique session ID>
+Agent: <coding agent>
+Model: <model ID>
 ```
 
-`Session` is any id the agent can state for this session and no other. If the agent has none, use the UTC start time of the session.
+Check sessions against merged handoffs and current commits. Reject unknown model families. Tier 2 needs a verifier from a different family than every implementer. Maintenance changes no asserted behavior and uses only `Role: maintainer`, no `Spec`.
 
-## Choosing agent and model
+Only the separate `anyin-dev` publisher receives a short-lived repository-only installation token for branch and PR writes. Limit workflow write to approved publication. Agents receive no App key or owner credentials and never publish, approve, merge or change settings.
 
-The repository does not fix them. Two rules do:
+## Owner: supply an offline export
 
-- No two roles of one feature share a session.
-- For a Tier 2 spec, the verifier runs on a different model family than the implementer.
+After alignment, set `D` to the full protected commit. From a clean checkout, prepare two fresh absolute directories, `EXPORT` and `GRADE`, outside any repository. Use only existing paths in the test-author read list. For 001:
 
-A sensible default is the most capable model for the spec, where a mistake costs the most, and a fast model for the implementation, where the tests catch mistakes.
+```bash
+set -euo pipefail
+mkdir "$EXPORT" "$GRADE"
+git archive "$D" AGENTS.md README.md docs specs openapi quality tests/acceptance | tar -x -C "$EXPORT"
+git archive "$D" package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json \
+  tests/acceptance/{package.json,tsconfig.json,playwright.config.ts} tools/delivery/package.json |
+  tar -x -C "$GRADE"
+pnpm --dir "$GRADE" install --ignore-scripts --frozen-lockfile --package-import-method=copy \
+  --filter @aperture/acceptance --filter @aperture/delivery
+```
 
-## Before merging a delivery
+Include `proto` and `seeds` when present. Prepare dependencies before isolation. Supply the pinned Node, pnpm and Git executables, runner and public command. Check for escaping links and exercise the command with disposable fixture history. Expose no project history, implementation sources, network, credentials, shared caches or path back to a checkout. For later features provide only reviewed public executables and local fakes as needed. Return only the new suite as a patch with session provenance.
 
-The maintainer checks these by hand until a check does it. Spec 001's `role check` covers the first three for implementer commits only.
+## Manual review until activation
 
-1. `specs/<NNN-slug>/verification.md` exists and its verdict is pass for every scenario.
-2. The commit it names as verified is the last commit that changes anything outside the verifier's paths. This command must print nothing:
+Export `GRADE`, `REPO` and `INPUT` as absolute paths (runner, review checkout, fresh read-only inputs), `BASE` and `HEAD_SHA` as full commit IDs. Run `pnpm --dir "$GRADE/tools/delivery" run review`. During alignment this runs `git -C "$REPO" log --format=fuller --name-status "$BASE..$HEAD_SHA"`. A successful listing establishes no policy decision.
 
-   ```
-   git log --format='%h %s' <verified-commit>..HEAD -- . ':!specs/<NNN-slug>/verification.md' ':!tests/verifier/<NNN-slug>'
-   ```
+- Inspect the net diff and every commit, including restored edits, both sides of renames, modes, deletions and links. Require D as ancestor; allow only authenticated clean base syncs with the expected merge tree. Stop on ambiguous history. Check the actual isolation and intent behind the trailers.
+- Compare discovered and executed identities both ways by spec, tag, row, project, Playwright ID and location. Use fresh separate projects containing only the selected suites. Map 000's unnamed project to `test`. Follow [005's mode schedule](../../specs/005-real-sign-in/plan.md). Missing projects, extra cases, skips, focus, expected failures, retries or incomplete runs block.
+- Keep all eight 000 cases required. Freeze the reviewed Git paths, modes and blobs of both pending and required suites, including support files and associated scenarios. Pending results never substitute for required passes. Queue explicit `Supersedes` pairs; reject cycles and conflicting claims. Promote only on the approved passing delivery merge with `Required: NNN-slug`. Retire only named active predecessors at that merge. Discover whole suites first and use `--test-list` for mixed files.
+- For a dispute, stop. A separate owner decision merged in `disputes.md` pins case, path, old blob and pre-feature SHA. Only an independent test author can replace that file once. Require fresh RED there and required passes on current D including any repaired required case. Pending stays pending. Return to spec if proof is impossible.
 
-   A merge of the base branch counts. If it brought changes in, it is listed by:
+## Owner: bootstrap CI and merge
 
-   ```
-   git log --merges --format='%h %s' <verified-commit>..HEAD
-   ```
+Require up-to-date PRs with required statuses, one approval, code-owner review, stale approval dismissal and independent approval of the last reviewable push. No ordinary bypass, including for the App. Set read-only Actions defaults and disable Actions creating or approving PRs.
 
-3. The verifier's commits carry a `Session` no other role of this spec uses, and for Tier 2 a model of another family than the implementer's.
-4. The pull request description is the review packet and names the same verified commit as `verification.md`.
-5. The spec on the branch equals the spec on `main`: every Then line of every scenario has a step in its test.
+After alignment lands, `@astrowq` dispatches `.github/workflows/ci.yml` on **main**, supplying the open PR number. Verify the event, actor, workflow path and revision D independently in Actions. The PR workflow cannot authorize a merge. Use `none` for ordinary checks, `red` for the 001 test PR and `delivery` for its delivery. A missing required proof blocks even when the ordinary workflow passes.
 
-If any of these fails, the delivery goes back: to the implementer for a missing step, to the verifier for a stale verdict.
+The six existing jobs test the live merge M. RED separately runs the proposed 001 directory against D; delivery runs D's pending suite against M. The proof job preserves the native exit status. Expected RED leaves a failed job for inspection; never count it as a successful producer or waive an ordinary required check. Repeat [the controls and every observation](../../specs/001-delivery-tooling/plan.md#playwright-inputs-including-ac-53-and-ac-54) independently and retain the evidence and human decision with the PR. Owner and verifier must review the first checker manually, including negative controls.
 
-## When a role is stuck
+Check each expected job and step, checkout, native result, artifact ID and digest for this repository, PR, workflow, scope, run and attempt. Reject missing, stale, malformed, advisory, skipped, cancelled or failing required evidence. Rerun the whole workflow on retry. Immediately before approval and merge, repeat the live checks: current main and PR base D, head ref B, merge ref M with ordered parents D and B, workflow revision D. Any drift blocks. Dispatch success alone cannot satisfy a required status.
 
-| Situation | What the role does |
-|---|---|
-| The spec is ambiguous or contradicts itself | Stops and says so. The fix is a new spec pull request. |
-| An acceptance test contradicts its scenario | The implementer records it in `specs/NNN-slug/disputes.md` and stops. If the maintainer accepts it, the test author repairs that one test in a repair pull request. |
-| A later spec changes behavior an earlier test asserts | The spec lists the scenario under Supersedes. The test author adds a replacement; nobody edits the earlier test. |
-| A failure is not the implementer's | The verifier routes it: SPEC, TEST or IMPL |
-| A check or a threshold looks wrong | Stops and tells the human. Protected paths are changed only by the maintainer. |
+After delivery merge the owner must immediately require all 001 cases on main, remove the expired grant and wire the reviewed checker in a separate protected maintenance PR. Prove successful and refused runs from the landed base, including changed workflow, stale attempt and cancelled-job controls. Require enforcement before any later feature.

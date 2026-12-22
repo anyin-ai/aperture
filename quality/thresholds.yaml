@@ -1,0 +1,20 @@
+version: 1
+tiers:
+  0:
+    required: ordinary checks and owner outcome review
+  1:
+    mutation_percent: 70
+    human_code_read: one in five by PR-number hash
+  2:
+    mutation_percent: 85
+    human_code_read: full
+    independent_model_family: true
+mutation:
+  scope: changed lines in domain and application code
+  minimum_mutants: 10
+  below_minimum: list survivors for verifier judgment
+coverage: report only
+delivery:
+  verifiers: 1
+  maximum_new_flakes: 0
+always_read: [protected changes, new dependencies, new boundaries]

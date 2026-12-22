@@ -6,7 +6,9 @@ Aperture probes what AI systems say about a brand, measures what AI crawlers and
 
 ## Status
 
-Nothing in this repository runs yet. It holds the decisions, the architecture, the delivery rules and the first three specs. Code starts with [spec 000](specs/000-boot/spec.md).
+[Boot](specs/000-boot/spec.md) shipped. `./aperture dev up` starts the local stack. Its eight acceptance cases remain required.
+
+M0b: the [001 amendment](specs/001-delivery-tooling/plan.md) is approved. The private `review` command currently lists Git commits and paths for human inspection. The four checks still need independent tests, delivery and owner activation. After enforcement is confirmed, the first local probe comes before shared access under a separate spec.
 
 An earlier version was removed because it was built without this care. It is kept at the tag `v0-legacy`.
 
