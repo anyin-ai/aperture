@@ -9,6 +9,9 @@
     "com.google.j2objc:j2objc-annotations": 2003271689,
     "com.tngtech.archunit:archunit-junit5": 97120617,
     "com.uber.nullaway:nullaway": 1270940884,
+    "org.apache.tomcat.embed:tomcat-embed-core": 753638881,
+    "org.apache.tomcat.embed:tomcat-embed-el": -1590807092,
+    "org.apache.tomcat.embed:tomcat-embed-websocket": 1450217125,
     "org.flywaydb:flyway-database-postgresql": 751277013,
     "org.jspecify:jspecify": 2105307712,
     "org.junit.jupiter:junit-jupiter-api": 194920406,
@@ -77,9 +80,9 @@
     "org.apache.commons:commons-lang3": 348552720,
     "org.apache.logging.log4j:log4j-api": -1175312709,
     "org.apache.logging.log4j:log4j-to-slf4j": -244717076,
-    "org.apache.tomcat.embed:tomcat-embed-core": 1546169801,
-    "org.apache.tomcat.embed:tomcat-embed-el": 1034701215,
-    "org.apache.tomcat.embed:tomcat-embed-websocket": 1696312867,
+    "org.apache.tomcat.embed:tomcat-embed-core": 1176068956,
+    "org.apache.tomcat.embed:tomcat-embed-el": 1105927721,
+    "org.apache.tomcat.embed:tomcat-embed-websocket": 1221623573,
     "org.apiguardian:apiguardian-api": 1279798469,
     "org.assertj:assertj-core": -1056735155,
     "org.awaitility:awaitility": 146142818,
@@ -137,13 +140,13 @@
     "org.springframework.boot:spring-boot-starter-logging": -1743384851,
     "org.springframework.boot:spring-boot-starter-micrometer-metrics": -1820539616,
     "org.springframework.boot:spring-boot-starter-test": -1764419639,
-    "org.springframework.boot:spring-boot-starter-tomcat": 1671108901,
-    "org.springframework.boot:spring-boot-starter-tomcat-runtime": 950744179,
-    "org.springframework.boot:spring-boot-starter-webmvc": 1941948610,
+    "org.springframework.boot:spring-boot-starter-tomcat": -657146377,
+    "org.springframework.boot:spring-boot-starter-tomcat-runtime": -126953465,
+    "org.springframework.boot:spring-boot-starter-webmvc": -1830038419,
     "org.springframework.boot:spring-boot-test": -718772875,
     "org.springframework.boot:spring-boot-test-autoconfigure": -709795486,
     "org.springframework.boot:spring-boot-testcontainers": -447012652,
-    "org.springframework.boot:spring-boot-tomcat": -521385655,
+    "org.springframework.boot:spring-boot-tomcat": -258319291,
     "org.springframework.boot:spring-boot-transaction": 771219460,
     "org.springframework.boot:spring-boot-web-server": -2064602331,
     "org.springframework.boot:spring-boot-webmvc": -1391988553,
@@ -461,21 +464,21 @@
     },
     "org.apache.tomcat.embed:tomcat-embed-core": {
       "shasums": {
-        "jar": "b71785ff101c0df501064b3e3b8c4a02e4f9cc3047a7fa686c41fc4edc2f0cb4"
+        "jar": "45302cad046c8b8c51ba80b34f2a01d1c75a66792587c3ac5e8fda9ff8abf837"
       },
-      "version": "11.0.27"
+      "version": "11.0.29"
     },
     "org.apache.tomcat.embed:tomcat-embed-el": {
       "shasums": {
-        "jar": "206d6c6b1b6ce67b1c9af9ed0f6f43b4dbbc26164dd47bb49b9aad1583191f33"
+        "jar": "7d0dcc2b9720333e459209426fb23f135d63dbfc3afc8918801b70549503ee3c"
       },
-      "version": "11.0.27"
+      "version": "11.0.29"
     },
     "org.apache.tomcat.embed:tomcat-embed-websocket": {
       "shasums": {
-        "jar": "cbcd7ed6d7428fa71af6572d541a3ef74ceff42dfc523273950fe586062dc60f"
+        "jar": "ed88cd7a77ff5ab5baeee57eb804bb39c433c79ebf636b2e185facd42280d6f0"
       },
-      "version": "11.0.27"
+      "version": "11.0.29"
     },
     "org.apiguardian:apiguardian-api": {
       "shasums": {
