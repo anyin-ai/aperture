@@ -1,0 +1,207 @@
+version: 1
+
+spec_variable: "{spec} is the folder name of the one spec a pull request belongs to, for example 002-sign-in"
+
+pull_requests:
+  spec:
+    roles: [spec-author]
+    gate: human-approves-scenarios
+  test:
+    roles: [test-author]
+    gate: scenario-trace-and-red-proof
+  delivery:
+    roles: [implementer, verifier]
+    gate: required-and-new-cases-independent-verdict-fresh-ci-and-owner-review
+  repair:
+    roles: [test-author]
+    gate: merged-owner-consent-fresh-red-and-required-regressions
+  maintenance:
+    tier: 0
+    roles: [maintainer]
+    gate: checks-pass-and-maintainer-reads-the-outcome
+    spec: none
+
+protected_paths:
+  - AGENTS.md
+  - .github/**
+  - quality/**
+  - docs/agents/**
+  - docs/adr/**
+  - docs/glossary.md
+  - tools/delivery/**
+  - tests/acceptance/**
+  - specs/*/spec.md
+  - specs/*/plan.md
+  - specs/*/acceptance.lock
+  - specs/*/disputes.md
+  - specs/*/verification.md
+  - tests/verifier/**
+  - seeds/**
+  - package.json
+  - pnpm-workspace.yaml
+  - pnpm-lock.yaml
+  - .npmrc
+  - .pnpmfile.cjs
+  - "**/.gitattributes"
+  - tsconfig.base.json
+  - eslint.config.mjs
+  - prettier.config.mjs
+  - .prettierignore
+  - .bazelrc
+  - .bazelversion
+  - MODULE.bazel
+  - MODULE.bazel.lock
+  - REPO.bazel
+  - BUILD.bazel
+  - buildbuddy.yaml
+  - Cargo.lock
+  - maven_install.json
+
+baseline:
+  authority: current protected main, including every merged handoff
+  required_at_bootstrap: [000-boot]
+  pending: reviewed test merge freezes scenarios and the complete suite including fixtures, modes and blobs
+  promotion: owner-approved delivery merge with Required verdict and passing replacements and regressions
+  retirement: only explicit Supersedes pairs on promotion; never edit predecessors
+  review: check every commit and net tree, including both rename paths, modes, deletions and reverted changes
+
+roles:
+  spec-author:
+    reads:
+      - "**"
+    writes:
+      - specs/{spec}/spec.md
+      - specs/{spec}/plan.md
+      - docs/glossary.md
+      - docs/adr/**
+      - openapi/**
+      - proto/**
+
+  test-author:
+    reads:
+      - AGENTS.md
+      - README.md
+      - docs/**
+      - specs/**
+      - openapi/**
+      - proto/**
+      - seeds/**
+      - quality/**
+      - tests/acceptance/**
+    writes:
+      - tests/acceptance/{spec}/**
+    only_when: test PR adds a new complete suite with private fixtures for the approved spec; no existing paths change
+    may_also_write:
+      - when: independent repair PR with unused owner consent already merged in specs/{spec}/disputes.md
+        paths: tests/acceptance/{spec}/{disputed_file}
+        limit: one existing file matching the approved case, path and old blob
+        requires: rediscovery, fresh RED on pinned pre-feature SHA and current required passes including any repaired required case
+
+  implementer:
+    reads:
+      - "**"
+    writes:
+      - "**"
+    never_writes:
+      - protected_paths
+      - specs/**
+      - openapi/**
+      - proto/**
+    may_also_write:
+      - when: report a contradiction for this spec and stop; no decision or approval
+        paths: specs/{spec}/disputes.md
+    one_time_delivery:
+      spec: 001-delivery-tooling
+      requires: merged pending suite on main and delivery PR only
+      trailers: { Spec: "001", Role: implementer }
+      expires: first owner-approved 001 delivery merge
+      only_writes:
+        - path: tools/delivery/*.mjs
+          change: add only checks, reporter and unit tests
+        - path: tools/delivery/package.json
+          change: modify scripts.review only
+
+  verifier:
+    reads:
+      - "**"
+    writes:
+      - specs/{spec}/verification.md
+      - tests/verifier/{spec}/**
+
+  maintainer:
+    reads:
+      - "**"
+    writes:
+      - "**"
+    never_writes:
+      - specs/**
+      - tests/acceptance/**
+      - tests/verifier/**
+      - openapi/**
+      - proto/**
+    only_when: no asserted behavior change; separate owner-reviewed PR for policy, grader inputs, CI or shared setup
+    may_also_write:
+      - when: separate owner decision naming case, path, old blob and pre-feature SHA
+        paths: specs/{disputed_spec}/disputes.md
+      - when: owner only, separate shared runner setup PR
+        paths:
+          - tests/acceptance/playwright.config.ts
+          - tests/acceptance/package.json
+          - tests/acceptance/tsconfig.json
+          - tests/acceptance/BUILD.bazel
+          - tests/acceptance/_harness/**
+    alignment_001:
+      expires: owner merge of alignment before 001 tests
+      only_writes:
+        - AGENTS.md
+        - CONTRIBUTING.md
+        - README.md
+        - docs/architecture.html
+        - docs/agents/README.md
+        - docs/agents/spec-author.md
+        - docs/agents/test-author.md
+        - docs/agents/implementer.md
+        - docs/agents/verifier.md
+        - quality/roles.yaml
+        - quality/thresholds.yaml
+        - .github/CODEOWNERS
+        - .github/workflows/ci.yml
+        - .github/pull_request_template.md
+        - tools/delivery/package.json
+        - pnpm-workspace.yaml
+        - pnpm-lock.yaml
+
+commit_trailers:
+  required: [Spec, Role, Session, Agent, Model]
+  maintenance_required: [Role]
+  maintenance_forbidden: [Spec]
+  cardinality: exactly one nonempty value per required trailer
+
+session_rules:
+  - id: one-spec-per-pull-request
+    rule: one PR kind; every feature commit names the same spec
+  - id: one-role-per-session
+    rule: compare against merged handoffs and current commits; no two roles in one feature share a Session trailer
+  - id: verification-of-the-final-commit
+    rule: a separate verifier commit names the last change outside its own paths, including every base update; fresh CI at every tip
+  - id: tier-2-model-family
+    rule: reject unknown families; for Tier 2 the verifier's family differs from every implementer's
+
+model_families:
+  claude:
+    - "claude-*"
+    - "*.claude-*"
+    - "**/claude-*"
+    - "**/*.claude-*"
+    - "**/opus*"
+    - "**/sonnet*"
+    - "**/haiku*"
+  deepseek:
+    - "deepseek-*"
+    - "**/deepseek-*"
+  gemini:
+    - "gemini-*"
+    - "**/gemini-*"
+  gpt:
+    - "gpt-*"
+    - "**/gpt-*"
