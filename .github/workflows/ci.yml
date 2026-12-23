@@ -218,6 +218,10 @@ jobs:
           echo "GRADE=$grade" >> "$GITHUB_ENV"
           cd "$grade"
           corepack enable
+          pin=$(jq -er '.packageManager' package.json)
+          [[ "$pin" =~ ^pnpm@[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          corepack install -g "$pin"
+          echo "COREPACK_ENABLE_NETWORK=0" >> "$GITHUB_ENV"
           pnpm install --ignore-scripts --frozen-lockfile --filter @aperture/acceptance --filter @aperture/delivery
       - name: Select only the eight required boot cases
         shell: bash
