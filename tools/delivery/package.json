@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "review": "git -C \"$REPO\" log --format=fuller --name-status \"$BASE..$HEAD_SHA\""
+    "review": "node review.mjs"
   },
   "devDependencies": {
     "@cucumber/gherkin": "43.1.2",
