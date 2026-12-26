@@ -223,12 +223,13 @@ jobs:
           corepack install -g "$pin"
           echo "COREPACK_ENABLE_NETWORK=0" >> "$GITHUB_ENV"
           pnpm install --ignore-scripts --frozen-lockfile --filter @aperture/acceptance --filter @aperture/delivery
-      - name: Select only the eight required boot cases
+      - name: Select the required boot and delivery suites
         shell: bash
         run: |
-          root=$(mktemp -d "$GITHUB_WORKSPACE/boot.XXXXXXXX")
-          git archive "$GITHUB_SHA" tests/acceptance/{000-boot,package.json,playwright.config.ts} |
+          root=$(mktemp -d "$GITHUB_WORKSPACE/required.XXXXXXXX")
+          git archive "$GITHUB_SHA" tests/acceptance/{000-boot,001-delivery-tooling,package.json,playwright.config.ts} |
             tar -x -C "$root" --strip-components=1
+          git archive HEAD tools/delivery | tar -x -C "$GRADE"
           ln -s "$GRADE/tests/acceptance/node_modules" "$root/acceptance/node_modules"
           echo "PROJECT=$root/acceptance" >> "$GITHUB_ENV"
           cd "$GRADE/tests/acceptance"
@@ -259,10 +260,19 @@ jobs:
           jq -e '.stats | .expected > 0 and .skipped == 0 and .unexpected == 0 and .flaky == 0' "$S/results.json"
           test -s "$S/junit.xml"
           test -s "$S"/blob/*.zip
-      - name: Require eight boot passes
+      - name: Require 8 boot and 57 delivery passes matching discovery
         run: |
-          jq -e '.stats.expected == 8 and
-            ([.suites[].specs[].tests[].results[].status] == [range(8) | "passed"])' "$RUNNER_TEMP/evidence/results.json"
+          jq -se '
+            def cases: [.suites[].specs[] | {id, file, line, column, title, projects: [.tests[].projectName]}] | sort;
+            length == 2 and (.[0] | cases) == (.[1] | cases) and
+            (.[1] | .stats.expected == 65 and
+              (cases | unique_by(.id) | length == 65) and
+              (cases | map(select(.file | startswith("000-boot/"))) | length == 8) and
+              (cases | map(select(.file | startswith("001-delivery-tooling/"))) | length == 57) and
+              all(.suites[].specs[]; (.tests | length) == 1 and
+                (.tests[0] | .expectedStatus == "passed" and .status == "expected" and
+                  [.results[] | [.status, .retry]] == [["passed", 0]])))
+          ' "$RUNNER_TEMP/evidence/"{list,results}.json
       - name: Stop the stack
         if: always()
         run: ./aperture dev down || true

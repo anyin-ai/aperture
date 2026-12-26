@@ -8,7 +8,7 @@ Aperture probes what AI systems say about a brand, measures what AI crawlers and
 
 [Boot](specs/000-boot/spec.md) shipped. `./aperture dev up` starts the local stack. Its eight acceptance cases remain required.
 
-M0b: the [001 amendment](specs/001-delivery-tooling/plan.md) is approved. The private `review` command currently lists Git commits and paths for human inspection. The four checks still need independent tests, delivery and owner activation. After enforcement is confirmed, the first local probe comes before shared access under a separate spec.
+M0b: ordinary CI also requires all 57 [delivery tooling](specs/001-delivery-tooling/plan.md) cases. The owner reviews evidence manually until the protected checks are activated. Later features remain blocked until enforcement is confirmed. The first local probe comes before shared access under a separate spec.
 
 An earlier version was removed because it was built without this care. It is kept at the tag `v0-legacy`.
 
@@ -40,14 +40,14 @@ A polyglot monorepo built with Bazel. `core-api` (Java, Spring Modulith) is the 
 
 ## Where to read
 
-| To learn | Read |
-|---|---|
-| The architecture and the milestones | [docs/architecture.html](docs/architecture.html) |
-| Why each decision was made | [docs/adr](docs/adr) |
-| The rules every change follows | [AGENTS.md](AGENTS.md) |
-| How a feature is delivered, role by role | [docs/agents](docs/agents/README.md) |
-| What is built first | [specs](specs) |
-| The words we use | [docs/glossary.md](docs/glossary.md) |
+| To learn                                 | Read                                             |
+| ---------------------------------------- | ------------------------------------------------ |
+| The architecture and the milestones      | [docs/architecture.html](docs/architecture.html) |
+| Why each decision was made               | [docs/adr](docs/adr)                             |
+| The rules every change follows           | [AGENTS.md](AGENTS.md)                           |
+| How a feature is delivered, role by role | [docs/agents](docs/agents/README.md)             |
+| What is built first                      | [specs](specs)                                   |
+| The words we use                         | [docs/glossary.md](docs/glossary.md)             |
 
 `docs/architecture.html` is a single file. Open it in a browser from a checkout.
 
