@@ -20,10 +20,14 @@ Humans own this file. A spec that needs a new word adds it here in the same chan
 | Edge key set | The keys the edge signs internal tokens with. `aperture dev up` generates it per checkout; a key is rotated by adding one. | JWT secret, signing secret |
 | Test issuer | The container that proves identity in test mode in place of Kratos, signing with its own key set. `core-api` never accepts its tokens directly. | mock login, fake auth |
 | Brand | A name and domain whose AI visibility Aperture measures | client, account |
+| Alias | Another name supplied for the same brand | |
 | Competitor | Another brand tracked for comparison | rival |
 | Surface | One AI system we probe: a provider, a model and a mode | engine, channel |
 | Prompt | A question we send to a surface, in one locale | query, keyword |
 | Probe | One prompt sent to one surface | LLM request, LLM call |
+| Mention | An occurrence of the brand name or an alias in the answer text outside links and citation markers | |
+| Citation | A source the surface explicitly attributes to a position in the answer | |
+| Consulted URL | A URL the surface reports using during search, whether or not the answer cites it | |
 | Probe run | A set of probes started together | probe job, probe batch |
 | Site | A customer domain we collect traffic and crawl data for | property |
 | Scenario | One example of behavior: one persona, one action, one observable outcome, tagged `@AC-n` | requirement, story |
