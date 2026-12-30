@@ -19,8 +19,6 @@ Start only after the pending tests merge. Make them and the required regressions
 - Contracts in `openapi/` and `proto/`. The spec author wrote them; your code must match them.
 - All protected paths in [the base policy](../../quality/roles.yaml), subject only to the explicit exceptions.
 
-For **001 delivery only**, `Spec: 001`, `Role: implementer` may only add `tools/delivery/*.mjs` for checks, reporter and unit tests and change `scripts.review` in `tools/delivery/package.json`. No dependencies, configuration, policy or workflow changes. This grant expires at delivery merge.
-
 If you believe one of these is wrong, stop and say so. Do not work around it.
 
 ## Work

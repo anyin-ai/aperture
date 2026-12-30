@@ -29,7 +29,7 @@ Scenario: Export format ${i + 1}
   return `## Risk tier\n\nTier 2.\n\n## Supersedes\n\nNone.\n\n## Scenarios\n\n${scenarios.join("\n\n")}\n`;
 }
 
-function example(t, additions = {}) {
+function example(t, additions = {}, basePolicy = policy) {
   const dir = mkdtempSync(join(tmpdir(), "policy-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const git = (...args) =>
@@ -82,7 +82,7 @@ function example(t, additions = {}) {
   );
   const repo = repository(dir, mkdtempSync(join(dir, "objects-")));
   function context(base, head) {
-    return { repo, policy, base, head, files: repo.tree(base), tip: repo.tree(head) };
+    return { repo, policy: basePolicy, base, head, files: repo.tree(base), tip: repo.tree(head) };
   }
   function review(base, head) {
     const ctx = context(base, head);
@@ -92,15 +92,20 @@ function example(t, additions = {}) {
   return { git, commit, approved, start, land, context, review };
 }
 
-test("the grader grant changes only the review command, once per approved tool", (t) => {
+const pkg = (review) => JSON.stringify({ scripts: { review }, private: true });
+
+function graderProposal(t, basePolicy) {
   const target = "001-delivery-tooling";
-  const pkg = (review) => JSON.stringify({ scripts: { review }, private: true });
-  const { approved, start, commit, review } = example(t, {
-    [alias]: pkg("git log"),
-    [`specs/${target}/spec.md`]: description(),
-    [`tests/acceptance/${target}/sample.ts`]: "pending",
-  });
-  function proposal(text, path = alias) {
+  const { approved, start, commit, review } = example(
+    t,
+    {
+      [alias]: pkg("git log"),
+      [`specs/${target}/spec.md`]: description(),
+      [`tests/acceptance/${target}/sample.ts`]: "pending",
+    },
+    basePolicy,
+  );
+  return (text, path = alias) => {
     start(approved);
     const change = commit({ [path]: text }, "implementer", "build", "gpt-4", "001");
     const tip = commit(
@@ -111,7 +116,28 @@ test("the grader grant changes only the review command, once per approved tool",
       "001",
     );
     return review(approved, tip);
-  }
+  };
+}
+
+test("the live policy refuses both expired 001 implementer permissions", (t) => {
+  const proposal = graderProposal(t, policy);
+  equal(policy.roles.implementer.one_time_delivery, undefined);
+  throws(
+    () => proposal(pkg("node review.mjs")),
+    /implementer forbidden tools\/delivery\/package\.json$/,
+  );
+  throws(
+    () => proposal("export {};", "tools/delivery/added.mjs"),
+    /implementer forbidden tools\/delivery\/added\.mjs$/,
+  );
+});
+
+test("the historical grader grant changes only the review command, once per approved tool", (t) => {
+  const fixture = "../../tests/acceptance/001-delivery-tooling/roles.yaml";
+  const proposal = graderProposal(
+    t,
+    parse(readFileSync(join(import.meta.dirname, fixture), "utf8")),
+  );
   equal(proposal(pkg("node review.mjs")).kind, "delivery");
   for (const text of [pkg("  "), pkg(false), pkg("new").replace("true", "false")]) {
     throws(() => proposal(text), /missing scripts.review|forbidden/);

@@ -110,16 +110,6 @@ roles:
     may_also_write:
       - when: report a contradiction for this spec and stop; no decision or approval
         paths: specs/{spec}/disputes.md
-    one_time_delivery:
-      spec: 001-delivery-tooling
-      requires: merged pending suite on main and delivery PR only
-      trailers: { Spec: "001", Role: implementer }
-      expires: first owner-approved 001 delivery merge
-      only_writes:
-        - path: tools/delivery/*.mjs
-          change: add only checks, reporter and unit tests
-        - path: tools/delivery/package.json
-          change: modify scripts.review only
 
   verifier:
     reads:

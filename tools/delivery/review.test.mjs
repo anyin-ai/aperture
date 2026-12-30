@@ -130,7 +130,7 @@ test("history sees restored changes, executable bits and both rename paths", (t)
   deepEqual(repo.changed(base, head), ["a"]);
 });
 
-test("one-use grant permits only additions at each commit and against D", (t) => {
+test("the historical one-use grant permits only additions at each commit and against D", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "grant-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const git = (...args) =>
@@ -141,7 +141,11 @@ test("one-use grant permits only additions at each commit and against D", (t) =>
     ).trim();
   git("init", "-q", "-b", "main");
   const slug = "001-delivery-tooling";
-  const policy = parse(readFileSync(new URL("../../quality/roles.yaml", import.meta.url), "utf8"));
+  const fixture = new URL(
+    "../../tests/acceptance/001-delivery-tooling/roles.yaml",
+    import.meta.url,
+  );
+  const policy = parse(readFileSync(fixture, "utf8"));
   function save(path, text, role) {
     mkdirSync(join(dir, path, ".."), { recursive: true });
     writeFileSync(join(dir, path), text);
